@@ -294,6 +294,87 @@ def test_always_true_marker_classifies_normally() -> None:
     assert isinstance(verdict, Supported)
 
 
+def test_conditional_gate_rejecting_the_version_withholds_supported() -> None:
+    """An unconditional `>=3.10,<3.14` must not hide `<3.13; <marker>` rejecting 3.13.0.
+
+    Wherever the marker holds the pair does not install, and the request carries no
+    environment, so `supported` would assert something the evidence contradicts.
+    """
+    verdict = evaluate(
+        evaluation(
+            gate(">=3.10,<3.14", evidence_id="ev-plain"),
+            gate(
+                "<3.13",
+                condition=marker("environment_dependent"),
+                evidence_id="ev-guarded",
+            ),
+        )
+    )
+    assert isinstance(verdict, Unknown)
+    assert verdict.reason == "insufficient_evidence"
+    assert causes(verdict) == ("conditional_claim",)
+    assert cause_evidence_ids(verdict.causes[0]) == ("ev-guarded",)
+    assert codes(verdict) == ("marker_guarded_claim",)
+
+
+def test_extra_guarded_gate_rejecting_the_version_withholds_supported() -> None:
+    verdict = evaluate(
+        evaluation(
+            gate(">=3.10,<3.14", evidence_id="ev-plain"),
+            gate("<3.13", condition=marker("extra_guarded"), evidence_id="ev-extra"),
+        )
+    )
+    assert isinstance(verdict, Unknown)
+    assert causes(verdict) == ("conditional_claim",)
+    assert codes(verdict) == ("extra_guarded_claim",)
+
+
+def test_conditional_gate_admitting_the_version_stays_unverified_scope() -> None:
+    """A guard whose range admits the version threatens no environment."""
+    verdict = evaluate(
+        evaluation(
+            gate(">=3.10,<3.14", evidence_id="ev-plain"),
+            gate(
+                ">=3.12",
+                condition=marker("environment_dependent"),
+                evidence_id="ev-guarded",
+            ),
+        )
+    )
+    assert isinstance(verdict, Supported)
+    assert verdict.verdict_evidence_ids == ("ev-plain",)
+    assert codes(verdict) == ("marker_guarded_claim",)
+
+
+def test_conditional_rejection_does_not_soften_an_unconditional_violation() -> None:
+    verdict = evaluate(
+        evaluation(
+            gate("<3.12", evidence_id="ev-plain"),
+            gate("<3.13", condition=marker("environment_dependent")),
+        )
+    )
+    assert isinstance(verdict, Unsupported)
+    assert verdict.verdict_evidence_ids == ("ev-plain",)
+
+
+def test_conditional_rejection_also_withholds_corroborated_support() -> None:
+    """Tier C corroboration does not outrank a declaration that rejects the version."""
+    verdict = evaluate(
+        evaluation(
+            gate(">=3.10", evidence_id="ev-plain"),
+            gate(
+                "<3.13",
+                condition=marker("environment_dependent"),
+                evidence_id="ev-guarded",
+            ),
+            corroboration("3.13"),
+            release_facts=facts(declared_about_released_at=moment(2026)),
+        )
+    )
+    assert isinstance(verdict, Unknown)
+    assert causes(verdict) == ("conditional_claim",)
+
+
 def test_scheme_mismatch_is_indeterminate() -> None:
     """A SemVer range is never compared against a PEP 440 version (03 [4])."""
     verdict = evaluate(evaluation(gate("^3.10.0", scheme="semver")))

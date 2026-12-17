@@ -454,6 +454,56 @@ def test_a_marker_guarded_dependency_stays_undecided() -> None:
     assert "marker_guarded_claim" in _codes(result, "limitations")
 
 
+def test_a_conditional_requirement_rejecting_the_release_withholds_supported() -> None:
+    """The unconditional entry admits 2.5; the guarded one rejects it on older Pythons.
+
+    Reading only the unconditional line would answer `supported`, which is false
+    wherever `python_version < "3.9"` holds, and the request carries no environment.
+    """
+    fetcher = FakeFetcher(
+        payloads={
+            pypi_url("app", "1.0"): pypi_release(
+                "app",
+                "1.0",
+                requires_dist=["lib<3,>=1", 'lib<2; python_version < "3.9"'],
+                uploaded="2025-01-01T00:00:00.000000Z",
+            ),
+            pypi_url("lib", "2.5"): pypi_release(
+                "lib", "2.5", uploaded="2024-01-01T00:00:00.000000Z"
+            ),
+        }
+    )
+    result = _check(
+        build_service(fetcher), ("pypi", "app", "1.0"), ("pypi", "lib", "2.5")
+    )
+
+    assert result["verdict"] == "unknown"
+    assert result["reason"] == "insufficient_evidence"
+    [cause] = result["decision_causes"]
+    assert cause["kind"] == "conditional_claim"
+    assert cause["condition"]["expression"] == 'python_version < "3.9"'
+    assert "conditional on" in result["summary"]
+
+
+def test_a_conditional_requirement_admitting_the_release_keeps_supported() -> None:
+    fetcher = FakeFetcher(
+        payloads={
+            pypi_url("app", "1.0"): pypi_release(
+                "app",
+                "1.0",
+                requires_dist=["lib<3,>=1", 'lib>=2; python_version >= "3.12"'],
+            ),
+            pypi_url("lib", "2.5"): pypi_release("lib", "2.5"),
+        }
+    )
+    result = _check(
+        build_service(fetcher), ("pypi", "app", "1.0"), ("pypi", "lib", "2.5")
+    )
+
+    assert result["verdict"] == "supported"
+    assert "marker_guarded_claim" in _codes(result, "limitations")
+
+
 def test_an_extra_guarded_dependency_stays_undecided() -> None:
     fetcher = FakeFetcher(
         payloads={
