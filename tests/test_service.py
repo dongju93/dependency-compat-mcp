@@ -596,12 +596,13 @@ def test_a_large_npm_package_uses_its_exact_version_manifest() -> None:
     """npm only warns on an engines mismatch unless `engine-strict` is set.
 
     The server is not told the caller's npm configuration, so it does not predict an
-    install failure; it reports the publisher's stated range instead.
+    install failure; it reports the publisher's stated range instead. A range closed above
+    is a statement about every version it admits, so it carries the verdict on its own.
     """
     fetcher = FakeFetcher(
         payloads={
             npm_url("react", "19.1.1"): npm_manifest(
-                "react", "19.1.1", engines={"node": ">=18"}
+                "react", "19.1.1", engines={"node": "^18.0.0 || ^20.0.0 || ^22.0.0"}
             )
         }
     )
@@ -616,9 +617,78 @@ def test_a_large_npm_package_uses_its_exact_version_manifest() -> None:
         e for e in result["evidence"] if e["id"] in result["verdict_evidence_ids"]
     )
     assert statement["scheme"] == "semver"
-    assert statement["expression"] == ">=18"
+    assert statement["expression"] == "^18.0.0 || ^20.0.0 || ^22.0.0"
     assert "https://registry.npmjs.org/react/19.1.1" in fetcher.calls
     assert "https://registry.npmjs.org/react" not in fetcher.calls
+
+
+def test_an_open_engines_node_range_is_not_read_as_support_for_every_later_node() -> (
+    None
+):
+    """`engines.node: ">=18"` admits Node 22 but was never written about it.
+
+    The ceiling rule applies to a tier B statement exactly as it does to a tier A gate.
+    The exact-version manifest carries no publication date, so the cause is the missing
+    order rather than a claim that Node 22 shipped later, and the statement is still
+    named so the caller can read the range the publisher wrote.
+    """
+    fetcher = FakeFetcher(
+        payloads={
+            npm_url("react", "19.1.1"): npm_manifest(
+                "react", "19.1.1", engines={"node": ">=18"}
+            )
+        }
+    )
+    result = _check(
+        build_service(fetcher),
+        ("npm", "react", "19.1.1"),
+        ("runtime", "node", "22.17.0"),
+    )
+
+    assert result["verdict"] == "unknown"
+    assert result["reason"] == "insufficient_evidence"
+    assert _kinds(result) == ["release_order_unavailable"]
+    [cited] = result["decision_causes"][0]["evidence_ids"]
+    statement = next(e for e in result["evidence"] if e["id"] == cited)
+    assert statement["expression"] == ">=18"
+
+
+@pytest.mark.parametrize(
+    ("node", "verdict"),
+    [("18.0.0", "supported"), ("22.17.0", "unknown")],
+)
+def test_a_closed_branch_of_an_engines_union_states_its_own_versions(
+    node: str, verdict: str
+) -> None:
+    """In `^18.0.0 || >=20.0.0` the publisher closed the 18.x branch but not the rest."""
+    fetcher = FakeFetcher(
+        payloads={
+            npm_url("vite", "5.4.0"): npm_manifest(
+                "vite", "5.4.0", engines={"node": "^18.0.0 || >=20.0.0"}
+            )
+        }
+    )
+    result = _check(
+        build_service(fetcher), ("npm", "vite", "5.4.0"), ("runtime", "node", node)
+    )
+
+    assert result["verdict"] == verdict
+
+
+def test_a_closed_branch_of_a_dependency_union_is_supported() -> None:
+    fetcher = FakeFetcher(
+        payloads={
+            npm_url("app", "1.0.0"): npm_manifest(
+                "app", "1.0.0", dependencies={"library": "^1.0.0 || >=3.0.0"}
+            ),
+            npm_url("library", "1.5.0"): npm_manifest("library", "1.5.0"),
+        }
+    )
+    result = _check(
+        build_service(fetcher), ("npm", "app", "1.0.0"), ("npm", "library", "1.5.0")
+    )
+
+    assert result["verdict"] == "supported"
 
 
 def test_an_open_npm_dependency_without_release_times_stays_unknown() -> None:
@@ -1327,7 +1397,7 @@ def test_a_failed_official_document_is_not_cached() -> None:
     fetcher = FlakyFetcher(
         payloads={
             npm_url("react", "19.1.1"): npm_manifest(
-                "react", "19.1.1", engines={"node": ">=18"}
+                "react", "19.1.1", engines={"node": ">=18 <23"}
             )
         }
     )

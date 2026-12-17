@@ -626,6 +626,83 @@ def test_statement_alone_is_supported() -> None:
     )
 
 
+def test_an_open_statement_written_before_the_counterpart_is_not_support() -> None:
+    """`supports >=3.10` written in 2025 says nothing about a 2026 release (03, step 5).
+
+    The ceiling rule is about how a range was written, not which tier wrote it, so a
+    publisher's open statement is held to it exactly as an open gate is.
+    """
+    verdict = evaluate(
+        evaluation(
+            statement("supports", ">=3.10"),
+            release_facts=facts(declared_about_released_at=moment(2026)),
+        )
+    )
+    assert isinstance(verdict, Unknown)
+    assert verdict.reason == "insufficient_evidence"
+    assert verdict.causes == (
+        UnprovenClaim(kind="open_upper_bound", evidence_ids=("ev-statement",)),
+    )
+
+
+def test_an_open_statement_about_an_earlier_counterpart_is_supported() -> None:
+    verdict = evaluate(evaluation(statement("supports", ">=3.10")))
+    assert verdict == Supported(
+        verdict_evidence_ids=("ev-statement",), notices=(), limitations=()
+    )
+
+
+def test_an_open_statement_without_release_dates_cannot_be_ordered() -> None:
+    """npm exact-version manifests carry no date, which is the common case for this."""
+    verdict = evaluate(
+        evaluation(
+            statement("supports", ">=3.10"),
+            release_facts=facts(declaring_released_at=None),
+        )
+    )
+    assert isinstance(verdict, Unknown)
+    assert causes(verdict) == ("release_order_unavailable",)
+
+
+def test_an_open_statement_about_a_counterpart_already_dead_is_not_support() -> None:
+    verdict = evaluate(
+        evaluation(
+            statement("supports", ">=3.10"),
+            release_facts=facts(
+                declared_about_released_at=moment(2020),
+                declared_about_eol=EolPublished(at=moment(2024)),
+            ),
+        )
+    )
+    assert isinstance(verdict, Unknown)
+    assert causes(verdict) == ("stale_lower_bound",)
+
+
+def test_an_open_statement_does_not_corroborate_an_open_gate() -> None:
+    """Two ranges nobody closed are not one range somebody did."""
+    verdict = evaluate(
+        evaluation(
+            gate(">=3.10"),
+            statement("supports", ">=3.10"),
+            release_facts=facts(declared_about_released_at=moment(2026)),
+        )
+    )
+    assert isinstance(verdict, Unknown)
+    assert causes(verdict) == ("open_upper_bound",)
+
+
+def test_tier_c_corroborates_an_open_statement() -> None:
+    verdict = evaluate(
+        evaluation(
+            statement("supports", ">=3.10"),
+            corroboration("3.13"),
+            release_facts=facts(declared_about_released_at=moment(2026)),
+        )
+    )
+    assert isinstance(verdict, Supported)
+    assert verdict.verdict_evidence_ids == ("ev-statement", "ev-corroboration")
+
+
 def test_corroboration_alone_is_never_supported() -> None:
     verdict = evaluate(evaluation(corroboration("3.13")))
     assert isinstance(verdict, Unknown)

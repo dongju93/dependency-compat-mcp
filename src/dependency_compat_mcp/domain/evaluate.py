@@ -61,7 +61,11 @@ from dependency_compat_mcp.domain.diagnostics import (
 from dependency_compat_mcp.domain.errors import InvariantViolation
 from dependency_compat_mcp.domain.relations import ResolvedRelation
 from dependency_compat_mcp.domain.targets import ExactVersion, TargetId, version_of
-from dependency_compat_mcp.domain.versions import admits, release_tuple
+from dependency_compat_mcp.domain.versions import (
+    admits,
+    admitted_under_ceiling,
+    release_tuple,
+)
 
 __all__ = [
     "EvaluationInput",
@@ -219,6 +223,10 @@ class _Applies:
     # but it does forbid `supported`, which would otherwise be a claim about every
     # environment that this declaration contradicts in some of them.
     blocks_support: bool = False
+    # Set only on a support statement whose range has no ceiling. Such a statement admits
+    # the version for the same reason an open gate does - nobody wrote an end to it - so it
+    # is subject to the same ceiling and floor rules before it may stand as support.
+    open_ended: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -254,6 +262,10 @@ class _Buckets:
     # Kept apart because these, unlike the rest, are reasons a `supported` reached through
     # some other claim would overstate the evidence.
     support_blockers: tuple[DecisionCause, ...]
+    # The subset of `stated_includes` whose range is open above. Every inclusion still
+    # counts for steps 2 and 3, but only a bounded one is a statement about this exact
+    # version on its own; an open one has to pass the ceiling and floor rules first.
+    open_includes: tuple[EvidenceId, ...]
 
 
 def _claim_evidence_id(claim: Claim) -> EvidenceId:
@@ -336,7 +348,10 @@ def _classify_gate(gate: InstallationGate, version: ExactVersion) -> _Outcome:
         return _Applies(
             bucket="gate_satisfied",
             evidence_id=gate.evidence_id,
-            closes_ceiling=gate.bounded_above,
+            # Either the whole range is closed, or a closed branch of an npm union admits
+            # this version - the same reading the statement classifier uses below.
+            closes_ceiling=gate.bounded_above
+            or admitted_under_ceiling(gate.expression, gate.scheme, version) is True,
         )
     return _Applies(bucket="gate_violated", evidence_id=gate.evidence_id)
 
@@ -368,7 +383,19 @@ def _classify_statement(
         )
     match statement.stance:
         case "supports":
-            return _Applies(bucket="stated_includes", evidence_id=statement.evidence_id)
+            # Read the same way as an open gate (03, step 5): `engines.node: ">=0.10.0"`
+            # written in 2019 is not a statement that Node 22 is supported. The question is
+            # whether a *closed* part of the range admits this version, so the `^18.0.0`
+            # of `^18.0.0 || >=20.0.0` still states 18.x. An unparseable range cannot be
+            # shown to close, so it counts as open.
+            return _Applies(
+                bucket="stated_includes",
+                evidence_id=statement.evidence_id,
+                open_ended=admitted_under_ceiling(
+                    statement.expression, statement.scheme, version
+                )
+                is not True,
+            )
         case "excludes":
             return _Applies(bucket="stated_excludes", evidence_id=statement.evidence_id)
         case never:
@@ -432,6 +459,7 @@ def _classify_all(claims: Sequence[Claim], version: ExactVersion) -> _Buckets:
     limitations: list[LimitationCode] = []
     causes: list[DecisionCause] = []
     support_blockers: list[DecisionCause] = []
+    open_includes: list[EvidenceId] = []
     closed_ceiling = False
 
     for claim in claims:
@@ -448,6 +476,8 @@ def _classify_all(claims: Sequence[Claim], version: ExactVersion) -> _Buckets:
                     causes.append(outcome.cause)
                     if outcome.blocks_support:
                         support_blockers.append(outcome.cause)
+                if outcome.open_ended and identifier not in open_includes:
+                    open_includes.append(identifier)
                 # One closed ceiling bounds the conjunction of gates, so `any` is the
                 # right reading of "the author enumerated the supported range".
                 closed_ceiling = closed_ceiling or outcome.closes_ceiling
@@ -465,6 +495,7 @@ def _classify_all(claims: Sequence[Claim], version: ExactVersion) -> _Buckets:
         limitations=tuple(limitations),
         causes=tuple(causes),
         support_blockers=tuple(support_blockers),
+        open_includes=tuple(open_includes),
     )
 
 
@@ -649,6 +680,14 @@ def _lower_bound_check(facts: ReleaseFacts) -> _FloorCheck:
             assert_never(never)
 
 
+def _bounded_includes(buckets: _Buckets) -> tuple[EvidenceId, ...]:
+    return tuple(
+        identifier
+        for identifier in buckets.stated_includes
+        if identifier not in buckets.open_includes
+    )
+
+
 def _step_five(
     buckets: _Buckets,
     facts: ReleaseFacts,
@@ -656,12 +695,33 @@ def _step_five(
     limitations: Sequence[Limitation],
 ) -> Verdict:
     gates = buckets.gate_satisfied
-    corroborating = _dedup(buckets.stated_includes + buckets.corroborates)
 
     if buckets.closed_ceiling:
         # An enumerated range *is* the statement: the author named where support stops.
         return _supported(gates, notices, limitations)
 
+    # An open support statement is no better evidence than the open gate it would back.
+    corroborating = _dedup(_bounded_includes(buckets) + buckets.corroborates)
+    return _settle_open_range(
+        gates, corroborating, buckets, facts, notices, limitations
+    )
+
+
+def _settle_open_range(
+    admitting: tuple[EvidenceId, ...],
+    corroborating: tuple[EvidenceId, ...],
+    buckets: _Buckets,
+    facts: ReleaseFacts,
+    notices: Sequence[Notice],
+    limitations: Sequence[Limitation],
+) -> Verdict:
+    """Apply the ceiling and floor rules to ranges that admit the version but never end.
+
+    ``admitting`` is the open-ended evidence - satisfied gates in step 5, support
+    statements in step 6 - and is what every cause names, because it is what a caller has
+    to read to see why an admitted version is still not a stated one.
+    """
+    gates = admitting
     match _declared_about_release_order(facts):
         case "newer" | "unavailable" as order:
             if corroborating:
@@ -728,11 +788,25 @@ def _step_five(
 def _step_six(
     relation: ResolvedRelation,
     buckets: _Buckets,
+    facts: ReleaseFacts,
     notices: Sequence[Notice],
     limitations: Sequence[Limitation],
 ) -> Verdict:
-    if buckets.stated_includes:
-        return _supported(buckets.stated_includes, notices, limitations)
+    bounded = _bounded_includes(buckets)
+    if bounded:
+        return _supported(bounded, notices, limitations)
+
+    if buckets.open_includes:
+        # Tier C may corroborate an open statement exactly as it corroborates an open gate,
+        # and the rules that decide whether it must are the same ones.
+        return _settle_open_range(
+            buckets.open_includes,
+            buckets.corroborates,
+            buckets,
+            facts,
+            notices,
+            limitations,
+        )
 
     if buckets.corroborates:
         # Absolute rule 3 of 03, expressed as an outcome: tier C alone never carries a
@@ -841,7 +915,7 @@ def evaluate(evaluation: EvaluationInput) -> Verdict:
     if buckets.gate_satisfied:
         decided = _step_five(buckets, facts, notices, limitations)
     elif not buckets.gate_violated:
-        decided = _step_six(relation, buckets, notices, limitations)
+        decided = _step_six(relation, buckets, facts, notices, limitations)
     else:  # pragma: no cover - unreachable by construction
         # Step 7. Steps 0-6 exhaust every combination a valid input can produce, so
         # arriving here means a constructor let through a state it should have rejected.
