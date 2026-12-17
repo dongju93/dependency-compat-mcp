@@ -804,6 +804,37 @@ def test_a_repeated_lookup_is_served_from_cache() -> None:
     assert first["verdict"] == second["verdict"] == "supported"
 
 
+def test_a_failed_registry_lookup_is_not_cached() -> None:
+    """One timeout must not be replayed as `lookup_failed` for the whole TTL."""
+    url = pypi_url("django", "5.2")
+    fetcher = FakeFetcher(failures={url: "timeout"})
+    service = build_service(fetcher)
+    first = _check(service, ("pypi", "django", "5.2"), ("runtime", "python", "3.13.0"))
+    assert first["reason"] == "lookup_failed"
+
+    fetcher.failures = {}
+    fetcher.payloads = {
+        url: pypi_release("Django", "5.2", requires_python=">=3.10,<3.14")
+    }
+    second = _check(service, ("pypi", "django", "5.2"), ("runtime", "python", "3.13.0"))
+
+    assert second["verdict"] == "supported"
+    assert fetcher.calls.count(url) == 2
+
+
+def test_a_missing_registry_release_is_cached() -> None:
+    """A 404 is an answer the registry gave, so it is kept like a document."""
+    url = pypi_url("django", "9.9")
+    fetcher = FakeFetcher()
+    service = build_service(fetcher)
+    for _ in range(2):
+        result = _check(
+            service, ("pypi", "django", "9.9"), ("runtime", "python", "3.13.0")
+        )
+        assert result["reason"] == "release_not_found"
+    assert fetcher.calls.count(url) == 1
+
+
 @pytest.mark.parametrize(
     ("subject", "counterpart"),
     [

@@ -588,7 +588,12 @@ class CompatibilityService:
         )
         cached = self._cache.get(key)
         lookup = cached if cached is not None else await adapter.fetch_release(target)
-        if cached is None:
+        if cached is None and not isinstance(lookup, LookupFailed):
+            # A document and a 404 are answers the registry gave about this exact release.
+            # A failure is not: it is a fact about one attempt - a timeout, a 503, a
+            # rate limit - and caching it would replay that attempt as `lookup_failed`
+            # to every caller asking about the same release for the whole TTL, on a
+            # server whose whole promise is to consult the source at request time.
             self._cache.set(key, lookup)
 
         match lookup:
