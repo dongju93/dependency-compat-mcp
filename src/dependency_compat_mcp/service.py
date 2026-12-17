@@ -64,6 +64,7 @@ from dependency_compat_mcp.domain.claims import (
     Claim,
     CompatibilityStatement,
     Corroboration,
+    DeprecatedInfo,
     EolNotApplicable,
     EolPublished,
     EolStatus,
@@ -91,6 +92,7 @@ from dependency_compat_mcp.domain.evaluate import (
     EvaluationInput,
     Unknown,
     evaluate,
+    release_state_notices,
 )
 from dependency_compat_mcp.domain.relations import (
     ResolvedRelation,
@@ -142,6 +144,7 @@ class _Collected:
     yanked: YankedInfo | None
     found: bool
     checks: tuple[SourceCheck, ...]
+    deprecated: DeprecatedInfo | None = None
 
 
 @dataclass(slots=True)
@@ -269,6 +272,8 @@ class CompatibilityService:
             declared_about_eol=declared_side.eol,
             declaring_yanked=declaring_side.yanked,
             declared_about_yanked=declared_side.yanked,
+            declaring_deprecated=declaring_side.deprecated,
+            declared_about_deprecated=declared_side.deprecated,
         )
         verdict = evaluate(
             EvaluationInput(
@@ -335,6 +340,9 @@ class CompatibilityService:
                 lookups=checks,
                 marker_guarded=marker_guarded,
                 extra_guarded=extra_guarded,
+                notices=tuple(
+                    release_state_notices("subject", side.yanked, side.deprecated)
+                ),
             )
         )
         return build_context_result(
@@ -603,6 +611,7 @@ class CompatibilityService:
                     released_at=lookup.released_at,
                     eol=EolNotApplicable(),
                     yanked=lookup.yanked,
+                    deprecated=lookup.deprecated,
                     found=True,
                     checks=(
                         SourceCheck(

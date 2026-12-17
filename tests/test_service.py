@@ -541,6 +541,55 @@ def test_a_yanked_release_still_gets_a_verdict_plus_a_notice() -> None:
 
     assert result["verdict"] == "supported"
     assert "subject_yanked" in _codes(result, "notices")
+    [notice] = result["notices"]
+    assert notice["detail"] == "Broken sdist"
+
+
+def test_a_deprecated_npm_release_gets_a_notice_with_the_publisher_message() -> None:
+    fetcher = FakeFetcher(
+        payloads={
+            npm_url("app", "1.0.0"): npm_manifest(
+                "app", "1.0.0", dependencies={"old-lib": "^2.0.0"}
+            ),
+            npm_url("old-lib", "2.1.0"): {
+                **npm_manifest("old-lib", "2.1.0"),
+                "deprecated": "old-lib is no longer maintained; use new-lib.",
+            },
+        }
+    )
+    result = _check(
+        build_service(fetcher), ("npm", "app", "1.0.0"), ("npm", "old-lib", "2.1.0")
+    )
+
+    assert result["verdict"] == "supported"
+    assert result["notices"] == [
+        {
+            "code": "counterpart_deprecated",
+            "evidence_ids": [],
+            "detail": "old-lib is no longer maintained; use new-lib.",
+        }
+    ]
+
+
+def test_context_reports_the_release_own_yank() -> None:
+    """The context tool reads the same document, so it must not hide the withdrawal."""
+    fetcher = FakeFetcher(
+        payloads={
+            pypi_url("django", "5.2"): pypi_release(
+                "Django",
+                "5.2",
+                requires_python=">=3.10,<3.14",
+                yanked=True,
+                yanked_reason="Broken sdist",
+            )
+        }
+    )
+    result = _context(build_service(fetcher), ("pypi", "django", "5.2"))
+
+    assert result["availability"] == "available"
+    assert result["notices"] == [
+        {"code": "subject_yanked", "evidence_ids": [], "detail": "Broken sdist"}
+    ]
 
 
 def test_a_large_npm_package_uses_its_exact_version_manifest() -> None:

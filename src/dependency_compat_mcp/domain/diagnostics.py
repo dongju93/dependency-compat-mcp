@@ -67,6 +67,8 @@ type LimitationCode = Literal[
 type NoticeCode = Literal[
     "subject_yanked",
     "counterpart_yanked",
+    "subject_deprecated",
+    "counterpart_deprecated",
     "gate_contradicts_statement",
 ]
 
@@ -79,6 +81,8 @@ LIMITATION_CODES: Final[tuple[LimitationCode, ...]] = (
 NOTICE_CODES: Final[tuple[NoticeCode, ...]] = (
     "subject_yanked",
     "counterpart_yanked",
+    "subject_deprecated",
+    "counterpart_deprecated",
     "gate_contradicts_statement",
 )
 
@@ -92,10 +96,16 @@ class Limitation:
 
 @dataclass(frozen=True, slots=True)
 class Notice:
-    """A confirmed fact that does not move the verdict, with the sources it rests on."""
+    """A confirmed fact that does not move the verdict, with the sources it rests on.
+
+    ``detail`` is the publisher's own words where the fact comes with some - a PEP 592
+    yank reason, an npm deprecation message - passed through verbatim because it is what
+    an installer would print, and usually the only place the replacement release is named.
+    """
 
     code: NoticeCode
     evidence_ids: tuple[EvidenceId, ...] = field(default=())
+    detail: str | None = None
 
 
 def sorted_limitations(limitations: Iterable[Limitation]) -> tuple[Limitation, ...]:
@@ -105,12 +115,23 @@ def sorted_limitations(limitations: Iterable[Limitation]) -> tuple[Limitation, .
 
 
 def sorted_notices(notices: Iterable[Notice]) -> tuple[Notice, ...]:
-    """Merge notices sharing a code, union their evidence, and order by the code order."""
+    """Merge notices sharing a code, union their evidence, and order by the code order.
+
+    Each code names one release, so two notices sharing it describe the same fact and
+    carry the same ``detail``; the first non-empty one is kept.
+    """
     merged: dict[NoticeCode, set[EvidenceId]] = {}
+    details: dict[NoticeCode, str] = {}
     for notice in notices:
         merged.setdefault(notice.code, set()).update(notice.evidence_ids)
+        if notice.detail and notice.code not in details:
+            details[notice.code] = notice.detail
     return tuple(
-        Notice(code=code, evidence_ids=tuple(sorted(merged[code])))
+        Notice(
+            code=code,
+            evidence_ids=tuple(sorted(merged[code])),
+            detail=details.get(code),
+        )
         for code in NOTICE_CODES
         if code in merged
     )

@@ -19,6 +19,7 @@ from dependency_compat_mcp.domain.claims import (
     Claim,
     CompatibilityStatement,
     Corroboration,
+    DeprecatedInfo,
     Evidence,
     EvidenceId,
     InstallationGate,
@@ -54,6 +55,8 @@ class ReleaseDocument:
     yanked: YankedInfo | None
     claims: tuple[Claim, ...]
     evidence: tuple[Evidence, ...]
+    # npm only. PyPI has no deprecation field; its withdrawal state is `yanked`.
+    deprecated: DeprecatedInfo | None = None
 
 
 @dataclass(frozen=True, slots=True)

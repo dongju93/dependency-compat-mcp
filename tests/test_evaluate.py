@@ -16,6 +16,7 @@ from dependency_compat_mcp.domain.claims import (
     Claim,
     CompatibilityStatement,
     Corroboration,
+    DeprecatedInfo,
     EolNotApplicable,
     EolPublished,
     EolStatus,
@@ -116,6 +117,8 @@ def facts(
     declared_about_eol: EolStatus = NO_LIFECYCLE,
     declaring_yanked: YankedInfo | None = None,
     declared_about_yanked: YankedInfo | None = None,
+    declaring_deprecated: DeprecatedInfo | None = None,
+    declared_about_deprecated: DeprecatedInfo | None = None,
 ) -> ReleaseFacts:
     return ReleaseFacts(
         declaring_released_at=declaring_released_at,
@@ -123,6 +126,8 @@ def facts(
         declared_about_eol=declared_about_eol,
         declaring_yanked=declaring_yanked,
         declared_about_yanked=declared_about_yanked,
+        declaring_deprecated=declaring_deprecated,
+        declared_about_deprecated=declared_about_deprecated,
     )
 
 
@@ -669,7 +674,25 @@ def test_yanked_notices_follow_the_callers_argument_order() -> None:
             ),
         )
     )
-    assert verdict.notices == (Notice("subject_yanked"), Notice("counterpart_yanked"))
+    assert verdict.notices == (
+        Notice("subject_yanked", detail="broken wheel"),
+        Notice("counterpart_yanked"),
+    )
+
+
+def test_deprecated_notices_carry_the_message_and_follow_argument_order() -> None:
+    verdict = evaluate(
+        evaluation(
+            gate(),
+            relation=REVERSED_RELATION,
+            release_facts=facts(
+                declaring_deprecated=DeprecatedInfo(message="Use 3.0 instead."),
+            ),
+        )
+    )
+    assert verdict.notices == (
+        Notice("counterpart_deprecated", detail="Use 3.0 instead."),
+    )
 
 
 def test_reversed_direction_swaps_the_yanked_notices() -> None:

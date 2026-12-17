@@ -29,6 +29,7 @@ from dependency_compat_mcp.adapters.protocol import (
 )
 from dependency_compat_mcp.domain.claims import (
     CompatibilityStatement,
+    DeprecatedInfo,
     Fetched,
     InstallationGate,
     VersionConstraintEvidence,
@@ -270,6 +271,26 @@ def test_exact_version_manifests_have_no_release_time() -> None:
 
 def test_npm_releases_are_never_yanked() -> None:
     assert sample_document().yanked is None
+
+
+def test_a_deprecation_message_is_carried_verbatim() -> None:
+    payload = load("npm_sample_package.json")["versions"]["4.19.2"]
+    payload["deprecated"] = "Upgrade to 5.x; 4.x has a known vulnerability."
+    document = parse_manifest(npm_target(), payload, retrieved_at=RETRIEVED_AT)
+    assert isinstance(document, ReleaseDocument)
+    assert document.deprecated == DeprecatedInfo(
+        message="Upgrade to 5.x; 4.x has a known vulnerability."
+    )
+
+
+@pytest.mark.parametrize("message", ["", "  ", None, True])
+def test_a_lifted_or_malformed_deprecation_is_not_reported(message: object) -> None:
+    """`npm deprecate pkg@1.0.0 ""` lifts a deprecation by writing an empty string."""
+    payload = load("npm_sample_package.json")["versions"]["4.19.2"]
+    payload["deprecated"] = message
+    document = parse_manifest(npm_target(), payload, retrieved_at=RETRIEVED_AT)
+    assert isinstance(document, ReleaseDocument)
+    assert document.deprecated is None
 
 
 def test_a_manifest_without_engines_produces_no_statement() -> None:

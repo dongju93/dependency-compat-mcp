@@ -32,6 +32,7 @@ from dependency_compat_mcp.domain.claims import (
     Claim,
     CompatibilityStatement,
     Corroboration,
+    DeprecatedInfo,
     EolNotApplicable,
     EolPublished,
     EolUnavailable,
@@ -41,6 +42,7 @@ from dependency_compat_mcp.domain.claims import (
     MarkerCondition,
     ReleaseFacts,
     SourceCheck,
+    YankedInfo,
 )
 from dependency_compat_mcp.domain.diagnostics import (
     ClaimGuard,
@@ -70,6 +72,7 @@ __all__ = [
     "Verdict",
     "coverage_limitations",
     "evaluate",
+    "release_state_notices",
 ]
 
 type UnknownReason = Literal[
@@ -493,21 +496,49 @@ def coverage_limitations(lookups: Iterable[SourceCheck]) -> tuple[Limitation, ..
 def _release_state_notices(
     relation: ResolvedRelation, facts: ReleaseFacts
 ) -> list[Notice]:
-    """Map yanked releases onto the *caller's* subject/counterpart vocabulary.
+    """Map yanked and deprecated releases onto the *caller's* subject/counterpart vocabulary.
 
     The notice codes are relative to the argument order the caller used, while the facts
     are relative to the declaring side. Under ``direction = "reversed"`` those differ, so
     the mapping is computed rather than assumed.
     """
-    notices: list[Notice] = []
     declaring_is_subject = relation.declaring == relation.subject
-    if facts.declaring_yanked is not None:
+    declaring_side = "subject" if declaring_is_subject else "counterpart"
+    declared_side = "counterpart" if declaring_is_subject else "subject"
+    return [
+        *release_state_notices(
+            declaring_side, facts.declaring_yanked, facts.declaring_deprecated
+        ),
+        *release_state_notices(
+            declared_side, facts.declared_about_yanked, facts.declared_about_deprecated
+        ),
+    ]
+
+
+def release_state_notices(
+    side: Literal["subject", "counterpart"],
+    yanked: YankedInfo | None,
+    deprecated: DeprecatedInfo | None,
+) -> list[Notice]:
+    """The notices one release's distribution state produces, named for ``side``.
+
+    Shared with ``get_compatibility_context`` so a yank or deprecation reads the same on
+    both tools.
+    """
+    notices: list[Notice] = []
+    if yanked is not None:
         notices.append(
-            Notice("subject_yanked" if declaring_is_subject else "counterpart_yanked")
+            Notice(
+                "subject_yanked" if side == "subject" else "counterpart_yanked",
+                detail=yanked.reason,
+            )
         )
-    if facts.declared_about_yanked is not None:
+    if deprecated is not None:
         notices.append(
-            Notice("counterpart_yanked" if declaring_is_subject else "subject_yanked")
+            Notice(
+                "subject_deprecated" if side == "subject" else "counterpart_deprecated",
+                detail=deprecated.message,
+            )
         )
     return notices
 
