@@ -46,6 +46,9 @@ from dependency_compat_mcp.adapters.protocol import (
     DevDependency,
     LookupFailed,
     PlatformRestriction,
+    PublishTimes,
+    PublishTimesFailed,
+    PublishTimesLookup,
     ReleaseDocument,
     ReleaseLookup,
     ReleaseNotFound,
@@ -183,31 +186,6 @@ what lets the large packuments of popular packages (vite's is 37 MiB) be read at
 def packument_url(name: CanonicalName) -> str:
     """The full packument; read only for its ``time`` map."""
     return build_url(NPM_REGISTRY_HOST, str(name))
-
-
-@dataclass(frozen=True, slots=True)
-class PublishTimes:
-    """Publication instants by exact version string, as the packument's ``time`` map has them.
-
-    Only versions are kept: the map's ``created`` and ``modified`` keys describe the
-    package, not a release, and an entry that does not parse is dropped rather than guessed.
-    """
-
-    by_version: Mapping[str, datetime]
-    # The packument's `dist-tags.latest`, the release `npm install <name>` picks. None
-    # when the document names none, which is not a failure of the time map beside it.
-    latest: str | None = None
-
-    def at(self, version: str) -> datetime | None:
-        return self.by_version.get(version)
-
-
-@dataclass(frozen=True, slots=True)
-class PublishTimesFailed:
-    detail: str
-
-
-type PublishTimesLookup = PublishTimes | PublishTimesFailed
 
 
 def parse_publish_times(name: CanonicalName, payload: object) -> PublishTimesLookup:

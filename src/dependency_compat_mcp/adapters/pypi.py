@@ -49,7 +49,13 @@ from typing import Final, assert_never
 from urllib.parse import urlsplit
 
 from packaging.requirements import InvalidRequirement, Requirement
-from packaging.utils import canonicalize_name
+from packaging.utils import (
+    InvalidSdistFilename,
+    InvalidWheelFilename,
+    canonicalize_name,
+    parse_sdist_filename,
+)
+from packaging.utils import parse_wheel_filename as parse_wheel_name
 from packaging.version import InvalidVersion, Version
 
 from dependency_compat_mcp.adapters.protocol import (
@@ -64,6 +70,9 @@ from dependency_compat_mcp.adapters.protocol import (
     ProjectStatus,
     ProjectStatusFailed,
     ProjectStatusLookup,
+    PublishTimes,
+    PublishTimesFailed,
+    PublishTimesLookup,
     ReleaseDocument,
     ReleaseLookup,
     ReleaseNotFound,
@@ -102,7 +111,13 @@ from dependency_compat_mcp.infra.http import (
     build_url,
 )
 
-__all__ = ["FILES_HOST", "PYPI_HOST", "PyPIAdapter", "with_core_metadata"]
+__all__ = [
+    "FILES_HOST",
+    "PYPI_HOST",
+    "PyPIAdapter",
+    "parse_release_times",
+    "with_core_metadata",
+]
 
 PYPI_HOST: Final = "pypi.org"
 FILES_HOST: Final = "files.pythonhosted.org"
@@ -134,6 +149,7 @@ class PyPIAdapter:
     latest_source_id: SourceId = "pypi_latest"
     core_metadata_source_id: SourceId = "pypi_core_metadata"
     project_status_source_id: SourceId = "pypi_project_status"
+    release_time_source_id: SourceId = "pypi_release_time"
 
     __slots__ = ("_fetcher", "_files")
 
@@ -221,9 +237,31 @@ class PyPIAdapter:
             case _:  # pragma: no cover - exhaustive over HttpResult
                 assert_never(result)
 
+    async def fetch_release_times(self, name: CanonicalName) -> PublishTimesLookup:
+        """Date every version of ``name`` by the first upload of its files.
+
+        The JSON simple index lists each file with its PEP 700 ``upload-time``, and the
+        file name says which version it belongs to. Only ``name`` and ``files`` are kept,
+        under the trimmed-read ceiling; a project whose file list alone passes the
+        per-value limit leaves its releases undated. A 404 is a failure, as for the
+        project status read from the same page.
+        """
+        url = project_status_url(name)
+        result = await self._fetcher.get_json(url, keep=_FILE_KEYS)
+        match result:
+            case HttpNotFound():
+                return PublishTimesFailed(detail="not_found")
+            case HttpFailed(detail=detail):
+                return PublishTimesFailed(detail=detail)
+            case HttpOk(payload=payload):
+                return parse_release_times(name, payload)
+            case _:  # pragma: no cover - exhaustive over HttpResult
+                assert_never(result)
+
 
 PROJECT_KEYS: Final = frozenset({"info"})
 _STATUS_KEYS: Final = frozenset({"project-status", "name", "versions"})
+_FILE_KEYS: Final = frozenset({"name", "files"})
 # PEP 792's statuses. An index that names another is a document this server cannot read.
 PROJECT_STATUSES: Final = frozenset({"active", "archived", "deprecated", "quarantined"})
 # PEP 691 content negotiation by query string, which PyPI honours only unescaped: the
@@ -276,6 +314,54 @@ def parse_project_status(
         retrieved_at=retrieved_at,
         versions=versions,
     )
+
+
+def parse_release_times(name: CanonicalName, payload: object) -> PublishTimesLookup:
+    """Each version's earliest file upload on a simple-index page for ``name``. Pure.
+
+    The page must name the project that was asked for, so another project's dates are
+    never lent to this one. A file's version comes from its wheel or sdist name, which
+    must name the same project; any other file - an egg, an installer, a name that does
+    not parse - dates nothing, and neither does a file without a readable
+    ``upload-time``. Keys are normalised versions (``str(Version(...))``).
+    """
+    if not isinstance(payload, dict):
+        return PublishTimesFailed(detail="invalid_document")
+    raw_name = payload.get("name")
+    files = payload.get("files")
+    if not isinstance(raw_name, str) or not isinstance(files, list):
+        return PublishTimesFailed(detail="invalid_document")
+    try:
+        if parse_pypi_name(raw_name) != name:
+            return PublishTimesFailed(detail="invalid_document")
+    except InputError:
+        return PublishTimesFailed(detail="invalid_document")
+    by_version: dict[str, datetime] = {}
+    for entry in files:
+        if not isinstance(entry, dict):
+            continue
+        moment = _parse_timestamp(entry.get("upload-time"))
+        version = _file_version(entry.get("filename"), str(name))
+        if moment is None or version is None:
+            continue
+        earliest = by_version.get(version)
+        if earliest is None or moment < earliest:
+            by_version[version] = moment
+    return PublishTimes(by_version=by_version)
+
+
+def _file_version(filename: object, project: str) -> str | None:
+    """The normalised version a wheel or sdist of ``project`` is named for, or ``None``."""
+    if not isinstance(filename, str):
+        return None
+    try:
+        if filename.endswith(".whl"):
+            parsed_name, version, _, _ = parse_wheel_name(filename)
+        else:
+            parsed_name, version = parse_sdist_filename(filename)
+    except InvalidWheelFilename, InvalidSdistFilename, InvalidVersion:
+        return None
+    return str(version) if canonicalize_name(parsed_name) == project else None
 
 
 def project_url(name: CanonicalName) -> str:

@@ -584,30 +584,77 @@ def test_a_rejected_release_names_the_newest_the_closed_range_admits() -> None:
         " The newest pypi:asgiref release that pypi:django 5.1.4's range admits is "
         "3.8.1."
     )
+    # A closed range settles it without dates, so the file list is not read.
+    assert all(c["source"] != "pypi_release_time" for c in result["sources_checked"])
 
 
-def test_an_open_range_names_no_release_it_cannot_date() -> None:
-    """The PyPI index page lists no dates, so an open range could point past its author."""
-    fetcher = FakeFetcher(
+def _numpy_index(**extra: object) -> dict[str, object]:
+    return {
+        "name": "numpy",
+        "versions": ["1.21.0", "1.26.4", "2.5.5"],
+        **extra,
+    }
+
+
+def _open_range_fetcher(index: dict[str, object]) -> FakeFetcher:
+    return FakeFetcher(
         payloads={
+            # Uploaded 2024-04-08, by the fixture's default.
             pypi_url("pandas", "2.2.3"): pypi_release(
                 "pandas", "2.2.3", requires_dist=["numpy>=1.26.0"]
             ),
             pypi_url("numpy", "1.21.0"): pypi_release("numpy", "1.21.0"),
-            _status_url("numpy"): {
-                "name": "numpy",
-                "versions": ["1.21.0", "1.26.4", "2.5.5"],
-            },
+            _status_url("numpy"): index,
         }
     )
+
+
+def test_an_open_pypi_range_counts_releases_uploaded_before_the_declaring_one() -> None:
+    """The index's file list dates each version; 2.5.5 came after pandas 2.2.3."""
+    index = _numpy_index(
+        files=[
+            {
+                "filename": "numpy-1.26.4.tar.gz",
+                "upload-time": "2024-02-05T00:00:00Z",
+            },
+            {
+                "filename": "numpy-1.26.4-cp312-cp312-win_amd64.whl",
+                "upload-time": "2024-02-06T00:00:00Z",
+            },
+            {
+                "filename": "numpy-2.5.5.tar.gz",
+                "upload-time": "2025-06-01T00:00:00Z",
+            },
+        ]
+    )
     result = _check(
-        build_service(fetcher),
+        build_service(_open_range_fetcher(index)),
+        ("pypi", "pandas", "2.2.3"),
+        ("pypi", "numpy", "1.21.0"),
+    )
+
+    assert result["verdict"] == "unsupported"
+    notice = next(n for n in result["notices"] if n["code"] == "newest_admitted")
+    assert notice["detail"] == "1.26.4"
+    assert {
+        "role": "declared_about",
+        "outcome": "ok",
+        "required": False,
+    }.items() <= _row(result, "pypi_release_time").items()
+
+
+def test_an_open_range_names_no_release_it_cannot_date() -> None:
+    """Without the file list, an open range could point past its author."""
+    result = _check(
+        build_service(_open_range_fetcher(_numpy_index())),
         ("pypi", "pandas", "2.2.3"),
         ("pypi", "numpy", "1.21.0"),
     )
 
     assert result["verdict"] == "unsupported"
     assert all(n["code"] != "newest_admitted" for n in result["notices"])
+    row = _row(result, "pypi_release_time")
+    assert (row["outcome"], row["detail"]) == ("failed", "invalid_document")
 
 
 def test_a_rejected_npm_peer_names_the_newest_release_from_the_packument() -> None:

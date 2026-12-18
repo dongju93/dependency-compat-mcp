@@ -287,6 +287,11 @@ class CompatibilityService:
     _project_status_flights: SingleFlight[str, ProjectStatusLookup] = field(
         init=False, repr=False
     )
+    # PyPI upload dates by version, keyed by project name; read for open ranges only.
+    _release_time_cache: TtlCache[str, PublishTimes] = field(init=False, repr=False)
+    _release_time_flights: SingleFlight[str, PublishTimesLookup] = field(
+        init=False, repr=False
+    )
     # Documents re-read because they lacked a release, keyed like their own caches.
     _rechecked: TtlCache[str, bool] = field(init=False, repr=False)
 
@@ -323,6 +328,10 @@ class CompatibilityService:
             ttl_seconds=self.cache_ttl_seconds, clock=self.clock
         )
         self._project_status_flights = SingleFlight()
+        self._release_time_cache = TtlCache(
+            ttl_seconds=self.cache_ttl_seconds, clock=self.clock
+        )
+        self._release_time_flights = SingleFlight()
         self._rechecked = TtlCache(ttl_seconds=self._absence_ttl(), clock=self.clock)
 
     def _absence_ttl(self) -> float:
@@ -932,7 +941,8 @@ class CompatibilityService:
         also applies there is not one a release list can settle. The release list is one
         this call reads anyway - the PyPI index page behind the project status, the cached
         runtime index - except on npm, where the packuments are read now and recorded as
-        optional rows.
+        optional rows. On PyPI an open range also has the index's file list read, as an
+        optional row, because only the files' upload times date its versions.
         """
         if not isinstance(verdict, Unsupported):
             return (), declaring_side, declared_side
@@ -952,6 +962,7 @@ class CompatibilityService:
         target = relation.declared_about
         published: Iterable[str] | Mapping[str, datetime]
         published_by = declaring_side.released_at
+        released_at: Mapping[str, datetime] | None = None
         match target:
             case PyPITarget():
                 published = (
@@ -959,6 +970,12 @@ class CompatibilityService:
                     if declared_status is not None
                     else ()
                 )
+                if open_range and published_by is not None and published:
+                    # The index's version list carries no dates; its file list does.
+                    times, declared_side = await self._recorded_release_times(
+                        declared_side, target, deadline
+                    )
+                    released_at = times.by_version if times is not None else None
             case NpmTarget():
                 times, declared_side = await self._recorded_publish_times(
                     declared_side, target, "declared_about", deadline
@@ -984,7 +1001,11 @@ class CompatibilityService:
             case _:
                 assert_never(target)
         newest = versions.newest_admitted(
-            published, target.version, ranges, published_by=published_by
+            published,
+            target.version,
+            ranges,
+            published_by=published_by,
+            released_at=released_at,
         )
         if newest is None:
             return (), declaring_side, declared_side
@@ -1029,6 +1050,46 @@ class CompatibilityService:
                     ),
                 ),
             )
+        return (times if isinstance(times, PublishTimes) else None), side
+
+    async def _recorded_release_times(
+        self, side: _Collected, target: PyPITarget, deadline: float
+    ) -> tuple[PublishTimes | None, _Collected]:
+        """PyPI's upload dates for ``target``'s project, with their row added to ``side``.
+
+        Read only when an open range has to be settled by release order: the file list
+        grows with every upload, so no other answer pays for it.
+        """
+        name = str(target.name)
+        times: PublishTimesLookup | None = self._release_time_cache.get(name)
+        if times is None:
+
+            async def fetch_and_store() -> PublishTimesLookup:
+                fetched = await self.pypi.fetch_release_times(target.name)
+                if isinstance(fetched, PublishTimes):
+                    self._release_time_cache.set(name, fetched)
+                return fetched
+
+            try:
+                async with asyncio.timeout_at(deadline):
+                    times = await self._release_time_flights.run(name, fetch_and_store)
+            except TimeoutError:
+                times = PublishTimesFailed(detail="timeout")
+        read = isinstance(times, PublishTimes)
+        side = replace(
+            side,
+            checks=(
+                *side.checks,
+                SourceCheck(
+                    source=self.pypi.release_time_source_id,
+                    target=_release_of(target),
+                    role="declared_about",
+                    outcome="ok" if read else "failed",
+                    required=False,
+                    detail=None if isinstance(times, PublishTimes) else times.detail,
+                ),
+            ),
+        )
         return (times if isinstance(times, PublishTimes) else None), side
 
     async def _newest_in_line(
