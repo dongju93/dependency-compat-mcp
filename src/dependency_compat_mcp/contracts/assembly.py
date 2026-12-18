@@ -99,6 +99,7 @@ from dependency_compat_mcp.domain.relations import (
     UnsupportedRelation,
 )
 from dependency_compat_mcp.domain.targets import (
+    NpmTarget,
     PyPITarget,
     Target,
     TargetId,
@@ -128,7 +129,8 @@ def target_out(target: Target) -> TargetOut:
         ),
         environment=(
             dict(target.environment)
-            if isinstance(target, PyPITarget) and target.environment is not None
+            if isinstance(target, PyPITarget | NpmTarget)
+            and target.environment is not None
             else None
         ),
     )

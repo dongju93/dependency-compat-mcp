@@ -12,13 +12,14 @@ from dataclasses import replace
 from typing import Final
 
 from dependency_compat_mcp.adapters.protocol import (
+    PlatformRestriction,
     ReleaseDocument,
     select_claims,
 )
 from dependency_compat_mcp.adapters.pypi import (
     project_page_url,
 )
-from dependency_compat_mcp.domain import versions
+from dependency_compat_mcp.domain import npm_platform, versions
 from dependency_compat_mcp.domain.claims import (
     CompatibilityStatement,
     Evidence,
@@ -68,6 +69,7 @@ __all__ = [
     "environment_wheel_notice",
     "extras_notice",
     "looks_for_reverse_declaration",
+    "platform_environment_notice",
     "requires_python_notice",
     "wheel_coverage_notice",
 ]
@@ -684,6 +686,88 @@ def _note_platform_restriction(
     )
 
 
+def _refusing_platform(
+    document: ReleaseDocument | None, target: Target
+) -> PlatformRestriction | None:
+    """The release's own os, cpu and libc fields, when they refuse the platform an npm
+    target's environment states as npm-install-checks would; otherwise ``None``."""
+    if (
+        document is None
+        or document.platform is None
+        or not isinstance(target, NpmTarget)
+        or not target.environment
+    ):
+        return None
+    platform = document.platform
+    fit = npm_platform.fit(
+        platform.os, platform.cpu, platform.libc, dict(target.environment)
+    )
+    return platform if fit == "refused" else None
+
+
+def platform_environment_notice(
+    target: Target, document: ReleaseDocument
+) -> Notice | None:
+    """For ``get_compatibility_context``: npm refuses the release on the stated platform.
+
+    fsevents 2.3.3 lists ``"os": ["darwin"]``; asked with ``{"os": "linux"}``, npm stops
+    with ``EBADPLATFORM``. The evidence is the release's own platform fields, which the
+    ``platform_restricted`` notice beside it already cites.
+    """
+    platform = _refusing_platform(document, target)
+    if platform is None:
+        return None
+    return Notice(
+        code="platform_excludes_environment",
+        evidence_ids=(platform.evidence.id,),
+        detail=platform.render(),
+    )
+
+
+def _note_platform_environment(
+    verdict: Verdict,
+    relation: ResolvedRelation,
+    declaring: ReleaseDocument | None,
+    declared: ReleaseDocument | None,
+) -> tuple[Verdict, tuple[Evidence, ...]]:
+    """Say so when either npm release refuses the platform the install states.
+
+    esbuild 0.24.0 needs ``@esbuild/linux-x64`` 0.24.0, which lists ``os: linux`` and
+    ``cpu: x64``; with ``{"os": "darwin"}`` npm skips that optional dependency. fsevents
+    2.3.3 itself lists ``os: darwin``, so with ``{"os": "linux"}`` npm refuses the subject
+    before its requirements matter. Only the declaring side's environment is read, as for
+    PyPI. The verdict stands: it answers the declaration, and the notice says where npm
+    never gets to use it.
+    """
+    subject = relation.declaring
+    added: list[Evidence] = []
+    platform = _refusing_platform(declaring, subject)
+    if platform is not None:
+        # The counterpart's platform fields carry the same id; the catalogue needs one
+        # id per entry, so the subject's copy is renamed.
+        evidence = replace(platform.evidence, id="npm:platform:subject")
+        added.append(evidence)
+        verdict = _with_notice(
+            verdict,
+            Notice(
+                code="subject_platform_excludes_environment",
+                evidence_ids=(evidence.id,),
+                detail=platform.render(),
+            ),
+        )
+    platform = _refusing_platform(declared, subject)
+    if platform is not None:
+        verdict = _with_notice(
+            verdict,
+            Notice(
+                code="counterpart_platform_excludes_environment",
+                evidence_ids=(platform.evidence.id,),
+                detail=platform.render(),
+            ),
+        )
+    return verdict, tuple(added)
+
+
 def _note_prerelease_exclusion(
     verdict: Verdict,
     relation: ResolvedRelation,
@@ -1171,6 +1255,9 @@ def annotate(
     verdict = _note_resolution_conflict(verdict, relation, declaring)
     verdict = _note_pip_skip(verdict, relation, declaring)
     verdict, platform_evidence = _note_platform_restriction(verdict, declared)
+    verdict, platform_environment_evidence = _note_platform_environment(
+        verdict, relation, declaring, declared
+    )
     verdict, python_evidence = _note_requires_python_environment(
         verdict, relation, declaring, declared
     )
@@ -1186,6 +1273,7 @@ def annotate(
         *extras_evidence,
         *bundled_evidence,
         *platform_evidence,
+        *platform_environment_evidence,
         *python_evidence,
         *environment_wheel_evidence,
     )

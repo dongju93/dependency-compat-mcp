@@ -35,6 +35,7 @@ __all__ = [
     "MAX_NAME_LENGTH",
     "MAX_VERSION_LENGTH",
     "NAMESPACE_PATTERN",
+    "NPM_ENVIRONMENT_VARIABLES",
     "REGISTERED_NAMESPACES",
     "REGISTERED_RUNTIME_NAMES",
     "CanonicalName",
@@ -59,6 +60,7 @@ __all__ = [
     "parse_environment",
     "parse_extras",
     "parse_namespace",
+    "parse_npm_environment",
     "parse_npm_name",
     "parse_pep440_version",
     "parse_pypi_name",
@@ -95,6 +97,57 @@ ENVIRONMENT_VARIABLES: Final[tuple[str, ...]] = (
     "sys_platform",
 )
 _PYTHON_VERSION_RE: Final = re.compile(r"^[0-9]+\.[0-9]+$")
+# The platform an npm install runs on, in the names npm's own --os, --cpu and --libc
+# settings take and npm-install-checks compares against a manifest's fields.
+NPM_ENVIRONMENT_VARIABLES: Final[tuple[str, ...]] = ("os", "cpu", "libc")
+# The values Node reports as process.platform and process.arch, and the two libc families
+# npm detects on Linux. A name outside these never matches a manifest written for Node,
+# so it is refused, with Node's spelling where a common other spelling is recognised.
+_NPM_ENVIRONMENT_VALUES: Final[dict[str, tuple[str, ...]]] = {
+    "os": (
+        "aix",
+        "android",
+        "cygwin",
+        "darwin",
+        "freebsd",
+        "haiku",
+        "linux",
+        "netbsd",
+        "openbsd",
+        "sunos",
+        "win32",
+    ),
+    "cpu": (
+        "arm",
+        "arm64",
+        "ia32",
+        "loong64",
+        "mips",
+        "mipsel",
+        "ppc",
+        "ppc64",
+        "riscv64",
+        "s390",
+        "s390x",
+        "x64",
+    ),
+    "libc": ("glibc", "musl"),
+}
+_NPM_ENVIRONMENT_SPELLINGS: Final[dict[str, str]] = {
+    "windows": "win32",
+    "win": "win32",
+    "win64": "win32",
+    "macos": "darwin",
+    "mac": "darwin",
+    "osx": "darwin",
+    "x86_64": "x64",
+    "amd64": "x64",
+    "x86": "ia32",
+    "i386": "ia32",
+    "i686": "ia32",
+    "aarch64": "arm64",
+    "gnu": "glibc",
+}
 
 # Environment values one interpreter always reports together. Each row is one platform
 # or one implementation; a key whose value picks out a single row fills the row's other
@@ -255,6 +308,10 @@ class PyPITarget:
 class NpmTarget:
     name: CanonicalName
     version: SemverVersion
+    # The platform the install runs on (`os`, `cpu`, `libc`), sorted by name, as npm's
+    # --os, --cpu and --libc settings state it. A manifest's own platform fields are
+    # checked against these; a field left out stays open.
+    environment: tuple[tuple[str, str], ...] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -782,6 +839,41 @@ def parse_environment(raw: Mapping[str, str]) -> tuple[tuple[str, str], ...]:
     return tuple(sorted(values.items()))
 
 
+def parse_npm_environment(raw: Mapping[str, str]) -> tuple[tuple[str, str], ...]:
+    """Check the platform an npm install states, in npm's own names.
+
+    ``{"os": "linux", "cpu": "x64"}`` is what ``npm install --os=linux --cpu=x64`` checks
+    a manifest's ``os`` and ``cpu`` fields against. ``x86_64`` or ``windows`` never match
+    a field written for Node, so they are refused with the name Node uses.
+    """
+    values: dict[str, str] = {}
+    for key, value in raw.items():
+        allowed = _NPM_ENVIRONMENT_VALUES.get(key)
+        if allowed is None:
+            raise InputError(
+                "environment_variable_not_registered",
+                f"{key!r} is not an npm platform setting. Accepted for an npm target: "
+                f"{', '.join(NPM_ENVIRONMENT_VARIABLES)}.",
+                field="environment",
+            )
+        _reject_untrimmed("environment", value, maximum=MAX_ENVIRONMENT_VALUE_LENGTH)
+        if value not in allowed:
+            spelling = _NPM_ENVIRONMENT_SPELLINGS.get(value.lower())
+            hint = (
+                f" Node calls it {spelling!r}."
+                if spelling is not None and spelling in allowed
+                else ""
+            )
+            raise InputError(
+                "environment_value_not_registered",
+                f"{key} {value!r} is not a value Node reports.{hint} Accepted: "
+                f"{', '.join(allowed)}.",
+                field="environment",
+            )
+        values[key] = value
+    return tuple(sorted(values.items()))
+
+
 def _fill_linked(values: dict[str, str]) -> None:
     for rows in _LINKED_VALUES:
         matches = [
@@ -873,16 +965,16 @@ def parse_target(
 
     The fields are checked in the 02 order (namespace grammar and registration, then the
     namespace's name parser, then its exact-version parser) so the reported error names
-    the first field that actually failed. ``extras`` and ``environment`` describe a PyPI
-    install, so on any other namespace they are refused as soon as the namespace is
-    known; on PyPI they are checked last.
+    the first field that actually failed. ``extras`` describe a PyPI install and
+    ``environment`` a PyPI or npm one, so elsewhere they are refused as soon as the
+    namespace is known; where they apply they are checked last.
     """
     parsed_namespace = parse_namespace(namespace)
-    if environment is not None and parsed_namespace != "pypi":
+    if environment is not None and parsed_namespace == "runtime":
         raise InputError(
             "environment_not_applicable",
-            "environment settles environment markers in a PyPI release's requirements; "
-            f"a {parsed_namespace} target has none. Leave environment out.",
+            "environment describes the install of a PyPI or npm release; a runtime "
+            "target is the interpreter itself. Leave environment out.",
             field="environment",
         )
     if extras is not None and parsed_namespace != "pypi":
@@ -904,7 +996,11 @@ def parse_target(
             )
         case "npm":
             return NpmTarget(
-                name=parse_npm_name(name), version=parse_semver_version(version)
+                name=parse_npm_name(name),
+                version=parse_semver_version(version),
+                environment=(
+                    None if environment is None else parse_npm_environment(environment)
+                ),
             )
         case "runtime":
             match parse_runtime_name(name):

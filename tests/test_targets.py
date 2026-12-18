@@ -690,17 +690,60 @@ def test_malformed_environments_are_input_errors(
 
 
 @pytest.mark.parametrize(
-    ("namespace", "name", "version"),
-    [("npm", "react", "19.0.0"), ("runtime", "python", "3.13.0")],
+    ("name", "version"), [("python", "3.13.0"), ("node", "22.11.0")]
 )
-def test_an_environment_outside_pypi_is_refused(
-    namespace: str, name: str, version: str
-) -> None:
+def test_an_environment_on_a_runtime_is_refused(name: str, version: str) -> None:
     with pytest.raises(InputError) as caught:
-        parse_target(namespace, name, version, environment={})
+        parse_target("runtime", name, version, environment={})
 
     assert caught.value.code == "environment_not_applicable"
     assert caught.value.field == "environment"
+
+
+def test_an_npm_environment_states_the_platform_in_npms_names() -> None:
+    target = parse_target(
+        "npm", "fsevents", "2.3.3", environment={"os": "linux", "cpu": "x64"}
+    )
+
+    assert isinstance(target, NpmTarget)
+    assert target.environment == (("cpu", "x64"), ("os", "linux"))
+    plain = parse_target("npm", "fsevents", "2.3.3")
+    assert isinstance(plain, NpmTarget)
+    assert plain.environment is None
+
+
+@pytest.mark.parametrize(
+    ("environment", "code", "fragment"),
+    [
+        (
+            {"sys_platform": "linux"},
+            "environment_variable_not_registered",
+            "Accepted for an npm target: os, cpu, libc.",
+        ),
+        (
+            {"cpu": "x86_64"},
+            "environment_value_not_registered",
+            "Node calls it 'x64'.",
+        ),
+        (
+            {"os": "Windows"},
+            "environment_value_not_registered",
+            "Node calls it 'win32'.",
+        ),
+        ({"libc": "uclibc"}, "environment_value_not_registered", "glibc, musl."),
+        ({"os": " linux"}, "surrounding_whitespace", "environment"),
+        ({"os": ""}, "empty_value", "environment"),
+    ],
+)
+def test_an_npm_environment_refuses_what_node_never_reports(
+    environment: dict[str, str], code: str, fragment: str
+) -> None:
+    with pytest.raises(InputError) as caught:
+        parse_target("npm", "fsevents", "2.3.3", environment=environment)
+
+    assert caught.value.code == code
+    assert caught.value.field == "environment"
+    assert fragment in str(caught.value)
 
 
 def test_an_environment_takes_the_values_an_interpreter_really_reports() -> None:

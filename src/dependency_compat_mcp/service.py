@@ -149,6 +149,7 @@ from dependency_compat_mcp.notes import (
     environment_wheel_notice,
     extras_notice,
     looks_for_reverse_declaration,
+    platform_environment_notice,
     requires_python_notice,
     wheel_coverage_notice,
 )
@@ -1007,6 +1008,9 @@ class CompatibilityService:
                     )
                 )
                 evidence.append(platform.evidence)
+                refused = platform_environment_notice(target, side.document)
+                if refused is not None:
+                    state_notices.append(refused)
 
         outcome = build_context(
             ContextInput(

@@ -69,6 +69,8 @@ from dependency_compat_mcp.domain.relations import (
     comparable_classes,
 )
 from dependency_compat_mcp.domain.targets import (
+    NPM_ENVIRONMENT_VARIABLES,
+    NpmTarget,
     PyPITarget,
     RegistryClass,
     RuntimeClass,
@@ -310,6 +312,15 @@ _BUNDLED: Final = (
 _PLATFORM_RESTRICTED: Final = (
     " {declared_about} installs only on {platforms}; npm refuses it on other platforms, "
     "and skips it when it is an optional dependency."
+)
+# Appended after a platform sentence when the release's os, cpu or libc fields refuse the
+# platform the install states. `stated` is that platform, as 'os linux and cpu x64'.
+_STATED_PLATFORM_REFUSED: Final = " The stated platform, {stated}, is not one of them."
+# Appended when the subject's own os, cpu or libc fields refuse the stated platform: npm
+# stops on the subject before any of its requirements is installed.
+_SUBJECT_PLATFORM_REFUSED: Final = (
+    " {declaring} installs only on {platforms}, so npm refuses it on the stated "
+    "platform, {stated}."
 )
 # Appended to `unsupported` when npm's pre-release rule is the whole reason: without it the
 # answer reads as if the version number itself fell outside the range.
@@ -565,6 +576,8 @@ TEMPLATES: Final[tuple[str, ...]] = (
     _ENGINES_NODE_MISMATCH,
     _BUNDLED,
     _PLATFORM_RESTRICTED,
+    _STATED_PLATFORM_REFUSED,
+    _SUBJECT_PLATFORM_REFUSED,
     _YANKED,
     _DEPRECATED,
     _CONDITIONAL_ENVIRONMENT,
@@ -1096,10 +1109,20 @@ def _resolved_summary(
         ),
         None,
     )
+    stated = _stated_npm_platform(relation.declaring)
+    for notice in verdict.notices:
+        if notice.code == "subject_platform_excludes_environment" and notice.detail:
+            summary += _SUBJECT_PLATFORM_REFUSED.format(
+                declaring=declaring,
+                platforms=_render_platforms(notice.detail),
+                stated=stated,
+            )
     if platform_detail:
         summary += _PLATFORM_RESTRICTED.format(
             declared_about=declared_about, platforms=_render_platforms(platform_detail)
         )
+        if "counterpart_platform_excludes_environment" in codes:
+            summary += _STATED_PLATFORM_REFUSED.format(stated=stated)
     if "engines_node_mismatch" in codes:
         summary += _ENGINES_NODE_MISMATCH.format(
             declaring=declaring, declared_about=declared_about
@@ -1369,7 +1392,7 @@ def summarise_context(
         + _wheel_sentences(outcome.notices)
         + _context_extra_sentences(outcome.notices)
         + _context_python_sentences(outcome.notices, target)
-        + _platform_sentences(outcome.notices)
+        + _platform_sentences(outcome.notices, target)
         + _withdrawn_sentences(outcome.notices, subject=target)
     )
 
@@ -1456,12 +1479,34 @@ def _context_python_sentences(notices: Iterable[Notice], target: Target) -> str:
     return ""
 
 
-def _platform_sentences(notices: Iterable[Notice]) -> str:
-    """The platforms an npm release installs on, from its notice's ``detail``."""
+def _platform_sentences(notices: Iterable[Notice], target: Target | None = None) -> str:
+    """The platforms an npm release installs on, from its notice's ``detail``, and
+    whether that leaves out the platform the install states."""
+    notices = tuple(notices)
     for notice in notices:
         if notice.code == "platform_restricted" and notice.detail:
-            return _CONTEXT_PLATFORM.format(platforms=_render_platforms(notice.detail))
+            sentence = _CONTEXT_PLATFORM.format(
+                platforms=_render_platforms(notice.detail)
+            )
+            if target is not None and any(
+                n.code == "platform_excludes_environment" for n in notices
+            ):
+                sentence += _STATED_PLATFORM_REFUSED.format(
+                    stated=_stated_npm_platform(target)
+                )
+            return sentence
     return ""
+
+
+def _stated_npm_platform(target: Target) -> str:
+    """``os linux and cpu x64``: the platform an npm target's environment states."""
+    if not isinstance(target, NpmTarget):
+        return ""
+    values = dict(target.environment or ())
+    return _join(
+        [f"{key} {values[key]}" for key in NPM_ENVIRONMENT_VARIABLES if key in values],
+        "and",
+    )
 
 
 def _render_platforms(detail: str) -> str:
