@@ -42,7 +42,9 @@ class SlowFetcher(FakeFetcher):
         self.cancelled = 0
 
     @override
-    async def get_json(self, url: str) -> HttpResult:
+    async def get_json(
+        self, url: str, *, keep: frozenset[str] | None = None
+    ) -> HttpResult:
         self.calls.append(url)
         try:
             await asyncio.sleep(60)
@@ -66,7 +68,9 @@ class StallingFetcher(FakeFetcher):
         self.cancelled = 0
 
     @override
-    async def get_json(self, url: str) -> HttpResult:
+    async def get_json(
+        self, url: str, *, keep: frozenset[str] | None = None
+    ) -> HttpResult:
         if url not in self.stalled:
             return await super().get_json(url)
         self.calls.append(url)
@@ -986,7 +990,9 @@ def test_concurrent_requests_share_one_fetch_per_document() -> None:
         # A real fetch suspends while waiting on the network; without that, each caller
         # would finish before the next one started and nothing would overlap.
         @override
-        async def get_json(self, url: str) -> HttpResult:
+        async def get_json(
+            self, url: str, *, keep: frozenset[str] | None = None
+        ) -> HttpResult:
             await asyncio.sleep(0.01)
             return await super().get_json(url)
 
@@ -1480,7 +1486,9 @@ def test_a_failed_official_document_is_not_cached() -> None:
         attempts: int = 0
 
         @override
-        async def get_json(self, url: str) -> HttpResult:
+        async def get_json(
+            self, url: str, *, keep: frozenset[str] | None = None
+        ) -> HttpResult:
             if url == NODE_RELEASE_INDEX_URL:
                 self.attempts += 1
                 if self.attempts == 1:
@@ -1790,7 +1798,9 @@ def test_publication_dates_share_one_packument_per_package() -> None:
 def test_a_spent_budget_reports_the_publication_date_as_timed_out() -> None:
     class SlowPackument(FakeFetcher):
         @override
-        async def get_json(self, url: str) -> HttpResult:
+        async def get_json(
+            self, url: str, *, keep: frozenset[str] | None = None
+        ) -> HttpResult:
             if url == npm_packument_url("react"):
                 await asyncio.sleep(10)
             return await super().get_json(url)

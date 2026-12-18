@@ -10,9 +10,11 @@ Unlike a full packument, the exact-version document has no ``time`` map, so
 instant lives only in the packument (``/<package>``), whose ``time`` map the registry
 documents as the time each version was published. That document grows with every release
 a package has ever had, so it is read by :meth:`NpmAdapter.fetch_publish_times` only when
-a verdict actually waits on release order, and under the same response-size ceiling as
-every other document: a packument too large to read leaves the order unavailable, exactly
-as before, and the ceiling is never raised for it.
+a verdict actually waits on release order. It is read trimmed to :data:`PACKUMENT_KEYS`,
+under the larger ceiling :data:`~dependency_compat_mcp.infra.http.MAX_TRIMMED_RESPONSE_BYTES`
+that such a read allows: the rest of the document is skipped without being parsed, so
+its size costs bytes and never an object tree. A packument past even that ceiling leaves the
+order unavailable.
 
 The tier split here is the one 03 argues for explicitly:
 
@@ -125,7 +127,7 @@ class NpmAdapter:
         whose exact-version document was just read, so a missing packument says nothing
         about the release and everything about the attempt.
         """
-        result = await self._fetcher.get_json(packument_url(name))
+        result = await self._fetcher.get_json(packument_url(name), keep=PACKUMENT_KEYS)
         match result:
             case HttpNotFound():
                 return PublishTimesFailed(detail="not_found")
@@ -156,6 +158,11 @@ class NpmAdapter:
 def release_url(target: NpmTarget) -> str:
     """The exact-version endpoint; a scoped name stays one encoded path segment."""
     return build_url(NPM_REGISTRY_HOST, str(target.name), str(target.version))
+
+
+PACKUMENT_KEYS: Final = frozenset({"name", "time"})
+"""The packument keys this server reads. Everything else is skipped unparsed, which is
+what lets the large packuments of popular packages (vite's is 37 MiB) be read at all."""
 
 
 def packument_url(name: CanonicalName) -> str:

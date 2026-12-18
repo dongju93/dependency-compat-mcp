@@ -82,9 +82,13 @@ class FakeFetcher:
     def __init__(self, result: HttpResult) -> None:
         self.result = result
         self.requested: list[str] = []
+        self.kept: list[frozenset[str] | None] = []
 
-    async def get_json(self, url: str) -> HttpResult:
+    async def get_json(
+        self, url: str, *, keep: frozenset[str] | None = None
+    ) -> HttpResult:
         self.requested.append(url)
+        self.kept.append(keep)
         return self.result
 
 
@@ -508,6 +512,15 @@ def test_publish_times_read_the_scoped_packument_url() -> None:
     run(NpmAdapter(fetcher).fetch_publish_times(SCOPED))
 
     assert fetcher.requested == ["https://registry.npmjs.org/@scope%2Fpkg"]
+    # Read trimmed, so a packument larger than the plain ceiling still fits.
+    assert fetcher.kept == [frozenset({"name", "time"})]
+
+
+def test_an_exact_version_document_is_read_whole() -> None:
+    fetcher = ok(load("npm_sample_package.json")["versions"]["4.19.2"])
+    fetch(fetcher, npm_target())
+
+    assert fetcher.kept == [None]
 
 
 @pytest.mark.parametrize(
