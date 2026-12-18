@@ -15,8 +15,11 @@ from dependency_compat_mcp.domain.claims import (
     EolPublished,
     EolUnavailable,
     EolUnpublished,
+    Fetched,
+    NarrativeEvidence,
     ReleaseFacts,
     SourceCheck,
+    VersionConstraintEvidence,
 )
 from dependency_compat_mcp.domain.context import (
     ContextAvailable,
@@ -74,6 +77,7 @@ EXPECTED_TEMPLATES: tuple[str, ...] = (
     "backed by {evidence_count} source(s).",
     "{declaring} excludes {declared_about} via {rule}, "
     "backed by {evidence_count} source(s).",
+    " Declared range: {expression}.",
     "No release was found for {declaring} or {declared_about}, "
     "so the pair was not evaluated.",
     "No release was found for {declaring}, so the pair was not evaluated.",
@@ -185,6 +189,63 @@ def test_unsupported_summary_counts_the_verdict_evidence() -> None:
     )
     assert "backed by 2 source(s)" in summary
     assert "via requires_dist" in summary
+
+
+def _range(identifier: str, expression: str) -> VersionConstraintEvidence:
+    return VersionConstraintEvidence(
+        id=identifier,
+        tier="A",
+        source_type="registry_metadata",
+        title="Distribution metadata",
+        url="https://pypi.org/pypi/example-framework/5.2/json",
+        substantiates="The declared installation gate.",
+        expression=expression,
+        scheme="pep440",
+        provenance=Fetched(retrieved_at=datetime(2026, 8, 12, tzinfo=UTC)),
+    )
+
+
+def test_a_decided_verdict_quotes_the_range_it_rests_on() -> None:
+    """The caller learns *why* without opening the evidence list."""
+    summary = summarise_verdict(
+        Unsupported(verdict_evidence_ids=("ev-1",), notices=(), limitations=()),
+        DIST_RELATION,
+        evidence=(_range("ev-1", "<2.0,>=1.4.36"), _range("ev-2", ">=9")),
+    )
+    assert summary.endswith(" Declared range: <2.0,>=1.4.36.")
+    assert ">=9" not in summary
+
+
+def test_each_distinct_range_is_quoted_once_and_narrative_evidence_never() -> None:
+    narrative = NarrativeEvidence(
+        id="ev-3",
+        tier="C",
+        source_type="registry_classifier",
+        title="Classifiers",
+        url="https://pypi.org/project/example-framework/5.2/",
+        substantiates="Lists Python 3.13.",
+        provenance=Fetched(retrieved_at=datetime(2026, 8, 12, tzinfo=UTC)),
+    )
+    summary = summarise_verdict(
+        Supported(
+            verdict_evidence_ids=("ev-1", "ev-2", "ev-3"),
+            notices=(),
+            limitations=(),
+        ),
+        PYTHON_RELATION,
+        evidence=(_range("ev-1", ">=3.10"), _range("ev-2", ">=3.10"), narrative),
+    )
+    assert summary.count("Declared range:") == 1
+    assert summary.endswith(" Declared range: >=3.10.")
+
+
+def test_an_unknown_verdict_quotes_no_range() -> None:
+    summary = summarise_verdict(
+        Unknown(reason="evidence_not_found", notices=(), limitations=()),
+        PYTHON_RELATION,
+        evidence=(_range("ev-1", ">=3.10"),),
+    )
+    assert "Declared range" not in summary
 
 
 def test_a_reversed_reading_is_disclosed() -> None:
