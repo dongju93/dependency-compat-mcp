@@ -308,6 +308,24 @@ def test_an_aliased_dependency_is_kept_apart_from_the_gates() -> None:
     assert all(e.id != alias.evidence.id for e in document.evidence)
 
 
+def test_a_same_name_alias_is_an_ordinary_gate() -> None:
+    """`"string-width": "npm:string-width@^4.2.0"` installs under the package's own name."""
+    payload = load("npm_sample_package.json")["versions"]["4.19.2"]
+    payload["dependencies"] = {"string-width": "npm:string-width@^4.2.0"}
+    document = parse_manifest(npm_target(), payload, retrieved_at=RETRIEVED_AT)
+    assert isinstance(document, ReleaseDocument)
+
+    assert document.aliases == ()
+    gate = one_gate(document, "npm:dependencies:string-width")
+    assert gate.expression == "^4.2.0"
+    (evidence,) = [
+        e for e in document.evidence if e.id == "npm:dependencies:string-width"
+    ]
+    assert 'dependencies["string-width"] = "npm:string-width@^4.2.0"' in (
+        evidence.substantiates
+    )
+
+
 def test_an_open_ended_range_is_recorded_as_unbounded_above() -> None:
     payload = load("npm_scoped_package.json")["versions"]["3.1.0"]
     document = parse_manifest(

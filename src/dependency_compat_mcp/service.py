@@ -367,7 +367,12 @@ class CompatibilityService:
         verdict, wheel_evidence = _note_wheel_coverage(
             verdict, relation, declaring_side
         )
-        verdict, alias_evidence = _note_aliased_copy(verdict, relation, declaring_side)
+        verdict, alias_evidence = _note_aliased_copy(
+            verdict,
+            relation,
+            declaring_side,
+            taken={item.id for item in (*reverse_evidence, *wheel_evidence)},
+        )
         return self._check_result(
             relation,
             declaring_side,
@@ -1181,7 +1186,11 @@ def _note_wheel_coverage(
 
 
 def _note_aliased_copy(
-    verdict: Verdict, relation: ResolvedRelation, declaring_side: _Collected
+    verdict: Verdict,
+    relation: ResolvedRelation,
+    declaring_side: _Collected,
+    *,
+    taken: set[EvidenceId],
 ) -> tuple[Verdict, tuple[Evidence, ...]]:
     """Say so when the subject also installs the counterpart under another name.
 
@@ -1191,6 +1200,10 @@ def _note_aliased_copy(
     aliased copy lives in its own folder and the package reaches it only by the alias. It is
     reported with its evidence so the caller sees why 4.x still ends up installed, and is
     never evaluated: no import of ``string-width`` resolves to it.
+
+    ``taken`` holds the ids of evidence other notices already brought in. The counterpart's
+    own declarations use the same id scheme, so an alias named like one of them is left
+    out rather than allowed to overwrite the other notice's source.
     """
     document = declaring_side.document
     if (
@@ -1199,7 +1212,7 @@ def _note_aliased_copy(
         or not isinstance(relation.declared_about, NpmTarget)
     ):
         return verdict, ()
-    taken = {item.id for item in document.evidence}
+    taken = taken | {item.id for item in document.evidence}
     evidence = tuple(
         alias.evidence
         for alias in document.aliases

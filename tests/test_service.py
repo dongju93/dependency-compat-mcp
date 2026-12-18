@@ -720,6 +720,27 @@ def test_an_alias_of_another_package_is_not_mentioned() -> None:
     assert "alias" not in result["summary"]
 
 
+def test_an_alias_never_takes_the_id_of_the_counterparts_declaration() -> None:
+    """Both would be `npm:dependencies:shim`; the counterpart's requirement keeps it."""
+    fetcher = FakeFetcher(
+        payloads={
+            npm_url("shim", "1.0.0"): npm_manifest(
+                "shim", "1.0.0", dependencies={"shim": "npm:core@^2.0.0"}
+            ),
+            npm_url("core", "2.0.0"): npm_manifest(
+                "core", "2.0.0", dependencies={"shim": "^1.0.0"}
+            ),
+        }
+    )
+    result = _check(
+        build_service(fetcher), ("npm", "shim", "1.0.0"), ("npm", "core", "2.0.0")
+    )
+
+    assert [n["code"] for n in result["notices"]] == ["counterpart_declares_subject"]
+    (evidence,) = result["evidence"]
+    assert evidence["substantiates"].startswith("core 2.0.0 declares")
+
+
 def test_no_pointer_when_neither_side_declares_the_other() -> None:
     fetcher = FakeFetcher(
         payloads={
