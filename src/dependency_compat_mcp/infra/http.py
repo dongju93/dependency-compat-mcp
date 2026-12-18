@@ -15,12 +15,17 @@ than by convention:
   would never reach the decision procedure, which has an explicit branch for it.
   :class:`asyncio.CancelledError` is the single deliberate exception: cancellation is the
   caller withdrawing the question, not the registry failing to answer it.
+* **Only a transient failure is tried again, and only once.** A dropped connection, an
+  attempt timeout or a 500/502/503/504 says nothing about the document, so one more
+  attempt is cheap insurance against reporting ``lookup_failed`` for a blip. A 404, a 429,
+  any other status, a bad body or a refused redirect is an answer, and asking again would
+  only repeat it (or, for 429, make it worse). The call-level budget still bounds the total.
 """
 
 import asyncio
 import json
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from importlib.metadata import version
@@ -35,6 +40,8 @@ __all__ = [
     "ALLOWED_HOSTS",
     "DEFAULT_ATTEMPT_TIMEOUT",
     "DEFAULT_REQUEST_BUDGET",
+    "DEFAULT_RETRY_DELAY",
+    "MAX_ATTEMPTS",
     "MAX_REDIRECTS",
     "MAX_RESPONSE_BYTES",
     "HttpFailed",
@@ -83,6 +90,18 @@ DEFAULT_REQUEST_BUDGET: Final = 15.0
 Enforced by the evidence-collection service that owns the ``asyncio.TaskGroup``, not here:
 one fetcher cannot see how many lookups share the budget. Exceeding it is a
 ``LookupFailed`` value and therefore ``unknown / lookup_failed``, never a tool error.
+"""
+
+DEFAULT_RETRY_DELAY: Final = 0.25
+"""Seconds to wait before the one retry of a transient failure."""
+
+MAX_ATTEMPTS: Final = 2
+"""Attempts per lookup: the first, and one retry when the first failed transiently."""
+
+_TRANSIENT_STATUSES: Final[frozenset[int]] = frozenset({500, 502, 503, 504})
+"""Server-side statuses that describe the moment rather than the document.
+
+501 and 505 are left out: they say the server will never answer this request.
 """
 
 MAX_REDIRECTS: Final = 3
@@ -218,6 +237,13 @@ class _Redirect:
     location: str
 
 
+@dataclass(frozen=True, slots=True)
+class _Transient:
+    """Internal: a failure worth one more attempt. Callers only ever see ``failure``."""
+
+    failure: HttpFailed
+
+
 def _utc_now() -> datetime:
     return datetime.now(UTC)
 
@@ -233,9 +259,19 @@ class HttpxJsonFetcher:
         max_bytes: Body ceiling; the stream is abandoned as soon as it is exceeded.
         clock: Source of ``retrieved_at``. Injected so fixture tests are byte-stable -
             03 requires the same fixture to produce the same output twice.
+        retry_delay: Seconds to wait before retrying a transient failure.
+        sleep: How that wait is spent. Injected so tests can observe it without waiting.
     """
 
-    __slots__ = ("_attempt_timeout", "_client", "_clock", "_max_bytes", "_owns_client")
+    __slots__ = (
+        "_attempt_timeout",
+        "_client",
+        "_clock",
+        "_max_bytes",
+        "_owns_client",
+        "_retry_delay",
+        "_sleep",
+    )
 
     def __init__(
         self,
@@ -244,11 +280,15 @@ class HttpxJsonFetcher:
         attempt_timeout: float = DEFAULT_ATTEMPT_TIMEOUT,
         max_bytes: int = MAX_RESPONSE_BYTES,
         clock: Callable[[], datetime] = _utc_now,
+        retry_delay: float = DEFAULT_RETRY_DELAY,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         if attempt_timeout <= 0:
             raise ValueError("attempt_timeout must be positive.")
         if max_bytes <= 0:
             raise ValueError("max_bytes must be positive.")
+        if retry_delay < 0:
+            raise ValueError("retry_delay must not be negative.")
         if client is not None and client.follow_redirects:
             raise InvariantViolation(
                 "the registry client must not follow redirects itself; each hop's host is "
@@ -259,12 +299,32 @@ class HttpxJsonFetcher:
         self._attempt_timeout = attempt_timeout
         self._max_bytes = max_bytes
         self._clock = clock
+        self._retry_delay = retry_delay
+        self._sleep = sleep
 
     async def get_json(self, url: str) -> HttpResult:
         """Fetch and parse ``url``, returning a failure *value* for every failure mode.
 
-        The only exception that leaves this method is :class:`asyncio.CancelledError`.
+        A transient failure is retried once after ``retry_delay``; the second attempt's
+        outcome is final, whatever it is. The only exception that leaves this method is
+        :class:`asyncio.CancelledError`, which also interrupts the wait between attempts.
         """
+        for attempt in range(1, MAX_ATTEMPTS + 1):
+            outcome = await self._try_once(url)
+            match outcome:
+                case _Transient(failure=failure):
+                    if attempt == MAX_ATTEMPTS:
+                        return failure
+                    await self._sleep(self._retry_delay)
+                case HttpOk() | HttpNotFound() | HttpFailed():
+                    return outcome
+                case _:  # pragma: no cover - exhaustive over the internal sum type
+                    assert_never(outcome)
+        raise InvariantViolation(  # pragma: no cover - the loop always returns
+            "the retry loop ended without an outcome"
+        )
+
+    async def _try_once(self, url: str) -> HttpResult | _Transient:
         try:
             return await self._follow(url)
         except asyncio.CancelledError:
@@ -272,12 +332,13 @@ class HttpxJsonFetcher:
             # swallowing it here would keep a doomed task alive inside its TaskGroup.
             raise
         except httpx2.TimeoutException, TimeoutError:
-            return HttpFailed(url=url, detail="timeout")
+            return _Transient(HttpFailed(url=url, detail="timeout"))
         except httpx2.HTTPError:
-            return HttpFailed(url=url, detail="transport_error")
+            return _Transient(HttpFailed(url=url, detail="transport_error"))
         except Exception:
             # A registry cannot be trusted to fail only in ways httpx models. Anything
-            # else is still a failed lookup, but it is a bug signal, so it is logged.
+            # else is still a failed lookup, but it is a bug signal, so it is logged and
+            # not retried: repeating an unmodelled failure would only log it twice.
             _logger.exception("unexpected error while fetching %s", url)
             return HttpFailed(url=url, detail="transport_error")
 
@@ -286,7 +347,7 @@ class HttpxJsonFetcher:
         if self._owns_client:
             await self._client.aclose()
 
-    async def _follow(self, url: str) -> HttpResult:
+    async def _follow(self, url: str) -> HttpResult | _Transient:
         """Walk redirect hops, re-checking the allowlist before each request.
 
         Every result reports the *originally requested* ``url`` so that two runs against
@@ -301,7 +362,7 @@ class HttpxJsonFetcher:
             match outcome:
                 case _Redirect(location=location):
                     current = urljoin(current, location)
-                case HttpOk() | HttpNotFound() | HttpFailed():
+                case HttpOk() | HttpNotFound() | HttpFailed() | _Transient():
                     return outcome
                 case _:  # pragma: no cover - exhaustive over the internal sum type
                     assert_never(outcome)
@@ -309,7 +370,7 @@ class HttpxJsonFetcher:
 
     async def _attempt(
         self, request_url: str, reported_url: str
-    ) -> HttpResult | _Redirect:
+    ) -> HttpResult | _Redirect | _Transient:
         async with self._client.stream(
             "GET", request_url, headers=_REQUEST_HEADERS
         ) as response:
@@ -319,6 +380,10 @@ class HttpxJsonFetcher:
                 return HttpNotFound(url=reported_url)
             if response.status_code == 429:
                 return HttpFailed(url=reported_url, detail="rate_limited")
+            if response.status_code in _TRANSIENT_STATUSES:
+                return _Transient(
+                    HttpFailed(url=reported_url, detail="unexpected_status")
+                )
             if not response.is_success:
                 return HttpFailed(url=reported_url, detail="unexpected_status")
 

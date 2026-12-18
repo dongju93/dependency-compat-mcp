@@ -18,6 +18,7 @@ from dependency_compat_mcp import __version__
 from dependency_compat_mcp.domain.errors import InvariantViolation
 from dependency_compat_mcp.infra.http import (
     ALLOWED_HOSTS,
+    MAX_ATTEMPTS,
     HttpFailed,
     HttpNotFound,
     HttpOk,
@@ -47,6 +48,8 @@ def make_fetcher(handler: Handler, **kwargs: Any) -> HttpxJsonFetcher:
         transport=httpx2.MockTransport(handler), follow_redirects=False
     )
     kwargs.setdefault("clock", lambda: FIXED_NOW)
+    # No real wait between attempts: the retry tests below observe the delay instead.
+    kwargs.setdefault("retry_delay", 0)
     if kwargs["clock"] is None:
         del kwargs["clock"]
     return HttpxJsonFetcher(client=client, **kwargs)
@@ -382,6 +385,126 @@ def test_cancellation_propagates_instead_of_becoming_a_failure_value() -> None:
 
 
 # --------------------------------------------------------------------------------------
+# Retrying transient failures
+# --------------------------------------------------------------------------------------
+
+
+class ScriptedHandler:
+    """A handler that plays a scripted list of outcomes and counts the requests."""
+
+    def __init__(self, *outcomes: httpx2.Response | Exception) -> None:
+        self._outcomes = list(outcomes)
+        self.calls = 0
+
+    def __call__(self, _request: httpx2.Request) -> httpx2.Response:
+        outcome = self._outcomes[min(self.calls, len(self._outcomes) - 1)]
+        self.calls += 1
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+
+@pytest.mark.parametrize(
+    "first",
+    [
+        httpx2.Response(500, text="oops"),
+        httpx2.Response(502, text="bad gateway"),
+        httpx2.Response(503, text="unavailable"),
+        httpx2.Response(504, text="gateway timeout"),
+        httpx2.ConnectError("connection reset"),
+    ],
+)
+def test_a_transient_failure_is_retried_once_after_the_delay(
+    first: httpx2.Response | Exception,
+) -> None:
+    handler = ScriptedHandler(first, httpx2.Response(200, json={"ok": True}))
+    waits: list[float] = []
+
+    async def record(seconds: float) -> None:
+        waits.append(seconds)
+
+    fetcher = make_fetcher(handler, retry_delay=0.25, sleep=record)
+
+    assert run(fetcher.get_json(PYPI_URL)) == HttpOk(
+        url=PYPI_URL, payload={"ok": True}, retrieved_at=FIXED_NOW
+    )
+    assert handler.calls == 2
+    assert waits == [0.25]
+
+
+def test_an_attempt_timeout_is_retried() -> None:
+    calls = 0
+
+    async def handler(_request: httpx2.Request) -> httpx2.Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            await asyncio.sleep(5)
+        return httpx2.Response(200, json={})
+
+    fetcher = make_fetcher(handler, attempt_timeout=0.05)
+    assert isinstance(run(fetcher.get_json(PYPI_URL)), HttpOk)
+    assert calls == 2
+
+
+def test_a_failure_that_persists_is_reported_after_the_last_attempt() -> None:
+    handler = ScriptedHandler(httpx2.Response(503, text="unavailable"))
+    fetcher = make_fetcher(handler)
+    assert run(fetcher.get_json(PYPI_URL)) == HttpFailed(
+        url=PYPI_URL, detail="unexpected_status"
+    )
+    assert handler.calls == MAX_ATTEMPTS
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        httpx2.Response(404, json={}),
+        httpx2.Response(429, text="slow down"),
+        httpx2.Response(400, text="bad request"),
+        httpx2.Response(403, text="forbidden"),
+        httpx2.Response(501, text="not implemented"),
+        httpx2.Response(200, content=b"{not json"),
+    ],
+)
+def test_an_answer_is_not_asked_again(response: httpx2.Response) -> None:
+    """A 429 especially: retrying a rate limit only deepens it."""
+    handler = ScriptedHandler(response, httpx2.Response(200, json={}))
+    run(make_fetcher(handler).get_json(PYPI_URL))
+    assert handler.calls == 1
+
+
+def test_an_unmodelled_error_is_not_retried() -> None:
+    handler = ScriptedHandler(
+        ValueError("a registry surprised us"), httpx2.Response(200)
+    )
+    assert run(make_fetcher(handler).get_json(PYPI_URL)) == HttpFailed(
+        url=PYPI_URL, detail="transport_error"
+    )
+    assert handler.calls == 1
+
+
+def test_cancellation_during_the_retry_wait_propagates() -> None:
+    async def scenario() -> None:
+        waiting = asyncio.Event()
+
+        async def stall(_seconds: float) -> None:
+            waiting.set()
+            await asyncio.sleep(30)
+
+        fetcher = make_fetcher(
+            ScriptedHandler(httpx2.Response(503, text="unavailable")), sleep=stall
+        )
+        task = asyncio.create_task(fetcher.get_json(PYPI_URL))
+        await waiting.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    run(scenario())
+
+
+# --------------------------------------------------------------------------------------
 # Lifecycle and construction
 # --------------------------------------------------------------------------------------
 
@@ -411,7 +534,9 @@ def test_an_owned_client_is_closed() -> None:
     assert fetcher._client.is_closed
 
 
-@pytest.mark.parametrize("kwargs", [{"attempt_timeout": 0}, {"max_bytes": 0}])
+@pytest.mark.parametrize(
+    "kwargs", [{"attempt_timeout": 0}, {"max_bytes": 0}, {"retry_delay": -1}]
+)
 def test_non_positive_limits_are_rejected(kwargs: dict[str, Any]) -> None:
     with pytest.raises(ValueError):
         HttpxJsonFetcher(**kwargs)
