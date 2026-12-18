@@ -36,6 +36,7 @@ __all__ = [
     "excludes_stated_python",
     "lower_bound",
     "newest_in_line",
+    "newest_release",
     "parse_expression",
     "parse_semver_range",
     "parse_specifier_set",
@@ -398,8 +399,37 @@ def newest_in_line(
     of one that does not exist. A candidate that does not parse under ``version``'s
     scheme is skipped rather than guessed at, and ``None`` means no line has a release.
     """
-    # (release numbers, sort key, spelling as published) per final release.
-    finals: list[tuple[tuple[int, ...], Version | tuple[int, ...], str]] = []
+    wanted, prefix, finals = _final_releases(candidates, version)
+    for width in (2, 1):
+        line = [final for final in finals if final[0][:width] == wanted[:width]]
+        if line:
+            newest = max(line, key=lambda final: final[1])
+            label = prefix + ".".join(str(part) for part in wanted[:width]) + ".x"
+            return label, newest[2]
+    return None
+
+
+def newest_release(candidates: Iterable[str], version: ExactVersion) -> str | None:
+    """The newest final release among ``candidates``, by ``version``'s scheme.
+
+    The same filter as :func:`newest_in_line`, with no line: a runtime index has no
+    ``latest`` tag of its own, so its newest final release is the one to name.
+    """
+    _, _, finals = _final_releases(candidates, version)
+    return max(finals, key=lambda final: final[1])[2] if finals else None
+
+
+type _Final = tuple[tuple[int, ...], Version | tuple[int, ...], str]
+
+
+def _final_releases(
+    candidates: Iterable[str], version: ExactVersion
+) -> tuple[tuple[int, ...], str, list[_Final]]:
+    """``version``'s release numbers and epoch prefix, and every other final candidate.
+
+    Each final is its release numbers, its sort key and its spelling as published.
+    """
+    finals: list[_Final] = []
     match version:
         case Pep440Version(parsed=parsed):
             wanted = _padded(parsed.release)
@@ -431,13 +461,7 @@ def newest_in_line(
                 finals.append((release, release, candidate))
         case _:
             assert_never(version)
-    for width in (2, 1):
-        line = [final for final in finals if final[0][:width] == wanted[:width]]
-        if line:
-            newest = max(line, key=lambda final: final[1])
-            label = prefix + ".".join(str(part) for part in wanted[:width]) + ".x"
-            return label, newest[2]
-    return None
+    return wanted, prefix, finals
 
 
 def _padded(release: tuple[int, ...]) -> tuple[int, ...]:
