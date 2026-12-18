@@ -36,6 +36,7 @@ from dependency_compat_mcp.domain.wheels import WheelTag
 
 __all__ = [
     "AliasedDependency",
+    "BundledDependency",
     "LatestRelease",
     "LatestReleaseFailed",
     "LatestReleaseLookup",
@@ -80,6 +81,19 @@ class UnrangedOptionalPeer:
 
 
 @dataclass(frozen=True, slots=True)
+class BundledDependency:
+    """An npm dependency the release ships inside its own tarball.
+
+    npm 10.9.0 lists ``semver`` in ``bundleDependencies``: installing npm unpacks the copy
+    that was bundled at publish time instead of resolving the ``dependencies`` range
+    against the registry.
+    """
+
+    package: CanonicalName
+    evidence: Evidence
+
+
+@dataclass(frozen=True, slots=True)
 class ReleaseDocument:
     """One exact release, fully parsed.
 
@@ -116,6 +130,8 @@ class ReleaseDocument:
     aliases: tuple[AliasedDependency, ...] = ()
     # npm only: optional peers named in `peerDependenciesMeta` with no range anywhere.
     unranged_optional_peers: tuple[UnrangedOptionalPeer, ...] = ()
+    # npm only: dependencies shipped inside the package (`bundleDependencies`).
+    bundled: tuple[BundledDependency, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

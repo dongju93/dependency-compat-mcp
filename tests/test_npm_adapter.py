@@ -289,6 +289,44 @@ def test_an_optional_peer_without_a_range_is_kept_apart_from_the_gates() -> None
     assert peer.evidence not in document.evidence
 
 
+def test_bundled_dependencies_are_read_under_either_spelling() -> None:
+    """npm 10.9.0 bundles semver; a name not also in dependencies is not packed."""
+    payload = load("npm_sample_package.json")["versions"]["4.19.2"]
+    payload["dependencies"] = {"semver": "^7.6.3", "chalk": "^5.3.0"}
+    payload["optionalDependencies"] = {"fsevents": "^2.3.3"}
+    payload["bundledDependencies"] = ["semver", "fsevents", "not-declared", 7]
+    document = parse_manifest(npm_target(), payload, retrieved_at=RETRIEVED_AT)
+    assert isinstance(document, ReleaseDocument)
+
+    assert [item.package.value for item in document.bundled] == ["fsevents", "semver"]
+    semver = document.bundled[1].evidence
+    assert semver.id == "npm:bundleDependencies:semver"
+    assert semver.substantiates.endswith('lists "semver" in bundleDependencies.')
+
+
+def test_bundle_dependencies_true_bundles_every_dependency() -> None:
+    payload = load("npm_sample_package.json")["versions"]["4.19.2"]
+    payload["dependencies"] = {"semver": "^7.6.3", "chalk": "^5.3.0"}
+    payload["bundleDependencies"] = True
+    document = parse_manifest(npm_target(), payload, retrieved_at=RETRIEVED_AT)
+    assert isinstance(document, ReleaseDocument)
+
+    assert [item.package.value for item in document.bundled] == ["chalk", "semver"]
+    assert document.bundled[0].evidence.substantiates.endswith(
+        "sets bundleDependencies to true, bundling every dependency."
+    )
+
+
+@pytest.mark.parametrize("value", [False, "semver", {"semver": True}])
+def test_a_malformed_bundle_field_bundles_nothing(value: object) -> None:
+    payload = load("npm_sample_package.json")["versions"]["4.19.2"]
+    payload["dependencies"] = {"semver": "^7.6.3"}
+    payload["bundleDependencies"] = value
+    document = parse_manifest(npm_target(), payload, retrieved_at=RETRIEVED_AT)
+    assert isinstance(document, ReleaseDocument)
+    assert document.bundled == ()
+
+
 def test_a_dependency_is_never_an_optional_peer() -> None:
     payload = load("npm_sample_package.json")["versions"]["4.19.2"]
     payload["dependencies"] = {"sass": "^1.70.0"}

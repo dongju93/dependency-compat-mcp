@@ -759,6 +759,32 @@ def test_an_empty_npm_range_that_rejects_a_prerelease_is_not_called_any_version(
     assert "any version" not in result["summary"]
 
 
+def test_a_bundled_counterpart_is_noticed_beside_the_verdict() -> None:
+    """npm 10.9.0 bundles semver, so semver 6 is excluded yet never what npm runs."""
+    fetcher = FakeFetcher(
+        payloads={
+            npm_url("npm", "10.9.0"): {
+                **npm_manifest("npm", "10.9.0", dependencies={"semver": "^7.6.3"}),
+                "bundleDependencies": ["semver"],
+            },
+            npm_url("semver", "6.3.1"): npm_manifest("semver", "6.3.1"),
+        }
+    )
+    result = _check(
+        build_service(fetcher), ("npm", "npm", "10.9.0"), ("npm", "semver", "6.3.1")
+    )
+
+    assert result["verdict"] == "unsupported"
+    (notice,) = result["notices"]
+    assert notice["code"] == "counterpart_bundled"
+    (bundled,) = [e for e in result["evidence"] if e["id"] in notice["evidence_ids"]]
+    assert 'lists "semver" in bundleDependencies' in bundled["substantiates"]
+    assert result["summary"].endswith(
+        " npm:npm 10.9.0 ships its own copy of semver (bundleDependencies), so npm uses "
+        "that copy rather than installing a semver release from the registry."
+    )
+
+
 def test_an_alias_alone_is_still_no_declared_relationship() -> None:
     fetcher = FakeFetcher(
         payloads={

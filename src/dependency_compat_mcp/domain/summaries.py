@@ -247,6 +247,12 @@ _DEPRECATED: Final = (
     " {target} is marked deprecated by its publisher, and npm warns when installing it."
 )
 
+# Appended when the subject ships the counterpart in its own tarball: the verdict reads the
+# declared range, but npm installs the bundled copy, never a release resolved from it.
+_BUNDLED: Final = (
+    " {declaring} ships its own copy of {package} (bundleDependencies), so npm uses that "
+    "copy rather than installing a {package} release from the registry."
+)
 # Appended to `no_declared_relationship` when the subject names the counterpart only in
 # `peerDependenciesMeta`: "no relationship" alone would hide that the publisher mentions it.
 _OPTIONAL_PEER_WITHOUT_RANGE: Final = (
@@ -338,6 +344,7 @@ TEMPLATES: Final[tuple[str, ...]] = (
     _NO_DISTRIBUTION_FOR_RUNTIME,
     _INSTALLED_UNDER_ALIAS,
     _OPTIONAL_PEER_WITHOUT_RANGE,
+    _BUNDLED,
     _YANKED,
     _DEPRECATED,
     _CONDITIONAL_ENVIRONMENT,
@@ -638,6 +645,10 @@ def _resolved_summary(
         )
     if "counterpart_installed_under_alias" in codes:
         summary += _INSTALLED_UNDER_ALIAS.format(
+            declaring=declaring, package=name_of(relation.declared_about)
+        )
+    if "counterpart_bundled" in codes:
+        summary += _BUNDLED.format(
             declaring=declaring, package=name_of(relation.declared_about)
         )
     if "counterpart_optional_peer_without_range" in codes:

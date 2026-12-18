@@ -386,6 +386,9 @@ class CompatibilityService:
         verdict, peer_evidence = _note_unranged_optional_peer(
             verdict, relation, declaring_side
         )
+        verdict, bundled_evidence = _note_bundled_copy(
+            verdict, relation, declaring_side
+        )
         return self._check_result(
             relation,
             declaring_side,
@@ -393,7 +396,13 @@ class CompatibilityService:
             verdict,
             latest,
             no_newer,
-            (*reverse_evidence, *wheel_evidence, *alias_evidence, *peer_evidence),
+            (
+                *reverse_evidence,
+                *wheel_evidence,
+                *alias_evidence,
+                *peer_evidence,
+                *bundled_evidence,
+            ),
         )
 
     def _evaluate(
@@ -1364,6 +1373,41 @@ def _note_aliased_copy(
     notice = Notice(
         code="counterpart_installed_under_alias",
         evidence_ids=tuple(item.id for item in evidence),
+    )
+    return (
+        replace(verdict, notices=sorted_notices((*verdict.notices, notice))),
+        evidence,
+    )
+
+
+def _note_bundled_copy(
+    verdict: Verdict,
+    relation: ResolvedRelation,
+    declaring_side: _Collected,
+) -> tuple[Verdict, tuple[Evidence, ...]]:
+    """Say so when the subject ships its own copy of the counterpart.
+
+    npm 10.9.0 bundles ``semver``, so installing npm never resolves its ``^7.6.3`` range
+    against the registry: the copy packed at publish time is what runs. The range is still
+    the publisher's own statement and the verdict stands on it; the notice tells the caller
+    that another semver release would not be the one npm uses.
+    """
+    document = declaring_side.document
+    if (
+        document is None
+        or not isinstance(relation.declaring, NpmTarget)
+        or not isinstance(relation.declared_about, NpmTarget)
+    ):
+        return verdict, ()
+    evidence = tuple(
+        item.evidence
+        for item in document.bundled
+        if item.package == relation.declared_about.name
+    )
+    if not evidence:
+        return verdict, ()
+    notice = Notice(
+        code="counterpart_bundled", evidence_ids=tuple(item.id for item in evidence)
     )
     return (
         replace(verdict, notices=sorted_notices((*verdict.notices, notice))),
