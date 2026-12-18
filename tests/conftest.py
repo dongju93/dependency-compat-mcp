@@ -203,9 +203,12 @@ def npm_packument_url(name: str) -> str:
     return f"https://registry.npmjs.org/{name.replace('/', '%2F')}"
 
 
-def npm_packument(name: str, published: Mapping[str, str]) -> dict[str, Any]:
-    """The part of ``https://registry.npmjs.org/{name}`` we read: its ``time`` map."""
-    return {
+def npm_packument(
+    name: str, published: Mapping[str, str], *, latest: str | None = None
+) -> dict[str, Any]:
+    """The part of ``https://registry.npmjs.org/{name}`` we read: its ``time`` map, and
+    its ``latest`` dist-tag when one is given."""
+    packument: dict[str, Any] = {
         "name": name,
         "time": {
             "created": "2010-01-01T00:00:00.000Z",
@@ -213,6 +216,18 @@ def npm_packument(name: str, published: Mapping[str, str]) -> dict[str, Any]:
             **published,
         },
     }
+    if latest is not None:
+        packument["dist-tags"] = {"latest": latest}
+    return packument
+
+
+def pypi_project_url(name: str) -> str:
+    return f"https://pypi.org/pypi/{name}/json"
+
+
+def pypi_project(name: str, latest: str) -> dict[str, Any]:
+    """The part of ``https://pypi.org/pypi/{name}/json`` we read: ``info``."""
+    return {"info": {"name": name, "version": latest}}
 
 
 def build_service(

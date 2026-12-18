@@ -279,8 +279,14 @@ async def test_check_output_schema_is_the_three_variant_sum_type(
     )
     open_upper_bound = schema["$defs"]["OpenUpperBoundOut"]
     next_actions = open_upper_bound["properties"]["next_actions"]
-    assert next_actions["minItems"] == next_actions["maxItems"] == 1
-    assert next_actions["prefixItems"][0]["const"] == "check_newer_declaring_release"
+    # At most one action: it is withdrawn only when the registry names the declaring
+    # release itself as its latest, so there is no newer release to send the caller to.
+    assert next_actions["maxItems"] == 1
+    assert next_actions["items"]["const"] == "check_newer_declaring_release"
+    assert "next_actions" in open_upper_bound["required"]
+    latest = open_upper_bound["properties"]["latest_declaring_version"]
+    assert "latest_declaring_version" not in open_upper_bound["required"]
+    assert {"type": "string"} in latest["anyOf"]
     assert (
         schema["$defs"]["UnprovenClaimOut"]["properties"]["evidence_ids"]["minItems"]
         == 1

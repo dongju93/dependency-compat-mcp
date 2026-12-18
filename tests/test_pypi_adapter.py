@@ -19,13 +19,20 @@ from typing import Any
 import pytest
 
 from dependency_compat_mcp.adapters.protocol import (
+    LatestRelease,
+    LatestReleaseFailed,
     LookupFailed,
     ReleaseDocument,
     ReleaseNotFound,
     evidence_index,
     select_claims,
 )
-from dependency_compat_mcp.adapters.pypi import PyPIAdapter, parse_release
+from dependency_compat_mcp.adapters.pypi import (
+    PROJECT_KEYS,
+    PyPIAdapter,
+    parse_latest,
+    parse_release,
+)
 from dependency_compat_mcp.domain.claims import (
     Corroboration,
     Fetched,
@@ -75,11 +82,13 @@ class FakeFetcher:
     def __init__(self, result: HttpResult) -> None:
         self.result = result
         self.requested: list[str] = []
+        self.kept: list[frozenset[str] | None] = []
 
     async def get_json(
         self, url: str, *, keep: frozenset[str] | None = None
     ) -> HttpResult:
         self.requested.append(url)
+        self.kept.append(keep)
         return self.result
 
 
@@ -525,3 +534,58 @@ def one_gate(document: ReleaseDocument, evidence_id: str) -> InstallationGate:
     ]
     assert len(gates) == 1, f"expected exactly one gate for {evidence_id}"
     return gates[0]
+
+
+# --------------------------------------------------------------------------------------
+# latest release
+# --------------------------------------------------------------------------------------
+
+SAMPLE_NAME = CanonicalName("sample-project")
+
+
+def test_the_latest_release_is_read_from_the_trimmed_project_document() -> None:
+    fetcher = ok({"info": {"name": "Sample_Project", "version": "6.0"}})
+    latest = run(PyPIAdapter(fetcher).fetch_latest(SAMPLE_NAME))
+
+    assert latest == LatestRelease(version="6.0")
+    assert fetcher.requested == ["https://pypi.org/pypi/sample-project/json"]
+    assert fetcher.kept == [PROJECT_KEYS]
+    assert frozenset({"info"}) == PROJECT_KEYS
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        pytest.param([], id="not-an-object"),
+        pytest.param({}, id="no-info"),
+        pytest.param({"info": {"version": "6.0"}}, id="no-name"),
+        pytest.param({"info": {"name": "other", "version": "6.0"}}, id="other-project"),
+        pytest.param({"info": {"name": "Not Valid!", "version": "6.0"}}, id="bad-name"),
+        pytest.param({"info": {"name": "sample-project"}}, id="no-version"),
+        pytest.param({"info": {"name": "sample-project", "version": ""}}, id="empty"),
+        pytest.param(
+            {"info": {"name": "sample-project", "version": "not a version"}},
+            id="bad-version",
+        ),
+    ],
+)
+def test_a_project_document_about_something_else_names_no_latest(
+    payload: object,
+) -> None:
+    assert parse_latest(SAMPLE_NAME, payload) == LatestReleaseFailed(
+        detail="invalid_document"
+    )
+
+
+@pytest.mark.parametrize(
+    ("result", "detail"),
+    [
+        (HttpNotFound(url=SAMPLE_URL), "not_found"),
+        (HttpFailed(url=SAMPLE_URL, detail="timeout"), "timeout"),
+    ],
+)
+def test_an_unread_project_document_names_no_latest(
+    result: HttpResult, detail: str
+) -> None:
+    latest = run(PyPIAdapter(FakeFetcher(result)).fetch_latest(SAMPLE_NAME))
+    assert latest == LatestReleaseFailed(detail=detail)

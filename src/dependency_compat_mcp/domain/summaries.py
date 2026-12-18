@@ -41,6 +41,7 @@ from dependency_compat_mcp.domain.diagnostics import (
     DecisionCause,
     UnprovenClaim,
     UnprovenKind,
+    cause_kind,
 )
 from dependency_compat_mcp.domain.errors import InvariantViolation
 from dependency_compat_mcp.domain.evaluate import (
@@ -138,6 +139,10 @@ _UNCOMPARABLE_CLAIM: Final = (
     "{declaring}'s declared expression could not be compared with {declared_about} "
     "under a single version scheme."
 )
+# Appended when the open upper bound is the narrated cause and the registry names the
+# declaring release itself as its latest: the cause's own action is then withdrawn, and
+# a caller reading only the summary must not go looking for a newer release either.
+_DECLARING_IS_LATEST: Final = " {declaring} is the latest release its registry lists, so no newer release states it."
 _ADDITIONAL_CAUSES: Final = (
     " {additional_count} further cause(s) are listed in decision_causes."
 )
@@ -215,6 +220,7 @@ TEMPLATES: Final[tuple[str, ...]] = (
     _TIER_C_ONLY,
     _CLAIM_OUTSIDE_RANGE,
     _UNCOMPARABLE_CLAIM,
+    _DECLARING_IS_LATEST,
     _ADDITIONAL_CAUSES,
     _REVERSED_SUFFIX,
     _CONTEXT_AVAILABLE,
@@ -250,7 +256,9 @@ def _cause_template(cause: DecisionCause) -> tuple[str, dict[str, str]]:
             assert_never(cause)
 
 
-def _unknown_template(verdict: Unknown) -> tuple[str, dict[str, str]]:
+def _unknown_template(
+    verdict: Unknown, *, declaring_is_latest: bool = False
+) -> tuple[str, dict[str, str]]:
     match verdict.reason:
         case "relation_not_supported":
             # The reason exists only for a relation that was never resolved; pairing it
@@ -273,7 +281,10 @@ def _unknown_template(verdict: Unknown) -> tuple[str, dict[str, str]]:
                 raise InvariantViolation(
                     "insufficient_evidence reached the summariser without a cause"
                 )
-            template, values = _cause_template(verdict.causes[0])
+            lead = verdict.causes[0]
+            template, values = _cause_template(lead)
+            if declaring_is_latest and cause_kind(lead) == "open_upper_bound":
+                template += _DECLARING_IS_LATEST
             if len(verdict.causes) > 1:
                 # The rest are not dropped, only not narrated: `decision_causes` still
                 # carries every one of them, and the count says how many to go read.
@@ -287,7 +298,9 @@ def _unknown_template(verdict: Unknown) -> tuple[str, dict[str, str]]:
             assert_never(never)
 
 
-def _resolved_summary(verdict: Verdict, relation: ResolvedRelation) -> str:
+def _resolved_summary(
+    verdict: Verdict, relation: ResolvedRelation, *, declaring_is_latest: bool
+) -> str:
     declaring = render_target(relation.declaring)
     declared_about = render_target(relation.declared_about)
     values: dict[str, object]
@@ -299,7 +312,9 @@ def _resolved_summary(verdict: Verdict, relation: ResolvedRelation) -> str:
             template = _UNSUPPORTED
             values = {"evidence_count": len(ids)}
         case Unknown():
-            template, cause_values = _unknown_template(verdict)
+            template, cause_values = _unknown_template(
+                verdict, declaring_is_latest=declaring_is_latest
+            )
             values = dict(cause_values)
         case _:
             assert_never(verdict)
@@ -317,11 +332,23 @@ def _resolved_summary(verdict: Verdict, relation: ResolvedRelation) -> str:
     return summary
 
 
-def summarise_verdict(verdict: Verdict, resolution: RelationResolution) -> str:
-    """Render the one-line summary for a ``check_compatibility`` result."""
+def summarise_verdict(
+    verdict: Verdict,
+    resolution: RelationResolution,
+    *,
+    declaring_is_latest: bool = False,
+) -> str:
+    """Render the one-line summary for a ``check_compatibility`` result.
+
+    ``declaring_is_latest`` is the registry's word, read at request time, that the
+    declaring release is the newest one it lists. It only adds a sentence after an open
+    upper bound; it never changes which cause is narrated or what the verdict is.
+    """
     match resolution:
         case ResolvedRelation():
-            return _resolved_summary(verdict, resolution)
+            return _resolved_summary(
+                verdict, resolution, declaring_is_latest=declaring_is_latest
+            )
         case UnsupportedRelation(subject=subject, counterpart=counterpart):
             match verdict:
                 case Unknown(reason="relation_not_supported"):
