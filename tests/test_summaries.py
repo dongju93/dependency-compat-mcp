@@ -144,6 +144,10 @@ EXPECTED_TEMPLATES: tuple[str, ...] = (
     "A required source for {target} could not be read, "
     "so no compatibility context was collected.",
     "No compatibility context was found for {target}.",
+    " PyPI's metadata for {declaring} records no dependency list, so a requirement on "
+    "{declared_about} is not ruled out.",
+    " PyPI's metadata for {target} records no dependency list, so its package "
+    "requirements are missing here.",
     " The {source} lookup for {target} failed: {failure}.",
     "{target} was released on {released_at}; "
     "its release line reaches end of life on {eol_at}.",

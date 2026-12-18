@@ -282,6 +282,17 @@ _CONTEXT_LOOKUP_FAILED: Final = (
     "so no compatibility context was collected."
 )
 _CONTEXT_EVIDENCE_NOT_FOUND: Final = "No compatibility context was found for {target}."
+# Appended when PyPI's JSON gives `requires_dist: null`. Many older releases that do have
+# dependencies read this way, so without the sentence "no source was found" reads as "it
+# depends on nothing" - the one conclusion the evidence does not support.
+_DEPENDENCIES_UNRECORDED: Final = (
+    " PyPI's metadata for {declaring} records no dependency list, so a requirement on "
+    "{declared_about} is not ruled out."
+)
+_CONTEXT_DEPENDENCIES_UNRECORDED: Final = (
+    " PyPI's metadata for {target} records no dependency list, so its package "
+    "requirements are missing here."
+)
 # Appended after either tool's `lookup_failed` sentence, once per required lookup that
 # failed. `source` is the id the matching `sources_checked` row carries, so a caller can
 # find that row; `failure` is a fixed phrase per stable failure code, never prose read
@@ -351,6 +362,8 @@ TEMPLATES: Final[tuple[str, ...]] = (
     _CONTEXT_RELEASE_NOT_FOUND,
     _CONTEXT_LOOKUP_FAILED,
     _CONTEXT_EVIDENCE_NOT_FOUND,
+    _DEPENDENCIES_UNRECORDED,
+    _CONTEXT_DEPENDENCIES_UNRECORDED,
     _SOURCE_FAILED,
     _CONTEXT_LIFECYCLE_EOL_PUBLISHED,
     _CONTEXT_LIFECYCLE_EOL_UNPUBLISHED,
@@ -601,6 +614,13 @@ def _resolved_summary(
         summary += _declared_range_sentences(verdict.verdict_evidence_ids, evidence)
     if isinstance(verdict, Unknown) and verdict.reason == "lookup_failed":
         summary += _failed_source_sentences(sources)
+    if isinstance(verdict, Unknown) and any(
+        limitation.code == "dependency_metadata_unrecorded"
+        for limitation in verdict.limitations
+    ):
+        summary += _DEPENDENCIES_UNRECORDED.format(
+            declaring=declaring, declared_about=declared_about
+        )
     codes = {notice.code for notice in verdict.notices}
     summary += _missing_release_sentences(
         verdict.notices, subject=relation.subject, counterpart=relation.counterpart
@@ -771,9 +791,13 @@ def summarise_context(
     ``sources`` matter only under ``lookup_failed``, where each required lookup that
     failed gets a sentence naming the source and why.
     """
-    return _context_summary(outcome, target, sources=sources) + _withdrawn_sentences(
-        outcome.notices, subject=target
-    )
+    summary = _context_summary(outcome, target, sources=sources)
+    if any(
+        limitation.code == "dependency_metadata_unrecorded"
+        for limitation in outcome.limitations
+    ):
+        summary += _CONTEXT_DEPENDENCIES_UNRECORDED.format(target=render_target(target))
+    return summary + _withdrawn_sentences(outcome.notices, subject=target)
 
 
 def _context_summary(

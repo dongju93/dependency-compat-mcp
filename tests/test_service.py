@@ -880,8 +880,14 @@ def test_an_unrecorded_subject_still_points_at_the_counterparts_requirement() ->
 
     assert result["reason"] == "evidence_not_found"
     assert [n["code"] for n in result["notices"]] == ["counterpart_declares_subject"]
-    assert result["summary"].endswith(
+    assert (
         "swap the two arguments to have that declaration evaluated."
+        in (result["summary"])
+    )
+    # "No source was found" must not read as "numpy depends on nothing".
+    assert result["summary"].endswith(
+        " PyPI's metadata for pypi:numpy 2.1.0 records no dependency list, so a "
+        "requirement on pypi:pandas 2.2.3 is not ruled out."
     )
 
 
@@ -896,6 +902,11 @@ def test_context_says_when_the_dependency_list_was_not_recorded() -> None:
     context = _context(build_service(fetcher), ("pypi", "app", "1.0"))
 
     assert {"code": "dependency_metadata_unrecorded"} in context["limitations"]
+    assert context["summary"] == (
+        "pypi:app 1.0: 1 declared constraint(s) from registry metadata. It requires "
+        "runtime:python >=3.10. PyPI's metadata for pypi:app 1.0 records no dependency "
+        "list, so its package requirements are missing here."
+    )
 
 
 def test_a_recorded_dependency_list_adds_no_limitation_to_context() -> None:
@@ -1476,6 +1487,7 @@ def test_context_reports_the_release_own_yank() -> None:
                 requires_python=">=3.10,<3.14",
                 yanked=True,
                 yanked_reason="Broken sdist",
+                requires_dist=[],
             )
         }
     )

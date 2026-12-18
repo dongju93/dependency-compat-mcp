@@ -184,7 +184,7 @@ MCP 클라이언트는 `tools/list` 응답에 포함된 JSON 스키마에서 전
 
 **2. 외부 출처를 조회하지 못하면 판정하지 않습니다.** 서버는 저장소에 사본을 두지 않으므로, 공식 출처를 읽지 못하면 답을 만들어 내지 않고 `unknown`을 반환합니다. 연결 끊김, 응답 시간 초과, 500·502·503·504 같은 일시적인 실패는 한 번 다시 시도하고, 그래도 실패하면 `unknown`입니다. 404, 429(요청 한도 초과), 그 밖의 상태 코드나 잘못된 응답은 다시 시도하지 않습니다. 응답의 `sources_checked` 항목은 어떤 출처를 어떤 대상으로 조회했고 결과가 무엇이었는지 한 줄씩 기록하며, 필수 조회와 보조 조회를 `required` 값으로 구분합니다. 릴리스 목록 조회는 필수이고, 지원 종료일 조회, npm 게시 시점 조회, 최신 릴리스 조회(`npm_latest`, `pypi_latest`)는 보조입니다. 보조 조회가 실패해도 요청 전체가 실패하지는 않지만, 그 사실은 `source_unavailable` 제한 사항으로 남고 그 조회에 의존하는 판정은 내리지 않습니다.
 
-PyPI가 해당 릴리스의 의존성 목록을 기록하지 않은 경우(`requires_dist`가 `null`)도 있습니다. 오래된 릴리스는 실제 의존성이 있어도 이렇게 나오는 일이 많아서(예: numpy가 필요한 pandas 0.20.0), 서버는 이를 "의존성이 없다"로 읽지 않습니다. 이때는 `no_declared_relationship` 대신 `evidence_not_found`를 반환하고, `limitations`에 `dependency_metadata_unrecorded`를 남깁니다. `get_compatibility_context`도 같은 제한 사항을 표시합니다.
+PyPI가 해당 릴리스의 의존성 목록을 기록하지 않은 경우(`requires_dist`가 `null`)도 있습니다. 오래된 릴리스는 실제 의존성이 있어도 이렇게 나오는 일이 많아서(예: numpy가 필요한 pandas 0.20.0), 서버는 이를 "의존성이 없다"로 읽지 않습니다. 이때는 `no_declared_relationship` 대신 `evidence_not_found`를 반환하고, `limitations`에 `dependency_metadata_unrecorded`를 남깁니다. `get_compatibility_context`도 같은 제한 사항을 표시합니다. 두 도구 모두 `summary` 끝에도 PyPI 메타데이터에 의존성 목록이 기록되지 않았다는 문장을 붙여, "근거를 찾지 못했다"를 "의존성이 없다"로 읽지 않게 합니다.
 
 규칙은 방향이 있어서 `react` × `react-dom`은 react가 react-dom에 대해 선언한 것만 봅니다. react는 아무것도 선언하지 않으므로 판정은 `unknown`(`no_declared_relationship`)으로 남습니다. 하지만 반대쪽 react-dom이 react를 피어로 요구한다면, 서버는 이미 읽은 그 선언을 `notices`의 `counterpart_declares_subject`와 해당 근거로 함께 돌려주고, 요약 끝에 두 인자를 바꿔서 다시 확인하라고 덧붙입니다. 이 선언으로 판정을 바꾸지는 않습니다. 의존성 목록이 기록되지 않아 `evidence_not_found`가 나올 때(numpy 2.1.0 × pandas 2.2.3)도 같습니다.
 
