@@ -27,6 +27,7 @@ from dependency_compat_mcp.domain.claims import (
     InstallationGate,
     NarrativeEvidence,
     VersionConstraintEvidence,
+    analyse_marker,
 )
 from dependency_compat_mcp.domain.diagnostics import (
     Notice,
@@ -671,6 +672,51 @@ def _note_dev_dependency(
     )
 
 
+def _note_unselected_extra(
+    verdict: Verdict, relation: ResolvedRelation, document: ReleaseDocument | None
+) -> Verdict:
+    """Say so when the stated extras are what removed the subject's requirement.
+
+    requests 2.32.3 requires ``PySocks!=1.5.7,>=1.5.6; extra == "socks"``. Asked with
+    ``extras: []``, that requirement does not apply, so the answer is
+    ``no_declared_relationship`` - true of that install, but it hides that the ``socks``
+    extra brings PySocks in. The notice carries the marker as written. Only a requirement
+    that was guarded by an extra and is now settled false qualifies; one whose marker
+    was always false says nothing about the extras.
+    """
+    declaring = relation.declaring
+    if (
+        document is None
+        or not isinstance(verdict, Unknown)
+        or verdict.reason != "no_declared_relationship"
+        or not isinstance(declaring, PyPITarget)
+        or declaring.extras is None
+    ):
+        return verdict
+    gate = next(
+        (
+            claim
+            for claim in select_claims(document, TargetId.of(relation.declared_about))
+            if isinstance(claim, InstallationGate)
+            and claim.condition is not None
+            and claim.condition.decidability == "always_false"
+            and analyse_marker(claim.condition.expression).decidability
+            == "extra_guarded"
+        ),
+        None,
+    )
+    if gate is None or gate.condition is None:
+        return verdict
+    return _with_notice(
+        verdict,
+        Notice(
+            code="counterpart_extra_not_selected",
+            evidence_ids=(gate.evidence_id,),
+            detail=gate.condition.expression,
+        ),
+    )
+
+
 def looks_for_reverse_declaration(verdict: Verdict) -> bool:
     return isinstance(verdict, Unknown) and verdict.reason in (
         "no_declared_relationship",
@@ -752,6 +798,7 @@ def annotate(
     )
     verdict, peer_evidence = _note_unranged_optional_peer(verdict, relation, declaring)
     verdict, dev_evidence = _note_dev_dependency(verdict, relation, declaring)
+    verdict = _note_unselected_extra(verdict, relation, declaring)
     verdict, bundled_evidence = _note_bundled_copy(verdict, relation, declaring)
     verdict = _note_prerelease_exclusion(verdict, relation, declaring)
     verdict = _note_nested_copy(verdict, relation, declaring)

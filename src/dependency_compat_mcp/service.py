@@ -98,6 +98,7 @@ from dependency_compat_mcp.domain.claims import (
     SourceCheck,
     SourceId,
     YankedInfo,
+    apply_extras,
     claim_evidence_id,
 )
 from dependency_compat_mcp.domain.context import (
@@ -820,7 +821,7 @@ class CompatibilityService:
             case CoreMetadata():
                 return replace(
                     side,
-                    document=with_core_metadata(document, lookup),
+                    document=_with_extras(with_core_metadata(document, lookup), target),
                     checks=(
                         *side.checks,
                         SourceCheck(
@@ -1277,8 +1278,12 @@ class CompatibilityService:
         return await flights.run(key, fetch_and_store)
 
     async def _collect_registry(
-        self, target: Target, *, role: LookupRole
+        self, requested: Target, *, role: LookupRole
     ) -> _Collected:
+        # The registry document is about the release, whatever extras the install selects,
+        # so it is fetched, cached and cited under the bare release; the selection is
+        # applied to its claims afterwards.
+        target = _release_of(requested)
         adapter = self._adapter_for(target)
         key: ReleaseCacheKey = (
             adapter.source_id,
@@ -1313,7 +1318,7 @@ class CompatibilityService:
         match lookup:
             case ReleaseDocument():
                 return _Collected(
-                    document=lookup,
+                    document=_with_extras(lookup, requested),
                     released_at=lookup.released_at,
                     eol=EolNotApplicable(),
                     yanked=lookup.yanked,
@@ -1416,6 +1421,33 @@ def _statement_explanation(statement: CompatibilityStatement) -> str:
         "Declared as a supported range."
         if statement.stance == "supports"
         else "Declared as an excluded range."
+    )
+
+
+def _release_of(target: Target) -> Target:
+    """The release a registry document is about: the target without its extras."""
+    if isinstance(target, PyPITarget) and target.extras is not None:
+        return replace(target, extras=None)
+    return target
+
+
+def _with_extras(document: ReleaseDocument, target: Target) -> ReleaseDocument:
+    """``document`` with its extra-guarded markers settled for ``target``'s extras.
+
+    Applied to every document a side is given, including one rebuilt from core metadata,
+    so the decision procedure, the notices and the context all read the same claims.
+    """
+    if not isinstance(target, PyPITarget) or target.extras is None:
+        return document
+    extras = frozenset(str(extra) for extra in target.extras)
+    return replace(
+        document,
+        claims=tuple(
+            replace(claim, condition=apply_extras(claim.condition, extras))
+            if isinstance(claim, InstallationGate) and claim.condition is not None
+            else claim
+            for claim in document.claims
+        ),
     )
 
 

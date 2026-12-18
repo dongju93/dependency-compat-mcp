@@ -88,6 +88,7 @@ type NoticeCode = Literal[
     "counterpart_installed_under_alias",
     "counterpart_optional_peer_without_range",
     "counterpart_dev_dependency",
+    "counterpart_extra_not_selected",
     "counterpart_bundled",
     "counterpart_prerelease_excluded",
     "counterpart_nested_copy",
@@ -127,6 +128,7 @@ NOTICE_CODES: Final[tuple[NoticeCode, ...]] = (
     "counterpart_installed_under_alias",
     "counterpart_optional_peer_without_range",
     "counterpart_dev_dependency",
+    "counterpart_extra_not_selected",
     "counterpart_bundled",
     "counterpart_prerelease_excluded",
     "counterpart_nested_copy",
@@ -202,6 +204,9 @@ NOTICE_DETAILS: Final[dict[NoticeCode, str]] = {
     "counterpart_platform_restricted": _PLATFORM,
     "counterpart_dev_dependency": (
         "the range the declaring release gives the other one in devDependencies, verbatim"
+    ),
+    "counterpart_extra_not_selected": (
+        "the environment marker of the declaring release's requirement, verbatim"
     ),
     "subject_package_not_found": _LOWERCASE,
     "counterpart_package_not_found": _LOWERCASE,

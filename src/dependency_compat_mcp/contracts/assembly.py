@@ -99,6 +99,7 @@ from dependency_compat_mcp.domain.relations import (
     UnsupportedRelation,
 )
 from dependency_compat_mcp.domain.targets import (
+    PyPITarget,
     Target,
     TargetId,
     name_of,
@@ -120,6 +121,11 @@ def target_out(target: Target) -> TargetOut:
         namespace=namespace_of(target),
         name=str(name_of(target)),
         version=str(version_of(target)),
+        extras=(
+            sorted(str(extra) for extra in target.extras)
+            if isinstance(target, PyPITarget) and target.extras is not None
+            else None
+        ),
     )
 
 

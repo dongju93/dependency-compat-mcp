@@ -530,3 +530,53 @@ def test_property_classify_returns_runtime_class_exactly_for_runtime_targets() -
         if isinstance(target_class, RuntimeClass):
             assert target_class.name == str(name_of(target))
             assert namespace_of(target) == "runtime"
+
+
+def test_extras_are_normalised_like_pip_reads_them() -> None:
+    target = parse_target("pypi", "fastapi", "0.115.6", ["Standard", "all", "ALL"])
+
+    assert isinstance(target, PyPITarget)
+    assert {str(extra) for extra in target.extras or ()} == {"standard", "all"}
+
+
+def test_unstated_and_empty_extras_stay_distinct() -> None:
+    """``None`` leaves extra-guarded requirements open; ``[]`` is a plain install."""
+    unstated = parse_target("pypi", "requests", "2.32.3")
+    plain = parse_target("pypi", "requests", "2.32.3", [])
+
+    assert isinstance(unstated, PyPITarget)
+    assert isinstance(plain, PyPITarget)
+    assert unstated.extras is None
+    assert plain.extras == frozenset()
+
+
+@pytest.mark.parametrize(
+    ("namespace", "name", "version"),
+    [("npm", "react", "19.0.0"), ("runtime", "python", "3.13.0")],
+)
+def test_extras_outside_pypi_are_refused(
+    namespace: str, name: str, version: str
+) -> None:
+    with pytest.raises(InputError) as caught:
+        parse_target(namespace, name, version, [])
+
+    assert caught.value.code == "extras_not_applicable"
+    assert caught.value.field == "extras"
+
+
+@pytest.mark.parametrize(
+    ("extras", "code"),
+    [
+        (["fastapi[standard]"], "name_syntax"),
+        (["-dev"], "name_syntax"),
+        ([" dev"], "surrounding_whitespace"),
+        ([""], "empty_value"),
+        ([f"e{index}" for index in range(17)], "value_too_long"),
+    ],
+)
+def test_malformed_extras_are_input_errors(extras: list[str], code: str) -> None:
+    with pytest.raises(InputError) as caught:
+        parse_target("pypi", "fastapi", "0.115.6", extras)
+
+    assert caught.value.code == code
+    assert caught.value.field == "extras"

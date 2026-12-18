@@ -15,6 +15,7 @@ from typing import Annotated
 from pydantic import BaseModel, ConfigDict, Field
 
 from dependency_compat_mcp.domain.targets import (
+    MAX_EXTRAS,
     MAX_NAME_LENGTH,
     MAX_NAMESPACE_LENGTH,
     MAX_VERSION_LENGTH,
@@ -71,6 +72,22 @@ class TargetInput(BaseModel):
         ),
     ]
 
+    extras: Annotated[
+        list[str] | None,
+        Field(
+            default=None,
+            max_length=MAX_EXTRAS,
+            description=(
+                "PyPI only: the extras the install selects, as in pip install "
+                "fastapi[standard]==0.115.6 -> ['standard']. Requirements guarded by "
+                "extra == '...' are then settled as pip settles them: those for a "
+                "selected extra apply, the rest do not. An empty list means a plain "
+                "install. Leave it out when the extras are not known; such requirements "
+                "then stay conditional. Only the declaring side's extras are read."
+            ),
+        ),
+    ] = None
+
     def parse(self) -> Target:
         """Promote this DTO to the domain sum type, or raise ``InputError``."""
-        return parse_target(self.namespace, self.name, self.version)
+        return parse_target(self.namespace, self.name, self.version, self.extras)

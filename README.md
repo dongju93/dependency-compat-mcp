@@ -78,6 +78,8 @@ docker run --rm -p 8080:8080 dependency-compat-mcp \
 
 비교 대상 하나는 `namespace`, `name`, `version`이라는 세 필드로 식별합니다. `namespace`는 대상의 종류를 나타내며 `pypi`, `npm`, `runtime` 중 하나여야 합니다. `name`은 패키지 이름이며, `runtime` 대상에서는 `python` 또는 `node`여야 합니다. PyPI 이름은 PEP 503 규칙으로 정규화하지만, npm 이름은 레지스트리가 대소문자를 구분하므로 적힌 그대로 조회합니다. 소문자 규칙이 생기기 전에 게시된 `JSONStream` 같은 이름도 받으며, 없는 이름은 입력 오류가 아니라 `release_not_found`로 답합니다. `version`에는 버전 범위가 아닌 정확한 버전 하나를 입력해야 합니다. `runtime` 대상은 `python 3.13.7`, `node 22.11.0`처럼 패치 구성 요소까지 적어야 합니다. PyPI와 Python 버전은 PEP 440 문법으로, npm과 Node.js 버전은 엄격한 SemVer 문법으로 해석합니다.
 
+PyPI 대상에는 선택 필드 `extras`로 설치할 때 고르는 extra를 적을 수 있습니다. `pip install fastapi[standard]==0.115.6`이라면 `{"namespace": "pypi", "name": "fastapi", "version": "0.115.6", "extras": ["standard"]}`입니다. 이름은 PEP 685 규칙으로 정규화하고 최대 16개까지 받습니다. 그러면 `extra == "…"` 조건이 붙은 요구를 pip와 같은 방식으로 정합니다. 고른 extra의 요구는 적용되고, 나머지는 적용되지 않습니다. 다른 환경 조건이 함께 붙은 요구는 extra 부분만 정하고 나머지 조건은 지금처럼 열어 둡니다. `extras: []`는 extra 없이 설치한다는 뜻이고, 필드를 빼면 지금처럼 extra 조건을 정하지 않은 채 `unknown`으로 둡니다. 예: requests 2.32.3 × pysocks 1.7.1은 `extras`가 없으면 `unknown`, `["socks"]`면 `supported`, `[]`면 `no_declared_relationship`입니다. 마지막 경우에는 `counterpart_extra_not_selected` 알림(`detail`은 그 조건 원문)과 함께 요약에 "requires pysocks only where extra == "socks"; the extras this install selects do not satisfy that, …"를 적습니다. 판정하는 쪽(`pypi` × `pypi`의 첫 번째 대상, `pypi` × `runtime:python`의 PyPI 대상)의 `extras`만 읽고, `get_compatibility_context`도 같은 방식으로 제약의 조건을 정합니다. 응답의 대상에는 정규화한 `extras`를 그대로 돌려줍니다. 레지스트리 문서는 extra와 관계없이 릴리스 단위로 한 번만 조회하고 캐시합니다.
+
 판정할 수 있는 관계는 넷입니다. 이 표에 없는 조합은 **외부 조회를 시작하기 전에** 바로 `unknown`으로 끝납니다. 이때 `reason`은 `relation_not_supported`이고, `summary`는 각 인자를 무엇과 비교할 수 있는지 덧붙입니다. 예: npm:react × pypi:django는 "npm:react 19.0.0 can be compared only with another npm release or runtime:node. pypi:django 5.1.4 can be compared only with another PyPI release or runtime:python."
 
 | 비교 대상                 | 서버가 확인하는 선언                                                           | 입력 순서                          |
@@ -92,7 +94,8 @@ docker run --rm -p 8080:8080 dependency-compat-mcp \
 **받지 않는 입력** — 모두 도구 오류로 돌려보내며, 알아서 고쳐 주지 않습니다.
 
 - 버전 범위(`>=3.10,<3.14`, `^19`), 접두사 붙은 버전(`v22.17.0`). PyPI 쪽도 npm처럼 범위라고 알려 주고, `==5.1.4`처럼 한 릴리스만 고정한 경우는 `5.1.4`만 넘기라고 안내합니다. npm의 `=19.0.0`은 접두사 오류로 답합니다.
-- 이름 자리에 버전이나 조건을 붙인 값(`Django==5.1.4`, `Django[argon2]`, `react@19.0.0`). 오류 메시지가 그 안의 패키지 이름만 `name`에, 정확한 버전은 `version`에 넘기라고 안내합니다.
+- 이름 자리에 버전이나 조건을 붙인 값(`Django==5.1.4`, `Django[argon2]`, `react@19.0.0`). 오류 메시지가 그 안의 패키지 이름만 `name`에, 정확한 버전은 `version`에, extra는 `extras`에 넘기라고 안내합니다.
+- PyPI가 아닌 대상의 `extras`(`extras_not_applicable`).
 - 태그나 릴리스 채널(`latest`, `next`, `lts/iron`). 서버는 태그를 해석하지 않으므로, 오류 메시지가 그 태그가 가리키는 정확한 버전을 넘기라고 안내합니다. npm 와일드카드 `x`는 범위 오류로 답합니다.
 - 저장소 경로, 소스 코드, 패키지 설정 파일(manifest), 설치 버전을 고정한 파일(lockfile), 임의 URL
 - 지원 대상 종류로 등록되지 않은 `namespace`(`maven`, `runtime:ruby` 등). `runtime:nodejs`, `runtime:Python`, `runtime:cpython`처럼 등록된 런타임을 다르게 적은 이름은 받아 주지 않되, 오류 메시지가 `node`나 `python`을 넘기라고 안내합니다.

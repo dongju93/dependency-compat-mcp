@@ -20,12 +20,13 @@ merely unlikely:
 """
 
 import re
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from typing import Final, Literal, assert_never
 
 from packaging.markers import InvalidMarker, Marker
+from packaging.utils import canonicalize_name
 
 from dependency_compat_mcp.domain.targets import (
     Target,
@@ -64,6 +65,7 @@ __all__ = [
     "VersionConstraintEvidence",
     "YankedInfo",
     "analyse_marker",
+    "apply_extras",
     "covers_every_python_version",
     "evidence_sort_key",
     "official_day",
@@ -217,6 +219,109 @@ def analyse_marker(expression: str) -> MarkerCondition:
         expression=expression,
         decidability="always_true" if decided else "always_false",
     )
+
+
+def apply_extras(condition: MarkerCondition, extras: frozenset[str]) -> MarkerCondition:
+    """Settle the ``extra`` part of an extra-guarded marker for a chosen set of extras.
+
+    pip installs a requirement of a release when its marker holds for the base install
+    (``extra == ""``) or for any extra the install selects, so that is the question asked
+    here, with every other variable left open. Comparisons on ``extra`` become constants;
+    any other comparison is unknown, and ``and``/``or`` combine the three values the way
+    Kleene logic does. The marker is decided only where that leaves no unknown: true makes
+    the requirement part of the install, false removes it. Where an environment
+    comparison is still needed, the condition becomes ``environment_dependent`` on the
+    variables other than ``extra``, so it reads like any other undecided marker.
+
+    A marker whose shape this does not recognise is returned unchanged, still guarded:
+    an unsettled answer is weaker, never stronger, than the evidence.
+    """
+    if condition.decidability != "extra_guarded":
+        return condition
+    try:
+        tree = Marker(condition.expression)._markers
+        # packaging keeps the parsed tree only in this attribute. Reading it is the one
+        # way to settle `extra` while leaving the environment open; Marker.evaluate would
+        # fill every other variable from the interpreter this server happens to run on.
+        outcome = _any_of(
+            _evaluate_with_extra(tree, extra) for extra in ("", *sorted(extras))
+        )
+    except InvalidMarker, _UnrecognisedMarker:
+        return condition
+    if outcome is None:
+        return MarkerCondition(
+            expression=condition.expression,
+            decidability="environment_dependent",
+            variables=tuple(v for v in condition.variables if v != "extra"),
+        )
+    return MarkerCondition(
+        expression=condition.expression,
+        decidability="always_true" if outcome else "always_false",
+    )
+
+
+class _UnrecognisedMarker(Exception):
+    """The parsed marker has a shape :func:`apply_extras` does not read."""
+
+
+def _any_of(values: Iterable[bool | None]) -> bool | None:
+    result: bool | None = False
+    for value in values:
+        if value is True:
+            return True
+        if value is None:
+            result = None
+    return result
+
+
+def _all_of(values: Iterable[bool | None]) -> bool | None:
+    result: bool | None = True
+    for value in values:
+        if value is False:
+            return False
+        if value is None:
+            result = None
+    return result
+
+
+def _evaluate_with_extra(tree: object, extra: str) -> bool | None:
+    """One marker tree under one selected extra: ``or`` of ``and``-groups, as packaging."""
+    if not isinstance(tree, list):
+        raise _UnrecognisedMarker
+    groups: list[list[bool | None]] = [[]]
+    for item in tree:
+        if item == "or":
+            groups.append([])
+        elif item == "and":
+            continue
+        elif isinstance(item, list):
+            groups[-1].append(_evaluate_with_extra(item, extra))
+        elif isinstance(item, tuple) and len(item) == 3:
+            groups[-1].append(_compare_extra(*item, extra=extra))
+        else:
+            raise _UnrecognisedMarker
+    return _any_of(_all_of(group) for group in groups)
+
+
+def _compare_extra(lhs: object, op: object, rhs: object, *, extra: str) -> bool | None:
+    """``extra == "x"`` or ``"x" != extra`` as a constant; anything else is unknown."""
+    names = (type(lhs).__name__, type(rhs).__name__)
+    if names == ("Variable", "Value"):
+        variable, value = lhs, rhs
+    elif names == ("Value", "Variable"):
+        variable, value = rhs, lhs
+    elif "Variable" in names:
+        return None
+    else:
+        raise _UnrecognisedMarker
+    if getattr(variable, "value", None) != "extra":
+        return None
+    operator = getattr(op, "value", None)
+    if operator not in ("==", "!="):
+        return None
+    wanted = canonicalize_name(str(getattr(value, "value", "")))
+    matches = canonicalize_name(extra) == wanted if extra else wanted == ""
+    return matches if operator == "==" else not matches
 
 
 # A marker this module can reason about exactly: comparisons of `python_version` against
