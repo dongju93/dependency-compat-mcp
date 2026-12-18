@@ -770,3 +770,36 @@ def test_publish_times_report_a_failed_packument(
     lookup = run(NpmAdapter(FakeFetcher(result)).fetch_publish_times(SCOPED))
 
     assert lookup == PublishTimesFailed(detail=detail)
+
+
+def test_platform_fields_are_read_as_npm_reads_them() -> None:
+    """A lone string is one entry, ``any`` restricts nothing, a non-name is dropped."""
+    payload = load("npm_sample_package.json")["versions"]["4.19.2"]
+    payload["os"] = "linux"
+    payload["cpu"] = ["x64", "!ia32", "x64; rm -rf /", 7]
+    payload["libc"] = ["any"]
+    document = parse_manifest(npm_target(), payload, retrieved_at=RETRIEVED_AT)
+    assert isinstance(document, ReleaseDocument)
+
+    platform = document.platform
+    assert platform is not None
+    assert (platform.os, platform.cpu, platform.libc) == (
+        ("linux",),
+        ("x64", "!ia32"),
+        (),
+    )
+    assert platform.render() == "os: linux; cpu: x64, !ia32"
+    assert platform.evidence.id == "npm:platform"
+    assert platform.evidence.substantiates.endswith(
+        "limits the platforms it installs on: os linux; cpu x64, !ia32."
+    )
+    assert platform.evidence not in document.evidence
+
+
+@pytest.mark.parametrize("value", [None, [], ["any"], {"os": "linux"}, [""], "Linux!"])
+def test_a_field_that_restricts_nothing_gives_no_platform(value: object) -> None:
+    payload = load("npm_sample_package.json")["versions"]["4.19.2"]
+    payload["os"] = value
+    document = parse_manifest(npm_target(), payload, retrieved_at=RETRIEVED_AT)
+    assert isinstance(document, ReleaseDocument)
+    assert document.platform is None

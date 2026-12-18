@@ -898,6 +898,18 @@ class CompatibilityService:
             if wheel_notice is not None:
                 state_notices.append(wheel_notice)
                 evidence.extend(wheel_evidence)
+            platform = side.document.platform
+            if platform is not None:
+                # npm refuses the release on any other platform (EBADPLATFORM), which no
+                # version constraint shows, so it travels as a notice with its field.
+                state_notices.append(
+                    Notice(
+                        code="platform_restricted",
+                        evidence_ids=(platform.evidence.id,),
+                        detail=platform.render(),
+                    )
+                )
+                evidence.append(platform.evidence)
 
         outcome = build_context(
             ContextInput(

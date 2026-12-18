@@ -364,6 +364,12 @@ _CONTEXT_WHEELS_ONLY: Final = (
     " Its wheels are built for CPython {versions} on at least one platform, and no "
     "source distribution is published for other CPython versions."
 )
+# Appended to an npm release's context from its `platform_restricted` notice. `platforms`
+# is built from the notice's detail, whose entries the adapter keeps to npm platform names.
+_CONTEXT_PLATFORM: Final = (
+    " Its manifest limits installation to {platforms}; npm refuses to install it on "
+    "other platforms, and skips it when it is an optional dependency."
+)
 # Appended after either tool's `lookup_failed` sentence, once per required lookup that
 # failed. `source` is the id the matching `sources_checked` row carries, so a caller can
 # find that row; `failure` is a fixed phrase per stable failure code, never prose read
@@ -449,6 +455,7 @@ TEMPLATES: Final[tuple[str, ...]] = (
     _CONTEXT_DEPENDENCIES_UNRECORDED,
     _CONTEXT_WHEELS,
     _CONTEXT_WHEELS_ONLY,
+    _CONTEXT_PLATFORM,
     _SOURCE_FAILED,
     _CONTEXT_LIFECYCLE_EOL_PUBLISHED,
     _CONTEXT_LIFECYCLE_EOL_UNPUBLISHED,
@@ -1010,6 +1017,7 @@ def summarise_context(
     return (
         summary
         + _wheel_sentences(outcome.notices)
+        + _platform_sentences(outcome.notices)
         + _withdrawn_sentences(outcome.notices, subject=target)
     )
 
@@ -1027,6 +1035,38 @@ def _wheel_sentences(notices: Iterable[Notice]) -> str:
         if template is not None and notice.detail:
             return template.format(versions=_render_cpython_versions(notice.detail))
     return ""
+
+
+def _platform_sentences(notices: Iterable[Notice]) -> str:
+    """The platforms an npm release installs on, from its notice's ``detail``."""
+    for notice in notices:
+        if notice.code == "platform_restricted" and notice.detail:
+            return _CONTEXT_PLATFORM.format(platforms=_render_platforms(notice.detail))
+    return ""
+
+
+def _render_platforms(detail: str) -> str:
+    """``os: darwin, linux; cpu: !ia32`` -> ``os darwin or linux and cpu other than ia32``.
+
+    npm rejects a platform a negated entry names, and when a field lists any plain entry,
+    every platform it does not list; so the plain entries alone say where it installs.
+    """
+    parts: list[str] = []
+    for field in detail.split("; "):
+        name, _, raw = field.partition(": ")
+        entries = raw.split(", ")
+        allowed = [entry for entry in entries if not entry.startswith("!")]
+        if allowed:
+            parts.append(f"{name} {_join(allowed, 'or')}")
+        else:
+            parts.append(f"{name} other than {_join([e[1:] for e in entries], 'and')}")
+    return _join(parts, "and")
+
+
+def _join(items: list[str], word: str) -> str:
+    if len(items) <= 1:
+        return "".join(items)
+    return f"{', '.join(items[:-1])} {word} {items[-1]}"
 
 
 def _render_cpython_versions(detail: str) -> str:

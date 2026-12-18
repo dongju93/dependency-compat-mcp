@@ -35,6 +35,7 @@ from dependency_compat_mcp.domain.diagnostics import (
     ClaimGuard,
     ConditionalClaim,
     DecisionCause,
+    Notice,
     UnprovenClaim,
 )
 from dependency_compat_mcp.domain.errors import InvariantViolation
@@ -53,6 +54,7 @@ from dependency_compat_mcp.domain.relations import (
 )
 from dependency_compat_mcp.domain.summaries import (
     TEMPLATES,
+    _platform_sentences,
     render_target,
     summarise_context,
     summarise_verdict,
@@ -170,6 +172,8 @@ EXPECTED_TEMPLATES: tuple[str, ...] = (
     "CPython versions build it from the source distribution.",
     " Its wheels are built for CPython {versions} on at least one platform, and no "
     "source distribution is published for other CPython versions.",
+    " Its manifest limits installation to {platforms}; npm refuses to install it on "
+    "other platforms, and skips it when it is an optional dependency.",
     " The {source} lookup for {target} failed: {failure}.",
     "{target} was released on {released_at}; "
     "its release line reaches end of life on {eol_at}.",
@@ -942,6 +946,7 @@ def _template_skeletons() -> set[str]:
                 marker='sys_platform == "win32"',
                 clauses='sys_platform == "win32"',
                 versions='sys_platform == "win32"',
+                platforms='sys_platform == "win32"',
                 source="pypi_json",
                 failure="the request timed out",
             )
@@ -983,3 +988,31 @@ def test_every_generated_verdict_summary_instantiates_a_pinned_template() -> Non
         assert _skeleton(head) in skeletons
         if tail:
             assert _skeleton(f" The arguments were read in reverse:{tail}") in skeletons
+
+
+@pytest.mark.parametrize(
+    ("detail", "rendered"),
+    [
+        ("os: darwin", "os darwin"),
+        ("os: linux; cpu: x64; libc: musl", "os linux, cpu x64 and libc musl"),
+        ("os: darwin, linux", "os darwin or linux"),
+        ("os: !win32, !aix", "os other than win32 and aix"),
+        ("os: linux, !android; cpu: !ia32", "os linux and cpu other than ia32"),
+    ],
+)
+def test_context_names_the_platforms_an_npm_release_installs_on(
+    detail: str, rendered: str
+) -> None:
+    sentence = _platform_sentences(
+        [
+            Notice(
+                code="platform_restricted",
+                evidence_ids=("npm:platform",),
+                detail=detail,
+            )
+        ]
+    )
+    assert sentence == (
+        f" Its manifest limits installation to {rendered}; npm refuses to install it "
+        "on other platforms, and skips it when it is an optional dependency."
+    )
