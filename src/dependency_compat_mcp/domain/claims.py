@@ -20,6 +20,7 @@ merely unlikely:
 """
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from typing import Final, Literal, assert_never
@@ -63,6 +64,7 @@ __all__ = [
     "VersionConstraintEvidence",
     "YankedInfo",
     "analyse_marker",
+    "covers_every_python_version",
     "evidence_sort_key",
     "official_day",
 ]
@@ -209,6 +211,125 @@ def analyse_marker(expression: str) -> MarkerCondition:
         expression=expression,
         decidability="always_true" if decided else "always_false",
     )
+
+
+# A marker this module can reason about exactly: comparisons of `python_version` against
+# `"X.Y"` literals with the six ordered operators, joined by `and`, `or` and parentheses.
+# Anything else - another variable, `~=`, `===`, `in`, a wildcard, a three-part literal -
+# is outside the argument below and is left undecided.
+_PYTHON_VERSION_TOKEN_RE: Final = re.compile(
+    r"\s+|\(|\)|\band\b|\bor\b|\bpython_version\b|<=|>=|==|!=|<|>"
+    r"|'(?P<single>[^']*)'|\"(?P<double>[^\"]*)\""
+)
+_MINOR_LITERAL_RE: Final = re.compile(r"(\d+)\.(\d+)")
+_ORDERED_OPERATORS: Final = frozenset({"<", "<=", ">", ">=", "==", "!="})
+
+
+def _python_version_literals(expression: str) -> list[tuple[int, int]] | None:
+    """The `"X.Y"` literals of a `python_version`-only marker, or ``None`` if it is not one.
+
+    Besides the tokens, the shape is checked: every comparison has to set `python_version`
+    against one literal. A comparison of two literals (`"1.0" < "2.0"`) parses as a marker
+    but is not a statement about the environment, and packaging cannot evaluate it.
+    """
+    kinds: list[str] = []
+    literals: list[tuple[int, int]] = []
+    position = 0
+    while position < len(expression):
+        token = _PYTHON_VERSION_TOKEN_RE.match(expression, position)
+        if token is None:
+            return None
+        position = token.end()
+        text = token.group()
+        literal = token.group("single")
+        if literal is None:
+            literal = token.group("double")
+        if literal is not None:
+            parsed = _MINOR_LITERAL_RE.fullmatch(literal)
+            if parsed is None:
+                return None
+            literals.append((int(parsed.group(1)), int(parsed.group(2))))
+            kinds.append("literal")
+        elif text == "python_version":
+            kinds.append("variable")
+        elif text in _ORDERED_OPERATORS:
+            kinds.append("operator")
+        elif not text.isspace():
+            kinds.append(text)
+    operands = ("variable", "literal")
+    for index, kind in enumerate(kinds):
+        if kind == "operator":
+            if not 0 < index < len(kinds) - 1:
+                return None
+            if {kinds[index - 1], kinds[index + 1]} != set(operands):
+                return None
+        elif kind in operands:
+            before = kinds[index - 1] if index > 0 else None
+            after = kinds[index + 1] if index < len(kinds) - 1 else None
+            if "operator" not in (before, after):
+                return None
+    return literals
+
+
+def _representative_minors(
+    literals: Sequence[tuple[int, int]],
+) -> tuple[tuple[int, int], ...]:
+    """One `python_version` value from every interval the literals cut the domain into.
+
+    With only ordered comparisons against these literals, a marker's truth value can change
+    only at a literal, so it is constant on each literal and on each open interval between
+    neighbouring literals (and below the lowest and above the highest). Each candidate
+    below lands in such an interval, and every non-empty interval receives one: the value
+    just above a literal is the next minor of the same major, and the value just below is
+    the previous minor or, at a major's first minor, a minor of the previous major that is
+    larger than any real one. Evaluating at these points is therefore exhaustive over every
+    `python_version` that exists or ever will, which is what a sample grid could not be.
+    """
+    candidates: set[tuple[int, int]] = set()
+    for major, minor in literals:
+        candidates.add((major, minor))
+        candidates.add((major, minor + 1))
+        if minor > 0:
+            candidates.add((major, minor - 1))
+        elif major > 0:
+            candidates.add((major - 1, 999))
+    return tuple(sorted(candidates))
+
+
+def covers_every_python_version(conditions: Sequence[MarkerCondition]) -> bool:
+    """Whether, for every possible `python_version`, at least one condition holds.
+
+    Only conditions made of `python_version` comparisons against `"X.Y"` literals qualify;
+    one condition of any other shape makes the answer ``False``, which is the conservative
+    direction. The answer is exact, not sampled: see :func:`_representative_minors`.
+    """
+    markers: list[Marker] = []
+    literals: list[tuple[int, int]] = []
+    for condition in conditions:
+        if condition.decidability != "environment_dependent":
+            return False
+        found = _python_version_literals(condition.expression)
+        if not found:
+            return False
+        try:
+            markers.append(Marker(condition.expression))
+        except InvalidMarker:
+            return False
+        literals.extend(found)
+    if not markers:
+        return False
+    for major, minor in _representative_minors(literals):
+        environment = {"python_version": f"{major}.{minor}"}
+        try:
+            holds = any(marker.evaluate(environment) for marker in markers)
+        except Exception:  # pragma: no cover - the shape check rules this out
+            # The shape check should leave nothing packaging cannot evaluate. If it ever
+            # does, the marker is outside the argument, and "not covered" is the answer
+            # that keeps the old, weaker verdict.
+            return False
+        if not holds:
+            return False
+    return True
 
 
 # --------------------------------------------------------------------------------------

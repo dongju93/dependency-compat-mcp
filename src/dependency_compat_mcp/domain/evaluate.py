@@ -25,7 +25,7 @@ Three structural decisions carry most of the correctness:
 """
 
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal, assert_never
 
 from dependency_compat_mcp.domain.claims import (
@@ -43,6 +43,7 @@ from dependency_compat_mcp.domain.claims import (
     ReleaseFacts,
     SourceCheck,
     YankedInfo,
+    covers_every_python_version,
 )
 from dependency_compat_mcp.domain.diagnostics import (
     ClaimGuard,
@@ -447,6 +448,58 @@ def _classify(claim: Claim, version: ExactVersion) -> _Outcome:
             assert_never(claim)
 
 
+def _partitioned_gates(
+    claims: Sequence[Claim], version: ExactVersion
+) -> _Applies | None:
+    """How the marker-guarded gates classify when, together, they are unconditional.
+
+    A release may split one requirement across Python versions instead of writing it once:
+    ``numpy>=1.22.4; python_version < "3.11"``, ``numpy>=1.23.2; python_version ==
+    "3.11"``, ``numpy>=1.26.0; python_version >= "3.12"``. Each line alone is conditional,
+    but when their markers between them hold for every ``python_version`` there is no
+    environment in which the dependency is missing, so the server needs no environment to
+    read them:
+
+    * if every one of them admits the version, the declaration is met wherever it
+      applies - the fact an unconditional satisfied gate states;
+    * if every one of them rejects it, the declaration is violated wherever it applies,
+      and some line applies everywhere - the fact an unconditional violated gate states.
+
+    Returns the shared classification (its ``evidence_id`` is filled in per gate by the
+    caller), or ``None`` when the gates do not qualify and each is classified on its own.
+    A group whose lines disagree, or that holds a range which cannot be compared, does
+    depend on the environment, and the per-gate rules already say so.
+    """
+    gates = [
+        claim
+        for claim in claims
+        if isinstance(claim, InstallationGate)
+        and claim.condition is not None
+        and claim.condition.decidability == "environment_dependent"
+    ]
+    if not gates:
+        return None
+    admitted = {admits(g.expression, g.scheme, version) for g in gates}
+    if admitted not in ({True}, {False}):
+        return None
+    conditions = [g.condition for g in gates if g.condition is not None]
+    if not covers_every_python_version(conditions):
+        return None
+    if admitted == {False}:
+        return _Applies(bucket="gate_violated", evidence_id=gates[0].evidence_id)
+    # The group is only as closed as its most open member: in a Python version where
+    # just an open-ended line applies, nobody wrote an end to the range.
+    return _Applies(
+        bucket="gate_satisfied",
+        evidence_id=gates[0].evidence_id,
+        closes_ceiling=all(
+            g.bounded_above
+            or admitted_under_ceiling(g.expression, g.scheme, version) is True
+            for g in gates
+        ),
+    )
+
+
 def _classify_all(claims: Sequence[Claim], version: ExactVersion) -> _Buckets:
     grouped: dict[_Bucket, list[EvidenceId]] = {
         "gate_violated": [],
@@ -462,8 +515,17 @@ def _classify_all(claims: Sequence[Claim], version: ExactVersion) -> _Buckets:
     open_includes: list[EvidenceId] = []
     closed_ceiling = False
 
+    partitioned = _partitioned_gates(claims, version)
     for claim in claims:
-        outcome = _classify(claim, version)
+        if (
+            partitioned is not None
+            and isinstance(claim, InstallationGate)
+            and claim.condition is not None
+            and claim.condition.decidability == "environment_dependent"
+        ):
+            outcome: _Outcome = replace(partitioned, evidence_id=claim.evidence_id)
+        else:
+            outcome = _classify(claim, version)
         match outcome:
             case _DoesNotApply():
                 continue
