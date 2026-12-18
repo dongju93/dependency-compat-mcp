@@ -228,6 +228,17 @@ _INSTALLED_UNDER_ALIAS: Final = (
     " {declaring} also installs a separate copy of {package} under an alias; the "
     "package reaches that copy only by the alias, so it does not answer this check."
 )
+# Appended for a release its publisher withdrew. The verdict does not move (the notice
+# carries the publisher's own words), but a summary read alone must not hide it: pip skips
+# a yanked release unless the version is pinned exactly, and npm warns on every install.
+_YANKED: Final = (
+    " {target} has been yanked from PyPI; pip installs it only when that exact version "
+    "is pinned."
+)
+_DEPRECATED: Final = (
+    " {target} is marked deprecated by its publisher, and npm warns when installing it."
+)
+
 # Appended to `no_declared_relationship` when the subject names the counterpart only in
 # `peerDependenciesMeta`: "no relationship" alone would hide that the publisher mentions it.
 _OPTIONAL_PEER_WITHOUT_RANGE: Final = (
@@ -301,6 +312,8 @@ TEMPLATES: Final[tuple[str, ...]] = (
     _NO_DISTRIBUTION_FOR_RUNTIME,
     _INSTALLED_UNDER_ALIAS,
     _OPTIONAL_PEER_WITHOUT_RANGE,
+    _YANKED,
+    _DEPRECATED,
     _CONDITIONAL_ENVIRONMENT,
     _CONDITIONAL_EXTRA,
     _OPEN_UPPER_BOUND,
@@ -416,6 +429,31 @@ def _unknown_template(
             return template, values
         case never:
             assert_never(never)
+
+
+_WITHDRAWN_SIDES: Final[
+    dict[NoticeCode, tuple[Literal["subject", "counterpart"], str]]
+] = {
+    "subject_yanked": ("subject", _YANKED),
+    "counterpart_yanked": ("counterpart", _YANKED),
+    "subject_deprecated": ("subject", _DEPRECATED),
+    "counterpart_deprecated": ("counterpart", _DEPRECATED),
+}
+
+
+def _withdrawn_sentences(
+    notices: Iterable[Notice], *, subject: Target, counterpart: Target | None = None
+) -> str:
+    """One sentence per compared release that was yanked or deprecated."""
+    sentences = ""
+    for notice in notices:
+        withdrawn = _WITHDRAWN_SIDES.get(notice.code)
+        if withdrawn is None:
+            continue
+        side, template = withdrawn
+        target = subject if side == "subject" or counterpart is None else counterpart
+        sentences += template.format(target=render_target(target))
+    return sentences
 
 
 _MISSING_RELEASE_SIDES: Final[
@@ -546,6 +584,9 @@ def _resolved_summary(
     summary += _missing_release_sentences(
         verdict.notices, subject=relation.subject, counterpart=relation.counterpart
     )
+    summary += _withdrawn_sentences(
+        verdict.notices, subject=relation.subject, counterpart=relation.counterpart
+    )
     if "no_wheel_for_runtime" in codes:
         summary += _NO_WHEEL_FOR_RUNTIME.format(
             declaring=declaring, declared_about=declared_about
@@ -670,6 +711,14 @@ def summarise_context(
     ``sources`` matter only under ``lookup_failed``, where each required lookup that
     failed gets a sentence naming the source and why.
     """
+    return _context_summary(outcome, target, sources=sources) + _withdrawn_sentences(
+        outcome.notices, subject=target
+    )
+
+
+def _context_summary(
+    outcome: ContextOutcome, target: Target, *, sources: Iterable[SourceCheck]
+) -> str:
     rendered = render_target(target)
     match outcome:
         case ContextAvailable(constraints=constraints, lifecycle=lifecycle):

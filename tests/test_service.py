@@ -1405,6 +1405,10 @@ def test_a_yanked_release_still_gets_a_verdict_plus_a_notice() -> None:
     assert "subject_yanked" in _codes(result, "notices")
     [notice] = result["notices"]
     assert notice["detail"] == "Broken sdist"
+    assert result["summary"].endswith(
+        " Declared range: >=3.10,<3.14. pypi:django 5.2 has been yanked from PyPI; pip "
+        "installs it only when that exact version is pinned."
+    )
 
 
 def test_a_deprecated_npm_release_gets_a_notice_with_the_publisher_message() -> None:
@@ -1431,6 +1435,12 @@ def test_a_deprecated_npm_release_gets_a_notice_with_the_publisher_message() -> 
             "detail": "old-lib is no longer maintained; use new-lib.",
         }
     ]
+    # The publisher's message stays in the notice; the summary only says it exists.
+    assert result["summary"].endswith(
+        " npm:old-lib 2.1.0 is marked deprecated by its publisher, and npm warns when "
+        "installing it."
+    )
+    assert "new-lib" not in result["summary"]
 
 
 def test_context_reports_the_release_own_yank() -> None:
@@ -1452,6 +1462,29 @@ def test_context_reports_the_release_own_yank() -> None:
     assert result["notices"] == [
         {"code": "subject_yanked", "evidence_ids": [], "detail": "Broken sdist"}
     ]
+    assert result["summary"] == (
+        "pypi:django 5.2: 1 declared constraint(s) from registry metadata. "
+        "pypi:django 5.2 has been yanked from PyPI; pip installs it only when that "
+        "exact version is pinned."
+    )
+
+
+def test_context_says_so_when_a_release_with_nothing_declared_is_deprecated() -> None:
+    fetcher = FakeFetcher(
+        payloads={
+            npm_url("left-pad", "1.3.0"): {
+                **npm_manifest("left-pad", "1.3.0"),
+                "deprecated": "use String.prototype.padStart()",
+            }
+        }
+    )
+    result = _context(build_service(fetcher), ("npm", "left-pad", "1.3.0"))
+
+    assert result["reason"] == "evidence_not_found"
+    assert result["summary"] == (
+        "No compatibility context was found for npm:left-pad 1.3.0. npm:left-pad 1.3.0 "
+        "is marked deprecated by its publisher, and npm warns when installing it."
+    )
 
 
 def test_a_large_npm_package_uses_its_exact_version_manifest() -> None:
