@@ -116,6 +116,11 @@ _DECLARED_ABOUT_NOT_FOUND: Final = (
 )
 # Appended per missing release, so the caller knows whether to fix the version or the name.
 _PACKAGE_NOT_FOUND: Final = " The {registry} registry has no package named {package}."
+# Follows `_PACKAGE_NOT_FOUND` when an npm name with capitals is unknown but its lowercase
+# spelling is registered: npm names are case-sensitive, so this is the likely typo.
+_LOWERCASE_SPELLING: Final = (
+    " npm package names are case-sensitive, and a package named {suggestion} exists."
+)
 _LATEST_RELEASE: Final = (
     " The {registry} registry lists {latest} as the latest release of {package}."
 )
@@ -340,6 +345,7 @@ TEMPLATES: Final[tuple[str, ...]] = (
     _DECLARING_NOT_FOUND,
     _DECLARED_ABOUT_NOT_FOUND,
     _PACKAGE_NOT_FOUND,
+    _LOWERCASE_SPELLING,
     _LATEST_RELEASE,
     _LOOKUP_FAILED,
     _RELATION_NOT_SUPPORTED,
@@ -526,6 +532,8 @@ def _missing_release_sentences(
         names = {"registry": namespace_of(target), "package": name_of(target)}
         if package_missing:
             sentences += _PACKAGE_NOT_FOUND.format(**names)
+            if notice.detail:
+                sentences += _LOWERCASE_SPELLING.format(suggestion=notice.detail)
         elif notice.detail:
             sentences += _LATEST_RELEASE.format(latest=notice.detail, **names)
     return sentences
