@@ -41,6 +41,7 @@ __all__ = [
     "Claim",
     "CompatibilityStatement",
     "Corroboration",
+    "DeprecatedInfo",
     "EolNotApplicable",
     "EolPublished",
     "EolStatus",
@@ -358,6 +359,18 @@ class YankedInfo:
 
 
 @dataclass(frozen=True, slots=True)
+class DeprecatedInfo:
+    """A release its publisher has marked deprecated (npm ``deprecated``).
+
+    Like a yank, a distribution state rather than a compatibility judgement: npm still
+    installs the release and prints ``message``. Carried so the caller hears what the
+    installer would have told them, verbatim and attributed to the publisher.
+    """
+
+    message: str
+
+
+@dataclass(frozen=True, slots=True)
 class EolPublished:
     """Upstream has announced a day-precision end-of-life date for this release line."""
 
@@ -423,6 +436,8 @@ class ReleaseFacts:
     declared_about_eol: EolStatus
     declaring_yanked: YankedInfo | None
     declared_about_yanked: YankedInfo | None
+    declaring_deprecated: DeprecatedInfo | None = None
+    declared_about_deprecated: DeprecatedInfo | None = None
 
 
 @dataclass(frozen=True, slots=True)

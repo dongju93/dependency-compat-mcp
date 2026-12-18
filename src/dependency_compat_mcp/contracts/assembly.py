@@ -212,6 +212,7 @@ def _notices_out(
             evidence_ids=tuple(
                 mapping[identifier] for identifier in notice.evidence_ids
             ),
+            detail=notice.detail,
         )
         for notice in notices
     )

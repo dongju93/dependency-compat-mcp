@@ -16,6 +16,7 @@ from dependency_compat_mcp.domain.claims import (
     Claim,
     CompatibilityStatement,
     Corroboration,
+    DeprecatedInfo,
     EolNotApplicable,
     EolPublished,
     EolStatus,
@@ -116,6 +117,8 @@ def facts(
     declared_about_eol: EolStatus = NO_LIFECYCLE,
     declaring_yanked: YankedInfo | None = None,
     declared_about_yanked: YankedInfo | None = None,
+    declaring_deprecated: DeprecatedInfo | None = None,
+    declared_about_deprecated: DeprecatedInfo | None = None,
 ) -> ReleaseFacts:
     return ReleaseFacts(
         declaring_released_at=declaring_released_at,
@@ -123,6 +126,8 @@ def facts(
         declared_about_eol=declared_about_eol,
         declaring_yanked=declaring_yanked,
         declared_about_yanked=declared_about_yanked,
+        declaring_deprecated=declaring_deprecated,
+        declared_about_deprecated=declared_about_deprecated,
     )
 
 
@@ -292,6 +297,87 @@ def test_always_false_marker_drops_the_claim_without_a_limitation() -> None:
 def test_always_true_marker_classifies_normally() -> None:
     verdict = evaluate(evaluation(gate(condition=marker("always_true"))))
     assert isinstance(verdict, Supported)
+
+
+def test_conditional_gate_rejecting_the_version_withholds_supported() -> None:
+    """An unconditional `>=3.10,<3.14` must not hide `<3.13; <marker>` rejecting 3.13.0.
+
+    Wherever the marker holds the pair does not install, and the request carries no
+    environment, so `supported` would assert something the evidence contradicts.
+    """
+    verdict = evaluate(
+        evaluation(
+            gate(">=3.10,<3.14", evidence_id="ev-plain"),
+            gate(
+                "<3.13",
+                condition=marker("environment_dependent"),
+                evidence_id="ev-guarded",
+            ),
+        )
+    )
+    assert isinstance(verdict, Unknown)
+    assert verdict.reason == "insufficient_evidence"
+    assert causes(verdict) == ("conditional_claim",)
+    assert cause_evidence_ids(verdict.causes[0]) == ("ev-guarded",)
+    assert codes(verdict) == ("marker_guarded_claim",)
+
+
+def test_extra_guarded_gate_rejecting_the_version_withholds_supported() -> None:
+    verdict = evaluate(
+        evaluation(
+            gate(">=3.10,<3.14", evidence_id="ev-plain"),
+            gate("<3.13", condition=marker("extra_guarded"), evidence_id="ev-extra"),
+        )
+    )
+    assert isinstance(verdict, Unknown)
+    assert causes(verdict) == ("conditional_claim",)
+    assert codes(verdict) == ("extra_guarded_claim",)
+
+
+def test_conditional_gate_admitting_the_version_stays_unverified_scope() -> None:
+    """A guard whose range admits the version threatens no environment."""
+    verdict = evaluate(
+        evaluation(
+            gate(">=3.10,<3.14", evidence_id="ev-plain"),
+            gate(
+                ">=3.12",
+                condition=marker("environment_dependent"),
+                evidence_id="ev-guarded",
+            ),
+        )
+    )
+    assert isinstance(verdict, Supported)
+    assert verdict.verdict_evidence_ids == ("ev-plain",)
+    assert codes(verdict) == ("marker_guarded_claim",)
+
+
+def test_conditional_rejection_does_not_soften_an_unconditional_violation() -> None:
+    verdict = evaluate(
+        evaluation(
+            gate("<3.12", evidence_id="ev-plain"),
+            gate("<3.13", condition=marker("environment_dependent")),
+        )
+    )
+    assert isinstance(verdict, Unsupported)
+    assert verdict.verdict_evidence_ids == ("ev-plain",)
+
+
+def test_conditional_rejection_also_withholds_corroborated_support() -> None:
+    """Tier C corroboration does not outrank a declaration that rejects the version."""
+    verdict = evaluate(
+        evaluation(
+            gate(">=3.10", evidence_id="ev-plain"),
+            gate(
+                "<3.13",
+                condition=marker("environment_dependent"),
+                evidence_id="ev-guarded",
+            ),
+            corroboration("3.13"),
+            release_facts=facts(declared_about_released_at=moment(2026)),
+        )
+    )
+    assert isinstance(verdict, Unknown)
+    assert causes(verdict) == ("conditional_claim",)
 
 
 def test_scheme_mismatch_is_indeterminate() -> None:
@@ -540,6 +626,83 @@ def test_statement_alone_is_supported() -> None:
     )
 
 
+def test_an_open_statement_written_before_the_counterpart_is_not_support() -> None:
+    """`supports >=3.10` written in 2025 says nothing about a 2026 release (03, step 5).
+
+    The ceiling rule is about how a range was written, not which tier wrote it, so a
+    publisher's open statement is held to it exactly as an open gate is.
+    """
+    verdict = evaluate(
+        evaluation(
+            statement("supports", ">=3.10"),
+            release_facts=facts(declared_about_released_at=moment(2026)),
+        )
+    )
+    assert isinstance(verdict, Unknown)
+    assert verdict.reason == "insufficient_evidence"
+    assert verdict.causes == (
+        UnprovenClaim(kind="open_upper_bound", evidence_ids=("ev-statement",)),
+    )
+
+
+def test_an_open_statement_about_an_earlier_counterpart_is_supported() -> None:
+    verdict = evaluate(evaluation(statement("supports", ">=3.10")))
+    assert verdict == Supported(
+        verdict_evidence_ids=("ev-statement",), notices=(), limitations=()
+    )
+
+
+def test_an_open_statement_without_release_dates_cannot_be_ordered() -> None:
+    """npm exact-version manifests carry no date, which is the common case for this."""
+    verdict = evaluate(
+        evaluation(
+            statement("supports", ">=3.10"),
+            release_facts=facts(declaring_released_at=None),
+        )
+    )
+    assert isinstance(verdict, Unknown)
+    assert causes(verdict) == ("release_order_unavailable",)
+
+
+def test_an_open_statement_about_a_counterpart_already_dead_is_not_support() -> None:
+    verdict = evaluate(
+        evaluation(
+            statement("supports", ">=3.10"),
+            release_facts=facts(
+                declared_about_released_at=moment(2020),
+                declared_about_eol=EolPublished(at=moment(2024)),
+            ),
+        )
+    )
+    assert isinstance(verdict, Unknown)
+    assert causes(verdict) == ("stale_lower_bound",)
+
+
+def test_an_open_statement_does_not_corroborate_an_open_gate() -> None:
+    """Two ranges nobody closed are not one range somebody did."""
+    verdict = evaluate(
+        evaluation(
+            gate(">=3.10"),
+            statement("supports", ">=3.10"),
+            release_facts=facts(declared_about_released_at=moment(2026)),
+        )
+    )
+    assert isinstance(verdict, Unknown)
+    assert causes(verdict) == ("open_upper_bound",)
+
+
+def test_tier_c_corroborates_an_open_statement() -> None:
+    verdict = evaluate(
+        evaluation(
+            statement("supports", ">=3.10"),
+            corroboration("3.13"),
+            release_facts=facts(declared_about_released_at=moment(2026)),
+        )
+    )
+    assert isinstance(verdict, Supported)
+    assert verdict.verdict_evidence_ids == ("ev-statement", "ev-corroboration")
+
+
 def test_corroboration_alone_is_never_supported() -> None:
     verdict = evaluate(evaluation(corroboration("3.13")))
     assert isinstance(verdict, Unknown)
@@ -588,7 +751,25 @@ def test_yanked_notices_follow_the_callers_argument_order() -> None:
             ),
         )
     )
-    assert verdict.notices == (Notice("subject_yanked"), Notice("counterpart_yanked"))
+    assert verdict.notices == (
+        Notice("subject_yanked", detail="broken wheel"),
+        Notice("counterpart_yanked"),
+    )
+
+
+def test_deprecated_notices_carry_the_message_and_follow_argument_order() -> None:
+    verdict = evaluate(
+        evaluation(
+            gate(),
+            relation=REVERSED_RELATION,
+            release_facts=facts(
+                declaring_deprecated=DeprecatedInfo(message="Use 3.0 instead."),
+            ),
+        )
+    )
+    assert verdict.notices == (
+        Notice("counterpart_deprecated", detail="Use 3.0 instead."),
+    )
 
 
 def test_reversed_direction_swaps_the_yanked_notices() -> None:

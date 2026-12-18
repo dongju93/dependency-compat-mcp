@@ -23,7 +23,12 @@ from dependency_compat_mcp.domain.targets import (
     SemverVersion,
     VersionScheme,
 )
-from dependency_compat_mcp.domain.versions import admits, bounded_above, lower_bound
+from dependency_compat_mcp.domain.versions import (
+    admits,
+    admitted_under_ceiling,
+    bounded_above,
+    lower_bound,
+)
 
 
 def _pep(raw: str) -> Pep440Version:
@@ -159,6 +164,51 @@ def test_bounded_above_semver(expression: str, expected: bool) -> None:
 def test_bounded_above_returns_none_for_an_unparseable_expression() -> None:
     assert bounded_above("^22", "pep440") is None
     assert bounded_above(">=3.10,<3.14", "semver") is None
+
+
+# --------------------------------------------------------------------------------------
+# admitted_under_ceiling
+# --------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("expression", "version", "expected"),
+    [
+        # The closed `^18.0.0` branch states 18.x even though the union is open.
+        ("^18.0.0 || >=20.0.0", "18.20.4", True),
+        # 22.x is covered only by the open branch.
+        ("^18.0.0 || >=20.0.0", "22.11.0", False),
+        # Outside every branch: not admitted at all.
+        ("^18.0.0 || >=20.0.0", "19.0.0", False),
+        (">=18", "22.11.0", False),
+        (">=18 <23", "22.11.0", True),
+        ("2.1.0", "2.1.0", True),
+        ("*", "22.11.0", False),
+    ],
+)
+def test_admitted_under_ceiling_semver(
+    expression: str, version: str, expected: bool
+) -> None:
+    assert admitted_under_ceiling(expression, "semver", _sem(version)) is expected
+
+
+@pytest.mark.parametrize(
+    ("expression", "version", "expected"),
+    [
+        (">=3.10,<3.14", "3.13", True),
+        (">=3.10", "3.13", False),
+        (">=3.10,<3.13", "3.13", False),
+    ],
+)
+def test_admitted_under_ceiling_pep440(
+    expression: str, version: str, expected: bool
+) -> None:
+    assert admitted_under_ceiling(expression, "pep440", _pep(version)) is expected
+
+
+def test_admitted_under_ceiling_is_none_when_it_cannot_be_read() -> None:
+    assert admitted_under_ceiling("not a range", "semver", _sem("1.0.0")) is None
+    assert admitted_under_ceiling(">=1.0.0", "semver", _pep("1.0")) is None
 
 
 # --------------------------------------------------------------------------------------

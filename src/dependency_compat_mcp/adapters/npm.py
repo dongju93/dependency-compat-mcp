@@ -20,6 +20,9 @@ The tier split here is the one 03 argues for explicitly:
 
 npm has no yank concept, so ``yanked`` is always ``None``. Unpublishing removes the
 version rather than marking it, which is why it maps to absence and not to a notice.
+What npm does have is ``deprecated``: the release still installs, and npm prints the
+publisher's message. That is the npm counterpart of a yank notice, so it is carried as
+:class:`~dependency_compat_mcp.domain.claims.DeprecatedInfo` rather than dropped.
 """
 
 from collections.abc import Mapping
@@ -37,6 +40,7 @@ from dependency_compat_mcp.domain import versions
 from dependency_compat_mcp.domain.claims import (
     Claim,
     CompatibilityStatement,
+    DeprecatedInfo,
     Evidence,
     EvidenceId,
     Fetched,
@@ -173,7 +177,20 @@ def parse_manifest(
         yanked=None,
         claims=tuple(claims),
         evidence=tuple(evidence),
+        deprecated=_deprecated_info(payload),
     )
+
+
+def _deprecated_info(manifest: Mapping[str, object]) -> DeprecatedInfo | None:
+    """The publisher's deprecation message, if this release carries one.
+
+    ``npm deprecate <pkg>@<version> ""`` lifts a deprecation by writing an empty string,
+    so only a non-blank message counts.
+    """
+    message = manifest.get("deprecated")
+    if not isinstance(message, str) or not message.strip():
+        return None
+    return DeprecatedInfo(message=message)
 
 
 @dataclass(frozen=True, slots=True)

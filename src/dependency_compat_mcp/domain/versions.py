@@ -27,6 +27,7 @@ from dependency_compat_mcp.domain.targets import (
 __all__ = [
     "BoundedVersion",
     "admits",
+    "admitted_under_ceiling",
     "bounded_above",
     "lower_bound",
     "parse_expression",
@@ -152,6 +153,40 @@ def bounded_above(expression: str, scheme: VersionScheme) -> bool | None:
             # *every* branch is.
             return all(
                 any(
+                    comparator.operator in _SEMVER_UPPER_OPS
+                    for comparator in branch
+                    if comparator.operator is not None
+                )
+                for branch in parsed.set
+            )
+        case _:
+            assert_never(scheme)
+
+
+def admitted_under_ceiling(
+    expression: str, scheme: VersionScheme, version: ExactVersion
+) -> bool | None:
+    """Does a part of ``expression`` that is closed above admit ``version``?
+
+    :func:`bounded_above` asks this of the whole range, which is right for a PEP 440
+    conjunction but too coarse for an npm union: in ``^18.0.0 || >=20.0.0`` the author
+    named where 18.x support stops even though the union as a whole is open, so 18.20.4
+    is covered by a closed range and 22.11.0 only by the open one. ``None`` means the
+    expression or the scheme pairing could not be read, exactly as in :func:`admits`.
+    """
+    admitted = admits(expression, scheme, version)
+    if not admitted:
+        return admitted
+    match scheme:
+        case "pep440":
+            return bounded_above(expression, scheme)
+        case "semver":
+            parsed = parse_semver_range(expression)
+            if parsed is None or not isinstance(version, SemverVersion):
+                return None
+            return any(
+                nodesemver.test_set(branch, version.parsed)
+                and any(
                     comparator.operator in _SEMVER_UPPER_OPS
                     for comparator in branch
                     if comparator.operator is not None

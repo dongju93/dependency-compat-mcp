@@ -454,6 +454,56 @@ def test_a_marker_guarded_dependency_stays_undecided() -> None:
     assert "marker_guarded_claim" in _codes(result, "limitations")
 
 
+def test_a_conditional_requirement_rejecting_the_release_withholds_supported() -> None:
+    """The unconditional entry admits 2.5; the guarded one rejects it on older Pythons.
+
+    Reading only the unconditional line would answer `supported`, which is false
+    wherever `python_version < "3.9"` holds, and the request carries no environment.
+    """
+    fetcher = FakeFetcher(
+        payloads={
+            pypi_url("app", "1.0"): pypi_release(
+                "app",
+                "1.0",
+                requires_dist=["lib<3,>=1", 'lib<2; python_version < "3.9"'],
+                uploaded="2025-01-01T00:00:00.000000Z",
+            ),
+            pypi_url("lib", "2.5"): pypi_release(
+                "lib", "2.5", uploaded="2024-01-01T00:00:00.000000Z"
+            ),
+        }
+    )
+    result = _check(
+        build_service(fetcher), ("pypi", "app", "1.0"), ("pypi", "lib", "2.5")
+    )
+
+    assert result["verdict"] == "unknown"
+    assert result["reason"] == "insufficient_evidence"
+    [cause] = result["decision_causes"]
+    assert cause["kind"] == "conditional_claim"
+    assert cause["condition"]["expression"] == 'python_version < "3.9"'
+    assert "conditional on" in result["summary"]
+
+
+def test_a_conditional_requirement_admitting_the_release_keeps_supported() -> None:
+    fetcher = FakeFetcher(
+        payloads={
+            pypi_url("app", "1.0"): pypi_release(
+                "app",
+                "1.0",
+                requires_dist=["lib<3,>=1", 'lib>=2; python_version >= "3.12"'],
+            ),
+            pypi_url("lib", "2.5"): pypi_release("lib", "2.5"),
+        }
+    )
+    result = _check(
+        build_service(fetcher), ("pypi", "app", "1.0"), ("pypi", "lib", "2.5")
+    )
+
+    assert result["verdict"] == "supported"
+    assert "marker_guarded_claim" in _codes(result, "limitations")
+
+
 def test_an_extra_guarded_dependency_stays_undecided() -> None:
     fetcher = FakeFetcher(
         payloads={
@@ -491,18 +541,68 @@ def test_a_yanked_release_still_gets_a_verdict_plus_a_notice() -> None:
 
     assert result["verdict"] == "supported"
     assert "subject_yanked" in _codes(result, "notices")
+    [notice] = result["notices"]
+    assert notice["detail"] == "Broken sdist"
+
+
+def test_a_deprecated_npm_release_gets_a_notice_with_the_publisher_message() -> None:
+    fetcher = FakeFetcher(
+        payloads={
+            npm_url("app", "1.0.0"): npm_manifest(
+                "app", "1.0.0", dependencies={"old-lib": "^2.0.0"}
+            ),
+            npm_url("old-lib", "2.1.0"): {
+                **npm_manifest("old-lib", "2.1.0"),
+                "deprecated": "old-lib is no longer maintained; use new-lib.",
+            },
+        }
+    )
+    result = _check(
+        build_service(fetcher), ("npm", "app", "1.0.0"), ("npm", "old-lib", "2.1.0")
+    )
+
+    assert result["verdict"] == "supported"
+    assert result["notices"] == [
+        {
+            "code": "counterpart_deprecated",
+            "evidence_ids": [],
+            "detail": "old-lib is no longer maintained; use new-lib.",
+        }
+    ]
+
+
+def test_context_reports_the_release_own_yank() -> None:
+    """The context tool reads the same document, so it must not hide the withdrawal."""
+    fetcher = FakeFetcher(
+        payloads={
+            pypi_url("django", "5.2"): pypi_release(
+                "Django",
+                "5.2",
+                requires_python=">=3.10,<3.14",
+                yanked=True,
+                yanked_reason="Broken sdist",
+            )
+        }
+    )
+    result = _context(build_service(fetcher), ("pypi", "django", "5.2"))
+
+    assert result["availability"] == "available"
+    assert result["notices"] == [
+        {"code": "subject_yanked", "evidence_ids": [], "detail": "Broken sdist"}
+    ]
 
 
 def test_a_large_npm_package_uses_its_exact_version_manifest() -> None:
     """npm only warns on an engines mismatch unless `engine-strict` is set.
 
     The server is not told the caller's npm configuration, so it does not predict an
-    install failure; it reports the publisher's stated range instead.
+    install failure; it reports the publisher's stated range instead. A range closed above
+    is a statement about every version it admits, so it carries the verdict on its own.
     """
     fetcher = FakeFetcher(
         payloads={
             npm_url("react", "19.1.1"): npm_manifest(
-                "react", "19.1.1", engines={"node": ">=18"}
+                "react", "19.1.1", engines={"node": "^18.0.0 || ^20.0.0 || ^22.0.0"}
             )
         }
     )
@@ -517,9 +617,78 @@ def test_a_large_npm_package_uses_its_exact_version_manifest() -> None:
         e for e in result["evidence"] if e["id"] in result["verdict_evidence_ids"]
     )
     assert statement["scheme"] == "semver"
-    assert statement["expression"] == ">=18"
+    assert statement["expression"] == "^18.0.0 || ^20.0.0 || ^22.0.0"
     assert "https://registry.npmjs.org/react/19.1.1" in fetcher.calls
     assert "https://registry.npmjs.org/react" not in fetcher.calls
+
+
+def test_an_open_engines_node_range_is_not_read_as_support_for_every_later_node() -> (
+    None
+):
+    """`engines.node: ">=18"` admits Node 22 but was never written about it.
+
+    The ceiling rule applies to a tier B statement exactly as it does to a tier A gate.
+    The exact-version manifest carries no publication date, so the cause is the missing
+    order rather than a claim that Node 22 shipped later, and the statement is still
+    named so the caller can read the range the publisher wrote.
+    """
+    fetcher = FakeFetcher(
+        payloads={
+            npm_url("react", "19.1.1"): npm_manifest(
+                "react", "19.1.1", engines={"node": ">=18"}
+            )
+        }
+    )
+    result = _check(
+        build_service(fetcher),
+        ("npm", "react", "19.1.1"),
+        ("runtime", "node", "22.17.0"),
+    )
+
+    assert result["verdict"] == "unknown"
+    assert result["reason"] == "insufficient_evidence"
+    assert _kinds(result) == ["release_order_unavailable"]
+    [cited] = result["decision_causes"][0]["evidence_ids"]
+    statement = next(e for e in result["evidence"] if e["id"] == cited)
+    assert statement["expression"] == ">=18"
+
+
+@pytest.mark.parametrize(
+    ("node", "verdict"),
+    [("18.0.0", "supported"), ("22.17.0", "unknown")],
+)
+def test_a_closed_branch_of_an_engines_union_states_its_own_versions(
+    node: str, verdict: str
+) -> None:
+    """In `^18.0.0 || >=20.0.0` the publisher closed the 18.x branch but not the rest."""
+    fetcher = FakeFetcher(
+        payloads={
+            npm_url("vite", "5.4.0"): npm_manifest(
+                "vite", "5.4.0", engines={"node": "^18.0.0 || >=20.0.0"}
+            )
+        }
+    )
+    result = _check(
+        build_service(fetcher), ("npm", "vite", "5.4.0"), ("runtime", "node", node)
+    )
+
+    assert result["verdict"] == verdict
+
+
+def test_a_closed_branch_of_a_dependency_union_is_supported() -> None:
+    fetcher = FakeFetcher(
+        payloads={
+            npm_url("app", "1.0.0"): npm_manifest(
+                "app", "1.0.0", dependencies={"library": "^1.0.0 || >=3.0.0"}
+            ),
+            npm_url("library", "1.5.0"): npm_manifest("library", "1.5.0"),
+        }
+    )
+    result = _check(
+        build_service(fetcher), ("npm", "app", "1.0.0"), ("npm", "library", "1.5.0")
+    )
+
+    assert result["verdict"] == "supported"
 
 
 def test_an_open_npm_dependency_without_release_times_stays_unknown() -> None:
@@ -752,6 +921,37 @@ def test_a_repeated_lookup_is_served_from_cache() -> None:
 
     assert len(fetcher.calls) == calls_after_first
     assert first["verdict"] == second["verdict"] == "supported"
+
+
+def test_a_failed_registry_lookup_is_not_cached() -> None:
+    """One timeout must not be replayed as `lookup_failed` for the whole TTL."""
+    url = pypi_url("django", "5.2")
+    fetcher = FakeFetcher(failures={url: "timeout"})
+    service = build_service(fetcher)
+    first = _check(service, ("pypi", "django", "5.2"), ("runtime", "python", "3.13.0"))
+    assert first["reason"] == "lookup_failed"
+
+    fetcher.failures = {}
+    fetcher.payloads = {
+        url: pypi_release("Django", "5.2", requires_python=">=3.10,<3.14")
+    }
+    second = _check(service, ("pypi", "django", "5.2"), ("runtime", "python", "3.13.0"))
+
+    assert second["verdict"] == "supported"
+    assert fetcher.calls.count(url) == 2
+
+
+def test_a_missing_registry_release_is_cached() -> None:
+    """A 404 is an answer the registry gave, so it is kept like a document."""
+    url = pypi_url("django", "9.9")
+    fetcher = FakeFetcher()
+    service = build_service(fetcher)
+    for _ in range(2):
+        result = _check(
+            service, ("pypi", "django", "9.9"), ("runtime", "python", "3.13.0")
+        )
+        assert result["reason"] == "release_not_found"
+    assert fetcher.calls.count(url) == 1
 
 
 @pytest.mark.parametrize(
@@ -1197,7 +1397,7 @@ def test_a_failed_official_document_is_not_cached() -> None:
     fetcher = FlakyFetcher(
         payloads={
             npm_url("react", "19.1.1"): npm_manifest(
-                "react", "19.1.1", engines={"node": ">=18"}
+                "react", "19.1.1", engines={"node": ">=18 <23"}
             )
         }
     )

@@ -64,6 +64,7 @@ from dependency_compat_mcp.domain.claims import (
     Claim,
     CompatibilityStatement,
     Corroboration,
+    DeprecatedInfo,
     EolNotApplicable,
     EolPublished,
     EolStatus,
@@ -91,6 +92,7 @@ from dependency_compat_mcp.domain.evaluate import (
     EvaluationInput,
     Unknown,
     evaluate,
+    release_state_notices,
 )
 from dependency_compat_mcp.domain.relations import (
     ResolvedRelation,
@@ -142,6 +144,7 @@ class _Collected:
     yanked: YankedInfo | None
     found: bool
     checks: tuple[SourceCheck, ...]
+    deprecated: DeprecatedInfo | None = None
 
 
 @dataclass(slots=True)
@@ -269,6 +272,8 @@ class CompatibilityService:
             declared_about_eol=declared_side.eol,
             declaring_yanked=declaring_side.yanked,
             declared_about_yanked=declared_side.yanked,
+            declaring_deprecated=declaring_side.deprecated,
+            declared_about_deprecated=declared_side.deprecated,
         )
         verdict = evaluate(
             EvaluationInput(
@@ -335,6 +340,9 @@ class CompatibilityService:
                 lookups=checks,
                 marker_guarded=marker_guarded,
                 extra_guarded=extra_guarded,
+                notices=tuple(
+                    release_state_notices("subject", side.yanked, side.deprecated)
+                ),
             )
         )
         return build_context_result(
@@ -588,7 +596,12 @@ class CompatibilityService:
         )
         cached = self._cache.get(key)
         lookup = cached if cached is not None else await adapter.fetch_release(target)
-        if cached is None:
+        if cached is None and not isinstance(lookup, LookupFailed):
+            # A document and a 404 are answers the registry gave about this exact release.
+            # A failure is not: it is a fact about one attempt - a timeout, a 503, a
+            # rate limit - and caching it would replay that attempt as `lookup_failed`
+            # to every caller asking about the same release for the whole TTL, on a
+            # server whose whole promise is to consult the source at request time.
             self._cache.set(key, lookup)
 
         match lookup:
@@ -598,6 +611,7 @@ class CompatibilityService:
                     released_at=lookup.released_at,
                     eol=EolNotApplicable(),
                     yanked=lookup.yanked,
+                    deprecated=lookup.deprecated,
                     found=True,
                     checks=(
                         SourceCheck(

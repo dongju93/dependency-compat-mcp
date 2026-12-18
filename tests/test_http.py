@@ -14,6 +14,7 @@ from typing import Any, override
 import httpx2
 import pytest
 
+from dependency_compat_mcp import __version__
 from dependency_compat_mcp.domain.errors import InvariantViolation
 from dependency_compat_mcp.infra.http import (
     ALLOWED_HOSTS,
@@ -148,7 +149,11 @@ def test_get_json_sends_a_json_accept_header() -> None:
 
     run(make_fetcher(handler).get_json(PYPI_URL))
     assert seen[0].headers["accept"] == "application/json"
-    assert "dependency-compat-mcp" in seen[0].headers["user-agent"]
+    assert (
+        seen[0]
+        .headers["user-agent"]
+        .startswith(f"dependency-compat-mcp/{__version__} ")
+    )
 
 
 # --------------------------------------------------------------------------------------

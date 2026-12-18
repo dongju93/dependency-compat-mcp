@@ -23,6 +23,7 @@ import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from importlib.metadata import version
 from typing import Final, Protocol, assert_never
 from urllib.parse import quote, urljoin, urlsplit
 
@@ -87,9 +88,15 @@ one fetcher cannot see how many lookups share the budget. Exceeding it is a
 MAX_REDIRECTS: Final = 3
 """Redirect hops allowed. Each hop's host is re-validated against the allowlist."""
 
+# Read from the installed distribution, like `__version__`, so a release cannot ship with a
+# User-Agent naming an older one: registries use it to tell clients apart when they
+# contact an operator or rate-limit, and a stale version points them at the wrong code.
 _REQUEST_HEADERS: Final[dict[str, str]] = {
     "accept": "application/json",
-    "user-agent": "dependency-compat-mcp/0.1 (+https://github.com/dongju93/dependency-compat-mcp)",
+    "user-agent": (
+        f"dependency-compat-mcp/{version('dependency-compat-mcp')} "
+        "(+https://github.com/dongju93/dependency-compat-mcp)"
+    ),
 }
 
 

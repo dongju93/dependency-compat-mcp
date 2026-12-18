@@ -152,8 +152,16 @@ type EvidenceOut = VersionConstraintEvidenceOut | NarrativeEvidenceOut
 
 
 class NoticeOut(_Out):
+    """A confirmed fact that does not move the verdict.
+
+    ``detail`` is the publisher's own text where the fact carries one - a PEP 592 yank
+    reason or an npm deprecation message - quoted verbatim. It is registry content, not a
+    statement by this server.
+    """
+
     code: NoticeCode
     evidence_ids: tuple[str, ...] = ()
+    detail: str | None = None
 
 
 class LimitationOut(_Out):
