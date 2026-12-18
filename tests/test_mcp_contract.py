@@ -110,6 +110,22 @@ async def test_only_the_two_documented_tools_are_advertised(server: MCPServer) -
 
 
 @pytest.mark.anyio
+async def test_both_tools_are_advertised_as_read_only_lookups(
+    server: MCPServer,
+) -> None:
+    async with Client(server) as client:
+        tools = (await client.list_tools()).tools
+    for tool in tools:
+        assert tool.annotations is not None, tool.name
+        assert tool.annotations.model_dump(exclude_none=True) == {
+            "read_only_hint": True,
+            "destructive_hint": False,
+            "idempotent_hint": True,
+            "open_world_hint": True,
+        }, tool.name
+
+
+@pytest.mark.anyio
 async def test_no_resources_or_prompts_are_advertised(server: MCPServer) -> None:
     """01: this server publishes no documents of its own, so it advertises none.
 
