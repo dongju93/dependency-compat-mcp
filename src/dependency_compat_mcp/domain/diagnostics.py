@@ -79,6 +79,10 @@ type NoticeCode = Literal[
     "no_wheel_for_runtime",
     "no_distribution_for_runtime",
     "counterpart_installed_under_alias",
+    "subject_package_not_found",
+    "subject_version_not_found",
+    "counterpart_package_not_found",
+    "counterpart_version_not_found",
 ]
 
 LIMITATION_CODES: Final[tuple[LimitationCode, ...]] = (
@@ -99,6 +103,10 @@ NOTICE_CODES: Final[tuple[NoticeCode, ...]] = (
     "no_wheel_for_runtime",
     "no_distribution_for_runtime",
     "counterpart_installed_under_alias",
+    "subject_package_not_found",
+    "subject_version_not_found",
+    "counterpart_package_not_found",
+    "counterpart_version_not_found",
 )
 
 

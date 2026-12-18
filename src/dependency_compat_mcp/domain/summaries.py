@@ -22,7 +22,7 @@ translation surface.
 """
 
 from datetime import datetime
-from typing import Final, assert_never
+from typing import Final, Literal, assert_never
 
 from dependency_compat_mcp.domain.claims import (
     EolPublished,
@@ -39,6 +39,7 @@ from dependency_compat_mcp.domain.context import (
 from dependency_compat_mcp.domain.diagnostics import (
     ConditionalClaim,
     DecisionCause,
+    NoticeCode,
     UnprovenClaim,
     UnprovenKind,
     cause_kind,
@@ -93,6 +94,11 @@ _DECLARING_NOT_FOUND: Final = (
 )
 _DECLARED_ABOUT_NOT_FOUND: Final = (
     "No release was found for {declared_about}, so the pair was not evaluated."
+)
+# Appended per missing release, so the caller knows whether to fix the version or the name.
+_PACKAGE_NOT_FOUND: Final = " The {registry} registry has no package named {package}."
+_LATEST_RELEASE: Final = (
+    " The {registry} registry lists {latest} as the latest release of {package}."
 )
 _LOOKUP_FAILED: Final = (
     "A required source could not be read, so {declaring} and {declared_about} "
@@ -243,6 +249,8 @@ TEMPLATES: Final[tuple[str, ...]] = (
     _RELEASE_NOT_FOUND,
     _DECLARING_NOT_FOUND,
     _DECLARED_ABOUT_NOT_FOUND,
+    _PACKAGE_NOT_FOUND,
+    _LATEST_RELEASE,
     _LOOKUP_FAILED,
     _RELATION_NOT_SUPPORTED,
     _CONFLICTING_EVIDENCE,
@@ -362,6 +370,16 @@ def _unknown_template(
             assert_never(never)
 
 
+_MISSING_RELEASE_SIDES: Final[
+    dict[NoticeCode, tuple[Literal["subject", "counterpart"], bool]]
+] = {
+    "subject_package_not_found": ("subject", True),
+    "counterpart_package_not_found": ("counterpart", True),
+    "subject_version_not_found": ("subject", False),
+    "counterpart_version_not_found": ("counterpart", False),
+}
+
+
 def _resolved_summary(
     verdict: Verdict,
     relation: ResolvedRelation,
@@ -398,6 +416,17 @@ def _resolved_summary(
         **values,
     )
     codes = {notice.code for notice in verdict.notices}
+    for notice in verdict.notices:
+        missing = _MISSING_RELEASE_SIDES.get(notice.code)
+        if missing is None:
+            continue
+        side, package_missing = missing
+        target = relation.subject if side == "subject" else relation.counterpart
+        names = {"registry": namespace_of(target), "package": name_of(target)}
+        if package_missing:
+            summary += _PACKAGE_NOT_FOUND.format(**names)
+        elif notice.detail:
+            summary += _LATEST_RELEASE.format(latest=notice.detail, **names)
     if "no_wheel_for_runtime" in codes:
         summary += _NO_WHEEL_FOR_RUNTIME.format(
             declaring=declaring, declared_about=declared_about
