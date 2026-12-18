@@ -103,6 +103,8 @@ EXPECTED_TEMPLATES: tuple[str, ...] = (
     "were not evaluated.",
     "No relation rule is registered for {subject} and {counterpart} "
     "in an allowed direction.",
+    " {target} can be compared only with {options}.",
+    " Each can be compared only with {options}.",
     "Explicit statements about {declared_about} disagree, so {declaring} was not judged.",
     "No source relating {declaring} to {declared_about} was found.",
     "{declaring} declares no relationship to {declared_about}.",
@@ -597,8 +599,47 @@ def test_an_unresolved_relation_gets_the_relation_not_supported_summary() -> Non
     )
     assert summary == (
         "No relation rule is registered for runtime:python 3.13.0 and "
-        "runtime:python 3.13.0 in an allowed direction."
+        "runtime:python 3.13.0 in an allowed direction. "
+        "Each can be compared only with a PyPI release."
     )
+
+
+@pytest.mark.parametrize(
+    ("subject", "counterpart", "tail"),
+    [
+        (
+            ("npm", "react", "19.0.0"),
+            ("pypi", "django", "5.1.4"),
+            " npm:react 19.0.0 can be compared only with another npm release or "
+            "runtime:node. pypi:django 5.1.4 can be compared only with another PyPI "
+            "release or runtime:python.",
+        ),
+        (
+            ("pypi", "django", "5.1.4"),
+            ("runtime", "node", "22.12.0"),
+            " pypi:django 5.1.4 can be compared only with another PyPI release or "
+            "runtime:python. runtime:node 22.12.0 can be compared only with an npm "
+            "release.",
+        ),
+        (
+            ("runtime", "python", "3.12.0"),
+            ("runtime", "node", "22.12.0"),
+            " runtime:python 3.12.0 can be compared only with a PyPI release. "
+            "runtime:node 22.12.0 can be compared only with an npm release.",
+        ),
+    ],
+)
+def test_an_unsupported_pair_names_what_each_side_can_be_compared_with(
+    subject: tuple[str, str, str], counterpart: tuple[str, str, str], tail: str
+) -> None:
+    """Read from the rule table, so a caller who paired the wrong two finds the partner."""
+    unresolved = UnsupportedRelation(
+        subject=parse_target(*subject), counterpart=parse_target(*counterpart)
+    )
+    summary = summarise_verdict(
+        Unknown(reason="relation_not_supported", notices=(), limitations=()), unresolved
+    )
+    assert summary.endswith(" in an allowed direction." + tail)
 
 
 def test_relation_not_supported_cannot_describe_a_resolved_relation() -> None:
@@ -979,6 +1020,7 @@ def _template_skeletons() -> set[str]:
                 clauses='sys_platform == "win32"',
                 versions='sys_platform == "win32"',
                 platforms='sys_platform == "win32"',
+                options='sys_platform == "win32"',
                 source="pypi_json",
                 failure="the request timed out",
             )

@@ -78,7 +78,7 @@ docker run --rm -p 8080:8080 dependency-compat-mcp \
 
 비교 대상 하나는 `namespace`, `name`, `version`이라는 세 필드로 식별합니다. `namespace`는 대상의 종류를 나타내며 `pypi`, `npm`, `runtime` 중 하나여야 합니다. `name`은 패키지 이름이며, `runtime` 대상에서는 `python` 또는 `node`여야 합니다. PyPI 이름은 PEP 503 규칙으로 정규화하지만, npm 이름은 레지스트리가 대소문자를 구분하므로 적힌 그대로 조회합니다. 소문자 규칙이 생기기 전에 게시된 `JSONStream` 같은 이름도 받으며, 없는 이름은 입력 오류가 아니라 `release_not_found`로 답합니다. `version`에는 버전 범위가 아닌 정확한 버전 하나를 입력해야 합니다. `runtime` 대상은 `python 3.13.7`, `node 22.11.0`처럼 패치 구성 요소까지 적어야 합니다. PyPI와 Python 버전은 PEP 440 문법으로, npm과 Node.js 버전은 엄격한 SemVer 문법으로 해석합니다.
 
-판정할 수 있는 관계는 넷입니다. 이 표에 없는 조합은 **외부 조회를 시작하기 전에** 바로 `unknown`으로 끝납니다.
+판정할 수 있는 관계는 넷입니다. 이 표에 없는 조합은 **외부 조회를 시작하기 전에** 바로 `unknown`으로 끝납니다. 이때 `reason`은 `relation_not_supported`이고, `summary`는 각 인자를 무엇과 비교할 수 있는지 덧붙입니다. 예: npm:react × pypi:django는 "npm:react 19.0.0 can be compared only with another npm release or runtime:node. pypi:django 5.1.4 can be compared only with another PyPI release or runtime:python."
 
 | 비교 대상                 | 서버가 확인하는 선언                                                           | 입력 순서                          |
 | ------------------------- | ------------------------------------------------------------------------------ | ---------------------------------- |

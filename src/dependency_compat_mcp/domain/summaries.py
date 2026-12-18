@@ -64,9 +64,14 @@ from dependency_compat_mcp.domain.relations import (
     RelationResolution,
     ResolvedRelation,
     UnsupportedRelation,
+    comparable_classes,
 )
 from dependency_compat_mcp.domain.targets import (
+    RegistryClass,
+    RuntimeClass,
     Target,
+    TargetClass,
+    classify,
     name_of,
     namespace_of,
     shares_runtime_name,
@@ -145,6 +150,10 @@ _RELATION_NOT_SUPPORTED: Final = (
     "No relation rule is registered for {subject} and {counterpart} "
     "in an allowed direction."
 )
+# Appended to `_RELATION_NOT_SUPPORTED`: what each argument *can* be compared with, read
+# from the rule table, so a caller who paired the wrong two learns the right partner.
+_COMPARABLE_WITH: Final = " {target} can be compared only with {options}."
+_EACH_COMPARABLE_WITH: Final = " Each can be compared only with {options}."
 _CONFLICTING_EVIDENCE: Final = (
     "Explicit statements about {declared_about} disagree, "
     "so {declaring} was not judged."
@@ -438,6 +447,8 @@ TEMPLATES: Final[tuple[str, ...]] = (
     _LATEST_RELEASE,
     _LOOKUP_FAILED,
     _RELATION_NOT_SUPPORTED,
+    _COMPARABLE_WITH,
+    _EACH_COMPARABLE_WITH,
     _CONFLICTING_EVIDENCE,
     _EVIDENCE_NOT_FOUND,
     _NO_DECLARED_RELATIONSHIP,
@@ -492,6 +503,43 @@ TEMPLATES: Final[tuple[str, ...]] = (
     _CONTEXT_LIFECYCLE_EOL_UNPUBLISHED,
     _CONTEXT_LIFECYCLE_EOL_UNAVAILABLE,
 )
+
+
+_REGISTRY_LABELS: Final[dict[str, tuple[str, str]]] = {
+    "pypi": ("a", "PyPI"),
+    "npm": ("an", "npm"),
+}
+
+
+def _render_class(target_class: TargetClass, *, own: TargetClass) -> str:
+    match target_class:
+        case RegistryClass(namespace=namespace):
+            article, label = _REGISTRY_LABELS[namespace]
+            return f"{'another' if target_class == own else article} {label} release"
+        case RuntimeClass(name=name):
+            return f"runtime:{name}"
+        case _:
+            assert_never(target_class)
+
+
+def _comparable_with(subject: Target, counterpart: Target) -> str:
+    """Name the partners the rule table does have for each argument's kind."""
+
+    def options(own: TargetClass) -> str:
+        # Packages first: they are the partner a caller most often meant.
+        partners = sorted(
+            comparable_classes(own), key=lambda other: isinstance(other, RuntimeClass)
+        )
+        rendered = [_render_class(other, own=own) for other in partners]
+        return " or ".join(rendered)
+
+    subject_class, counterpart_class = classify(subject), classify(counterpart)
+    if subject_class == counterpart_class:
+        return _EACH_COMPARABLE_WITH.format(options=options(subject_class))
+    return "".join(
+        _COMPARABLE_WITH.format(target=render_target(target), options=options(cls))
+        for target, cls in ((subject, subject_class), (counterpart, counterpart_class))
+    )
 
 
 def render_target(target: Target) -> str:
@@ -955,7 +1003,7 @@ def summarise_verdict(
                     return _RELATION_NOT_SUPPORTED.format(
                         subject=render_target(subject),
                         counterpart=render_target(counterpart),
-                    )
+                    ) + _comparable_with(subject, counterpart)
                 case _:
                     # No rule was found, so no verdict about the pair can be justified.
                     raise InvariantViolation(
