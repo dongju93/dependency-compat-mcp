@@ -164,6 +164,8 @@ EXPECTED_TEMPLATES: tuple[str, ...] = (
     "platform, {stated}.",
     " nodejs.org publishes no official build of {declared_about} for the stated "
     "platform, {stated}.",
+    " {declared_about}'s release line reached end of life on {eol_at}, so its "
+    "maintainers no longer publish fixes for it.",
     " {target} has been yanked from PyPI; pip installs it only when that exact version "
     "is pinned.",
     " {target} is marked deprecated by its publisher, and npm warns when installing it.",

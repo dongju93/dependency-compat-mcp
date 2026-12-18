@@ -342,6 +342,13 @@ _RUNTIME_NO_BUILD: Final = (
     " nodejs.org publishes no official build of {declared_about} for the stated "
     "platform, {stated}."
 )
+# Appended to `supported` when the runtime's line was already past its end of life when the
+# schedule was read: the range admits it, and the caller is still planning on a line its
+# maintainers no longer update.
+_RUNTIME_END_OF_LIFE: Final = (
+    " {declared_about}'s release line reached end of life on {eol_at}, so its "
+    "maintainers no longer publish fixes for it."
+)
 # Appended to `unsupported` when npm's pre-release rule is the whole reason: without it the
 # answer reads as if the version number itself fell outside the range.
 _PRERELEASE_EXCLUDED: Final = (
@@ -605,6 +612,7 @@ TEMPLATES: Final[tuple[str, ...]] = (
     _STATED_PLATFORM_REFUSED,
     _SUBJECT_PLATFORM_REFUSED,
     _RUNTIME_NO_BUILD,
+    _RUNTIME_END_OF_LIFE,
     _YANKED,
     _DEPRECATED,
     _PROJECT_ARCHIVED,
@@ -1191,6 +1199,11 @@ def _resolved_summary(
         summary += _RUNTIME_NO_BUILD.format(
             declared_about=declared_about, stated=stated
         )
+    for notice in verdict.notices:
+        if notice.code == "runtime_end_of_life" and notice.detail:
+            summary += _RUNTIME_END_OF_LIFE.format(
+                declared_about=declared_about, eol_at=notice.detail
+            )
     if "engines_node_mismatch" in codes:
         summary += _ENGINES_NODE_MISMATCH.format(
             declaring=declaring, declared_about=declared_about

@@ -102,6 +102,7 @@ from dependency_compat_mcp.domain.claims import (
     SourceId,
     YankedInfo,
     claim_evidence_id,
+    official_day,
     settle_marker,
 )
 from dependency_compat_mcp.domain.context import (
@@ -120,6 +121,7 @@ from dependency_compat_mcp.domain.diagnostics import (
 from dependency_compat_mcp.domain.errors import InvariantViolation
 from dependency_compat_mcp.domain.evaluate import (
     EvaluationInput,
+    Supported,
     Unknown,
     Verdict,
     evaluate,
@@ -553,6 +555,11 @@ class CompatibilityService:
                 )
                 status_evidence.append(evidence)
         note_evidence = (*note_evidence, *status_evidence)
+        end_of_life = _end_of_life_notice(verdict, declared_side)
+        if end_of_life is not None:
+            verdict = replace(
+                verdict, notices=sorted_notices((*verdict.notices, end_of_life))
+            )
         return self._check_result(
             relation,
             declaring_side,
@@ -1733,6 +1740,27 @@ def _runtime_collected(
         ),
         builds=builds,
     )
+
+
+def _end_of_life_notice(verdict: Verdict, runtime_side: _Collected) -> Notice | None:
+    """Say so when a supported runtime's line was already past its end of life.
+
+    vite 6.0.3 admits Node.js 18.20.0, and that answer is right; but the line reached
+    end of life on 2025-04-30, which the caller planning on it needs as much as the range.
+    Only a date the schedule had already reached when it was read counts, and only on a
+    ``supported`` answer: elsewhere the range itself is the news, and the stale-floor rule
+    already narrates an end of life that came before the package.
+    """
+    eol = runtime_side.eol
+    as_of = runtime_side.eol_as_of
+    if (
+        not isinstance(verdict, Supported)
+        or not isinstance(eol, EolPublished)
+        or as_of is None
+        or eol.at > as_of
+    ):
+        return None
+    return Notice(code="runtime_end_of_life", detail=official_day(eol.at).isoformat())
 
 
 def _runtime_eol(eol: EolStatus) -> RuntimeEol:

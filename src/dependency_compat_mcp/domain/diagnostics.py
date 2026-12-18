@@ -114,6 +114,7 @@ type NoticeCode = Literal[
     "subject_platform_excludes_environment",
     "counterpart_platform_excludes_environment",
     "runtime_no_build_for_environment",
+    "runtime_end_of_life",
     "engines_node_mismatch",
     "engines_node_undeclared",
     "subject_package_not_found",
@@ -172,6 +173,7 @@ NOTICE_CODES: Final[tuple[NoticeCode, ...]] = (
     "subject_platform_excludes_environment",
     "counterpart_platform_excludes_environment",
     "runtime_no_build_for_environment",
+    "runtime_end_of_life",
     "engines_node_mismatch",
     "engines_node_undeclared",
     "subject_package_not_found",
@@ -260,6 +262,9 @@ NOTICE_DETAILS: Final[dict[NoticeCode, str]] = {
     "counterpart_declares_subject": (
         "the environment marker of the other release's requirement, verbatim, when it "
         "declares the requirement only under one ('extra == \"test\"')"
+    ),
+    "runtime_end_of_life": (
+        "the day the runtime's release line reached end of life, as '2025-04-30'"
     ),
     "counterpart_dev_dependency": (
         "the range the declaring release gives the other one in devDependencies, verbatim"

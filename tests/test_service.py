@@ -1730,6 +1730,78 @@ def test_a_missing_project_index_page_is_not_a_coverage_limitation() -> None:
     assert [n["code"] for n in result["notices"]] == ["subject_package_not_found"]
 
 
+def test_a_supported_runtime_past_its_end_of_life_is_noticed() -> None:
+    """Node.js 20 left support on 2026-04-30; a range admitting it is still right."""
+    fetcher = FakeFetcher(
+        payloads={
+            npm_url("tool", "1.0.0"): npm_manifest(
+                "tool", "1.0.0", engines={"node": "^18.0.0 || ^20.0.0"}
+            )
+        }
+    )
+    service = build_service(fetcher)
+    result = _check(service, ("npm", "tool", "1.0.0"), ("runtime", "node", "20.0.0"))
+
+    assert result["verdict"] == "supported"
+    (notice,) = [n for n in result["notices"] if n["code"] == "runtime_end_of_life"]
+    assert notice["detail"] == "2026-04-30"
+    assert result["summary"].endswith(
+        " runtime:node 20.0.0's release line reached end of life on 2026-04-30, so its "
+        "maintainers no longer publish fixes for it."
+    )
+
+    # Argument order does not change which side is the runtime.
+    swapped = _check(service, ("runtime", "node", "20.0.0"), ("npm", "tool", "1.0.0"))
+    assert "runtime_end_of_life" in {n["code"] for n in swapped["notices"]}
+
+
+def test_a_supported_python_line_past_its_end_of_life_is_noticed() -> None:
+    fetcher = FakeFetcher(
+        payloads={
+            pypi_url("lib", "1.0"): pypi_release(
+                "lib", "1.0", requires_python=">=3.8,<3.14"
+            )
+        }
+    )
+    result = _check(
+        build_service(fetcher), ("pypi", "lib", "1.0"), ("runtime", "python", "3.8.0")
+    )
+
+    assert result["verdict"] == "supported"
+    (notice,) = [n for n in result["notices"] if n["code"] == "runtime_end_of_life"]
+    assert notice["detail"] == "2024-10-07"
+
+
+def test_a_runtime_line_still_supported_gets_no_end_of_life_notice() -> None:
+    fetcher = FakeFetcher(
+        payloads={
+            npm_url("tool", "1.0.0"): npm_manifest(
+                "tool", "1.0.0", engines={"node": "^22.0.0"}
+            )
+        }
+    )
+    result = _check(
+        build_service(fetcher), ("npm", "tool", "1.0.0"), ("runtime", "node", "22.17.0")
+    )
+
+    assert result["verdict"] == "supported"
+    assert "runtime_end_of_life" not in {n["code"] for n in result["notices"]}
+
+
+def test_an_unsupported_runtime_gets_no_end_of_life_notice() -> None:
+    fetcher = FakeFetcher(
+        payloads={
+            pypi_url("lib", "1.0"): pypi_release("lib", "1.0", requires_python=">=3.11")
+        }
+    )
+    result = _check(
+        build_service(fetcher), ("pypi", "lib", "1.0"), ("runtime", "python", "3.8.0")
+    )
+
+    assert result["verdict"] == "unsupported"
+    assert "runtime_end_of_life" not in {n["code"] for n in result["notices"]}
+
+
 def test_an_npm_target_reads_no_pypi_project_status() -> None:
     result = _context(build_service(_fsevents_fetcher()), ("npm", "fsevents", "2.3.3"))
 
