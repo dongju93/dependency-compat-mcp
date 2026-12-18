@@ -25,6 +25,7 @@ than by convention:
 import asyncio
 import json
 import logging
+import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -44,6 +45,7 @@ __all__ = [
     "MAX_ATTEMPTS",
     "MAX_REDIRECTS",
     "MAX_RESPONSE_BYTES",
+    "MAX_TRIMMED_RESPONSE_BYTES",
     "HttpFailed",
     "HttpNotFound",
     "HttpOk",
@@ -80,6 +82,16 @@ Adding a host widens what this server will treat as fact and requires human revi
 
 MAX_RESPONSE_BYTES: Final = 5 * 1024 * 1024
 """Body ceiling. No upstream response may decide this server's memory use."""
+
+MAX_TRIMMED_RESPONSE_BYTES: Final = 48 * 1024 * 1024
+"""Body ceiling for a document read with ``keep``, of which only a few top-level keys stay.
+
+Such a document is parsed without ever being built in full (see :func:`_trimming_hook`),
+so the extra room costs the body bytes and a transient ASCII copy, not the tens of
+times larger object tree a plain parse would build. npm's full package documents
+(packuments) need it: react's is 7 MiB, typescript's 16 MiB and vite's 37 MiB, and the
+only part read is their ``time`` map of a few hundred KiB.
+"""
 
 DEFAULT_ATTEMPT_TIMEOUT: Final = 5.0
 """Seconds for one HTTP attempt, including reading its body."""
@@ -186,7 +198,16 @@ class JsonFetcher(Protocol):
     adapter test suite runs against an in-memory fake and never touches a socket.
     """
 
-    async def get_json(self, url: str) -> HttpResult: ...
+    async def get_json(
+        self, url: str, *, keep: frozenset[str] | None = None
+    ) -> HttpResult:
+        """Fetch ``url`` and parse it as JSON.
+
+        With ``keep``, the document may be as large as :data:`MAX_TRIMMED_RESPONSE_BYTES`,
+        and its top-level object keeps only the keys in ``keep``, each only when its value
+        is a string or an object whose values are all strings.
+        """
+        ...
 
 
 # --------------------------------------------------------------------------------------
@@ -257,6 +278,7 @@ class HttpxJsonFetcher:
             borrowed client is *not* closed by :meth:`aclose`; whoever created it owns it.
         attempt_timeout: Wall-clock seconds for one attempt, body included.
         max_bytes: Body ceiling; the stream is abandoned as soon as it is exceeded.
+        max_trimmed_bytes: Body ceiling for a call with ``keep``. Never below ``max_bytes``.
         clock: Source of ``retrieved_at``. Injected so fixture tests are byte-stable -
             03 requires the same fixture to produce the same output twice.
         retry_delay: Seconds to wait before retrying a transient failure.
@@ -268,6 +290,7 @@ class HttpxJsonFetcher:
         "_client",
         "_clock",
         "_max_bytes",
+        "_max_trimmed_bytes",
         "_owns_client",
         "_retry_delay",
         "_sleep",
@@ -279,6 +302,7 @@ class HttpxJsonFetcher:
         client: httpx2.AsyncClient | None = None,
         attempt_timeout: float = DEFAULT_ATTEMPT_TIMEOUT,
         max_bytes: int = MAX_RESPONSE_BYTES,
+        max_trimmed_bytes: int = MAX_TRIMMED_RESPONSE_BYTES,
         clock: Callable[[], datetime] = _utc_now,
         retry_delay: float = DEFAULT_RETRY_DELAY,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
@@ -287,6 +311,8 @@ class HttpxJsonFetcher:
             raise ValueError("attempt_timeout must be positive.")
         if max_bytes <= 0:
             raise ValueError("max_bytes must be positive.")
+        if max_trimmed_bytes <= 0:
+            raise ValueError("max_trimmed_bytes must be positive.")
         if retry_delay < 0:
             raise ValueError("retry_delay must not be negative.")
         if client is not None and client.follow_redirects:
@@ -298,19 +324,25 @@ class HttpxJsonFetcher:
         self._owns_client = client is None
         self._attempt_timeout = attempt_timeout
         self._max_bytes = max_bytes
+        self._max_trimmed_bytes = max_trimmed_bytes
         self._clock = clock
         self._retry_delay = retry_delay
         self._sleep = sleep
 
-    async def get_json(self, url: str) -> HttpResult:
+    async def get_json(
+        self, url: str, *, keep: frozenset[str] | None = None
+    ) -> HttpResult:
         """Fetch and parse ``url``, returning a failure *value* for every failure mode.
+
+        ``keep`` trims the parsed document as :meth:`JsonFetcher.get_json` describes and
+        raises the body ceiling to :data:`MAX_TRIMMED_RESPONSE_BYTES`.
 
         A transient failure is retried once after ``retry_delay``; the second attempt's
         outcome is final, whatever it is. The only exception that leaves this method is
         :class:`asyncio.CancelledError`, which also interrupts the wait between attempts.
         """
         for attempt in range(1, MAX_ATTEMPTS + 1):
-            outcome = await self._try_once(url)
+            outcome = await self._try_once(url, keep)
             match outcome:
                 case _Transient(failure=failure):
                     if attempt == MAX_ATTEMPTS:
@@ -324,9 +356,11 @@ class HttpxJsonFetcher:
             "the retry loop ended without an outcome"
         )
 
-    async def _try_once(self, url: str) -> HttpResult | _Transient:
+    async def _try_once(
+        self, url: str, keep: frozenset[str] | None
+    ) -> HttpResult | _Transient:
         try:
-            return await self._follow(url)
+            return await self._follow(url, keep)
         except asyncio.CancelledError:
             # Cancellation is not a lookup outcome: the caller withdrew the request, and
             # swallowing it here would keep a doomed task alive inside its TaskGroup.
@@ -347,7 +381,9 @@ class HttpxJsonFetcher:
         if self._owns_client:
             await self._client.aclose()
 
-    async def _follow(self, url: str) -> HttpResult | _Transient:
+    async def _follow(
+        self, url: str, keep: frozenset[str] | None
+    ) -> HttpResult | _Transient:
         """Walk redirect hops, re-checking the allowlist before each request.
 
         Every result reports the *originally requested* ``url`` so that two runs against
@@ -358,7 +394,7 @@ class HttpxJsonFetcher:
             if _allowed_host_of(current) is None:
                 return HttpFailed(url=url, detail="host_not_allowed")
             async with asyncio.timeout(self._attempt_timeout):
-                outcome = await self._attempt(current, url)
+                outcome = await self._attempt(current, url, keep)
             match outcome:
                 case _Redirect(location=location):
                     current = urljoin(current, location)
@@ -369,7 +405,7 @@ class HttpxJsonFetcher:
         return HttpFailed(url=url, detail="too_many_redirects")
 
     async def _attempt(
-        self, request_url: str, reported_url: str
+        self, request_url: str, reported_url: str, keep: frozenset[str] | None
     ) -> HttpResult | _Redirect | _Transient:
         async with self._client.stream(
             "GET", request_url, headers=_REQUEST_HEADERS
@@ -387,12 +423,17 @@ class HttpxJsonFetcher:
             if not response.is_success:
                 return HttpFailed(url=reported_url, detail="unexpected_status")
 
+            max_bytes = (
+                self._max_bytes
+                if keep is None
+                else max(self._max_bytes, self._max_trimmed_bytes)
+            )
             oversized = HttpFailed(url=reported_url, detail="response_too_large")
             declared = response.headers.get("content-length")
             if (
                 declared is not None
                 and declared.isdigit()
-                and int(declared) > self._max_bytes
+                and int(declared) > max_bytes
             ):
                 # Early exit only. The streaming check below is the authority, because a
                 # server may lie about or omit Content-Length.
@@ -401,15 +442,68 @@ class HttpxJsonFetcher:
             body = bytearray()
             async for chunk in response.aiter_bytes():
                 body += chunk
-                if len(body) > self._max_bytes:
+                if len(body) > max_bytes:
                     # Leaving the context manager closes the response and stops the read.
                     return oversized
 
             try:
-                payload = json.loads(body)
+                if keep is None:
+                    payload = json.loads(body)
+                else:
+                    # Off the event loop: a 37 MiB document takes a few hundred ms to
+                    # scan, and every other request would wait for it.
+                    payload = await asyncio.to_thread(_parse_trimmed, body, keep)
             except json.JSONDecodeError, UnicodeDecodeError:
                 return HttpFailed(url=reported_url, detail="invalid_json")
             return HttpOk(url=reported_url, payload=payload, retrieved_at=self._clock())
+
+
+_NON_ASCII: Final = re.compile(rb"[\x80-\xff]+")
+
+
+def _parse_trimmed(body: bytearray, keep: frozenset[str]) -> object:
+    """Parse ``body`` keeping only ``keep`` of the top-level object. Pure.
+
+    Two things keep the memory of a large document small. Non-ASCII bytes can only occur
+    inside JSON strings, so each of them is overwritten with ``?`` in ``body`` itself
+    before decoding. The text is then ASCII and costs one byte per character, where a
+    single emoji in a readme would otherwise make Python store all of it at four, and no
+    second copy of the body is made. A kept string loses its non-ASCII characters the
+    same way, so ``keep`` is for values that are ASCII by definition, such as package
+    names, versions and timestamps. Second, :func:`_trimming_hook` drops every object
+    as soon as it is built, so the full object tree never exists at once.
+    """
+    for match in _NON_ASCII.finditer(body):
+        body[match.start() : match.end()] = b"?" * (match.end() - match.start())
+    text = body.decode("ascii")
+    payload = json.loads(
+        text, object_pairs_hook=lambda pairs: _trimming_hook(pairs, keep)
+    )
+    if type(payload) is dict:
+        # The hook kept an all-string object whole; at the top level that is not allowed.
+        return _trimming_hook(list(payload.items()), keep, whole=False)
+    return payload
+
+
+def _trimming_hook(
+    pairs: list[tuple[str, object]], keep: frozenset[str], *, whole: bool = True
+) -> object:
+    """Build one JSON object, keeping only what a trimmed read promises.
+
+    The hook cannot see how deep the object is, so the rule is local: an object whose
+    values are all strings is kept whole (it may be the value of a kept key), and any other
+    object keeps only the ``keep`` keys whose values are strings or such objects. A kept
+    key nested deeper is therefore dropped by its parent unless every ancestor key is also
+    in ``keep``. ``whole=False`` applies the second half of the rule alone, which is how
+    the top level ends up with exactly the promised keys.
+    """
+    if whole and all(type(value) is str for _, value in pairs):
+        return dict(pairs)
+    return {
+        key: value
+        for key, value in pairs
+        if key in keep and (type(value) is str or type(value) is dict)
+    }
 
 
 def _build_client(attempt_timeout: float) -> httpx2.AsyncClient:

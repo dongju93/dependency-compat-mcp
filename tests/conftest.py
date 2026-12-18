@@ -121,7 +121,9 @@ class FakeFetcher:
     now: datetime = FIXED_NOW
     serve_runtime_documents: bool = True
 
-    async def get_json(self, url: str) -> HttpResult:
+    async def get_json(
+        self, url: str, *, keep: frozenset[str] | None = None
+    ) -> HttpResult:
         self.calls.append(url)
         if url in self.failures:
             return HttpFailed(url=url, detail=self.failures[url])

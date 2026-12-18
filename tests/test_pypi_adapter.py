@@ -76,7 +76,9 @@ class FakeFetcher:
         self.result = result
         self.requested: list[str] = []
 
-    async def get_json(self, url: str) -> HttpResult:
+    async def get_json(
+        self, url: str, *, keep: frozenset[str] | None = None
+    ) -> HttpResult:
         self.requested.append(url)
         return self.result
 

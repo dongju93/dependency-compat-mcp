@@ -19,6 +19,8 @@ from dependency_compat_mcp.domain.errors import InvariantViolation
 from dependency_compat_mcp.infra.http import (
     ALLOWED_HOSTS,
     MAX_ATTEMPTS,
+    MAX_RESPONSE_BYTES,
+    MAX_TRIMMED_RESPONSE_BYTES,
     HttpFailed,
     HttpNotFound,
     HttpOk,
@@ -231,6 +233,149 @@ def test_a_body_exactly_at_the_ceiling_is_accepted() -> None:
     assert run(fetcher.get_json(PYPI_URL)) == HttpOk(
         url=PYPI_URL, payload="abcd", retrieved_at=FIXED_NOW
     )
+
+
+# --------------------------------------------------------------------------------------
+# Trimmed reads (``keep``)
+# --------------------------------------------------------------------------------------
+
+PACKUMENT = b"""{
+  "_id": "sample",
+  "name": "sample",
+  "dist-tags": {"latest": "1.1.0"},
+  "versions": {
+    "1.0.0": {"name": "sample", "version": "1.0.0", "engines": {"node": ">=18"}},
+    "1.1.0": {"name": "sample", "version": "1.1.0", "keywords": ["a", "b"]}
+  },
+  "time": {
+    "created": "2024-01-01T00:00:00.000Z",
+    "1.0.0": "2024-01-01T00:00:00.000Z",
+    "1.1.0": "2024-02-01T00:00:00.000Z"
+  },
+  "readme": "Caf\xc3\xa9 \xf0\x9f\x9a\x80",
+  "maintainers": [{"name": "someone", "email": "x@example.org"}]
+}"""
+
+
+def test_a_trimmed_read_keeps_only_the_named_top_level_keys() -> None:
+    fetcher = make_fetcher(constant(httpx2.Response(200, content=PACKUMENT)))
+
+    result = run(fetcher.get_json(PYPI_URL, keep=frozenset({"name", "time"})))
+
+    assert result == HttpOk(
+        url=PYPI_URL,
+        payload={
+            "name": "sample",
+            "time": {
+                "created": "2024-01-01T00:00:00.000Z",
+                "1.0.0": "2024-01-01T00:00:00.000Z",
+                "1.1.0": "2024-02-01T00:00:00.000Z",
+            },
+        },
+        retrieved_at=FIXED_NOW,
+    )
+
+
+def test_a_trimmed_read_drops_a_kept_key_whose_value_is_not_a_string_map() -> None:
+    body = b'{"name": "sample", "time": {"1.0.0": "t", "unpublished": {"by": "x"}}}'
+    fetcher = make_fetcher(constant(httpx2.Response(200, content=body)))
+
+    result = run(fetcher.get_json(PYPI_URL, keep=frozenset({"name", "time"})))
+
+    # ``time`` holds an object, so it keeps only ``keep`` keys of its own: none here.
+    assert result == HttpOk(
+        url=PYPI_URL, payload={"name": "sample", "time": {}}, retrieved_at=FIXED_NOW
+    )
+
+
+def test_a_trimmed_read_ignores_the_encoding_of_strings_it_drops() -> None:
+    # Invalid UTF-8 inside a dropped string fails a plain read but not a trimmed one,
+    # which masks every non-ASCII byte before decoding.
+    body = b'{"name": "sample", "readme": "\xff\xfe broken"}'
+    fetcher = make_fetcher(constant(httpx2.Response(200, content=body)))
+
+    assert run(fetcher.get_json(PYPI_URL)) == HttpFailed(
+        url=PYPI_URL, detail="invalid_json"
+    )
+    assert run(fetcher.get_json(PYPI_URL, keep=frozenset({"name"}))) == HttpOk(
+        url=PYPI_URL, payload={"name": "sample"}, retrieved_at=FIXED_NOW
+    )
+
+
+def test_a_trimmed_read_masks_non_ascii_characters_in_kept_strings() -> None:
+    body = '{"name": "caf\u00e9"}'.encode()
+    fetcher = make_fetcher(constant(httpx2.Response(200, content=body)))
+
+    result = run(fetcher.get_json(PYPI_URL, keep=frozenset({"name"})))
+
+    # Two UTF-8 bytes, two question marks: ``keep`` is for ASCII values.
+    assert result == HttpOk(
+        url=PYPI_URL, payload={"name": "caf??"}, retrieved_at=FIXED_NOW
+    )
+
+
+def test_a_trimmed_read_returns_a_non_object_document_unchanged() -> None:
+    fetcher = make_fetcher(constant(httpx2.Response(200, content=b'["a", 1]')))
+
+    result = run(fetcher.get_json(PYPI_URL, keep=frozenset({"name"})))
+
+    assert result == HttpOk(url=PYPI_URL, payload=["a", 1], retrieved_at=FIXED_NOW)
+
+
+def test_a_trimmed_read_still_reports_malformed_json() -> None:
+    fetcher = make_fetcher(constant(httpx2.Response(200, content=b'{"time": {')))
+
+    result = run(fetcher.get_json(PYPI_URL, keep=frozenset({"time"})))
+
+    assert result == HttpFailed(url=PYPI_URL, detail="invalid_json")
+
+
+def test_a_trimmed_read_has_the_larger_ceiling_and_a_plain_read_keeps_its_own() -> None:
+    body = b'{"name": "sample", "pad": "' + b"x" * 64 + b'"}'
+    fetcher = make_fetcher(
+        constant(httpx2.Response(200, content=body)),
+        max_bytes=32,
+        max_trimmed_bytes=len(body),
+    )
+
+    assert run(fetcher.get_json(PYPI_URL)) == HttpFailed(
+        url=PYPI_URL, detail="response_too_large"
+    )
+    assert run(fetcher.get_json(PYPI_URL, keep=frozenset({"name"}))) == HttpOk(
+        url=PYPI_URL, payload={"name": "sample"}, retrieved_at=FIXED_NOW
+    )
+
+
+def test_a_trimmed_read_is_still_bounded() -> None:
+    response = httpx2.Response(200, stream=ChunkStream(b"x" * 32, count=100))
+    fetcher = make_fetcher(constant(response), max_bytes=16, max_trimmed_bytes=64)
+
+    result = run(fetcher.get_json(PYPI_URL, keep=frozenset({"name"})))
+
+    assert result == HttpFailed(url=PYPI_URL, detail="response_too_large")
+
+
+def test_the_trimmed_ceiling_is_never_below_the_plain_one() -> None:
+    body = b'{"name": "sample"}'
+    fetcher = make_fetcher(
+        constant(httpx2.Response(200, content=body)), max_bytes=64, max_trimmed_bytes=4
+    )
+
+    result = run(fetcher.get_json(PYPI_URL, keep=frozenset({"name"})))
+
+    assert result == HttpOk(
+        url=PYPI_URL, payload={"name": "sample"}, retrieved_at=FIXED_NOW
+    )
+
+
+def test_the_default_ceilings() -> None:
+    assert MAX_RESPONSE_BYTES == 5 * 1024 * 1024
+    assert MAX_TRIMMED_RESPONSE_BYTES == 48 * 1024 * 1024
+
+
+def test_a_non_positive_trimmed_ceiling_is_rejected() -> None:
+    with pytest.raises(ValueError, match="max_trimmed_bytes"):
+        make_fetcher(constant(httpx2.Response(200)), max_trimmed_bytes=0)
 
 
 # --------------------------------------------------------------------------------------

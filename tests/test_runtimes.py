@@ -370,7 +370,9 @@ def test_an_index_lookup_that_outlives_its_budget_is_cancelled() -> None:
     """The per-attempt timeout lives in the fetcher; the adapter must not swallow it."""
 
     class _SlowFetcher:
-        async def get_json(self, url: str) -> HttpResult:
+        async def get_json(
+            self, url: str, *, keep: frozenset[str] | None = None
+        ) -> HttpResult:
             await asyncio.sleep(10)
             raise AssertionError("unreachable")
 
@@ -391,7 +393,9 @@ def test_cancellation_propagates_and_is_never_a_lookup_outcome() -> None:
         def __init__(self) -> None:
             self.started = asyncio.Event()
 
-        async def get_json(self, url: str) -> HttpResult:
+        async def get_json(
+            self, url: str, *, keep: frozenset[str] | None = None
+        ) -> HttpResult:
             self.started.set()
             await asyncio.sleep(3600)
             raise AssertionError("unreachable")
