@@ -1781,6 +1781,52 @@ def test_context_says_when_the_dependency_list_was_not_recorded() -> None:
     )
 
 
+def test_context_names_the_empty_fields_of_a_pypi_release_that_declares_nothing() -> (
+    None
+):
+    fetcher = FakeFetcher(
+        payloads={pypi_url("app", "1.0"): pypi_release("app", "1.0", requires_dist=[])}
+    )
+    context = _context(build_service(fetcher), ("pypi", "app", "1.0"))
+
+    assert context["reason"] == "evidence_not_found"
+    assert context["summary"] == (
+        "No compatibility context was found for pypi:app 1.0. Its PyPI metadata lists "
+        "no Requires-Python and no Requires-Dist."
+    )
+
+
+def test_an_unrecorded_dependency_list_is_not_called_empty_in_context() -> None:
+    """`requires_dist: null` means "not recorded", never "declares no requirements"."""
+    fetcher = FakeFetcher(
+        payloads={
+            pypi_url("app", "1.0"): pypi_release("app", "1.0", requires_dist=None)
+        }
+    )
+    context = _context(build_service(fetcher), ("pypi", "app", "1.0"))
+
+    assert context["reason"] == "evidence_not_found"
+    assert "lists no Requires-Python" not in context["summary"]
+    assert "records no dependency list" in context["summary"]
+
+
+def test_an_npm_release_with_only_an_alias_is_not_called_empty_in_context() -> None:
+    """An alias of another package carries no constraint but is still a dependency."""
+    fetcher = FakeFetcher(
+        payloads={
+            npm_url("app", "1.0.0"): npm_manifest(
+                "app", "1.0.0", dependencies={"other-cjs": "npm:other@^1.0.0"}
+            )
+        }
+    )
+    context = _context(build_service(fetcher), ("npm", "app", "1.0.0"))
+
+    assert context["reason"] == "evidence_not_found"
+    assert context["summary"] == (
+        "No compatibility context was found for npm:app 1.0.0."
+    )
+
+
 def test_a_recorded_dependency_list_adds_no_limitation_to_context() -> None:
     fetcher = FakeFetcher(
         payloads={
@@ -2506,8 +2552,10 @@ def test_context_says_so_when_a_release_with_nothing_declared_is_deprecated() ->
 
     assert result["reason"] == "evidence_not_found"
     assert result["summary"] == (
-        "No compatibility context was found for npm:left-pad 1.3.0. npm:left-pad 1.3.0 "
-        "is marked deprecated by its publisher, and npm warns when installing it."
+        "No compatibility context was found for npm:left-pad 1.3.0. Its npm manifest "
+        "lists no dependencies, peerDependencies, optionalDependencies or engines.node "
+        "range. npm:left-pad 1.3.0 is marked deprecated by its publisher, and npm warns "
+        "when installing it."
     )
 
 

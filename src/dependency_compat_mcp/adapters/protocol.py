@@ -223,6 +223,12 @@ class ReleaseDocument:
     dev_dependencies: tuple[DevDependency, ...] = ()
     # npm only: the `os`, `cpu` and `libc` fields, when any of them restricts.
     platform: PlatformRestriction | None = None
+    # True when every field the server reads for constraints was present-and-empty or
+    # absent: npm `dependencies`, `peerDependencies`, `optionalDependencies` and
+    # `engines.node`; PyPI `Requires-Python` and a *recorded* `Requires-Dist`. It is read
+    # from the fields themselves, not from `claims`, because some entries carry no claim
+    # (an npm alias of another package, an unparseable name) and are still declarations.
+    declares_nothing: bool = False
 
 
 @dataclass(frozen=True, slots=True)

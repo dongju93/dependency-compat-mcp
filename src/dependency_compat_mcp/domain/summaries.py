@@ -403,6 +403,15 @@ _CONTEXT_LOOKUP_FAILED: Final = (
     "so no compatibility context was collected."
 )
 _CONTEXT_EVIDENCE_NOT_FOUND: Final = "No compatibility context was found for {target}."
+# Appended to the context `evidence_not_found` when the release's metadata was read and
+# simply declares nothing: "nothing was found" alone reads as "nothing could be read".
+_CONTEXT_NPM_DECLARES_NOTHING: Final = (
+    " Its npm manifest lists no dependencies, peerDependencies, optionalDependencies or "
+    "engines.node range."
+)
+_CONTEXT_PYPI_DECLARES_NOTHING: Final = (
+    " Its PyPI metadata lists no Requires-Python and no Requires-Dist."
+)
 # Appended when PyPI's JSON gives `requires_dist: null`. Many older releases that do have
 # dependencies read this way, so without the sentence "no source was found" reads as "it
 # depends on nothing" - the one conclusion the evidence does not support.
@@ -526,6 +535,8 @@ TEMPLATES: Final[tuple[str, ...]] = (
     _CONTEXT_RELEASE_NOT_FOUND,
     _CONTEXT_LOOKUP_FAILED,
     _CONTEXT_EVIDENCE_NOT_FOUND,
+    _CONTEXT_NPM_DECLARES_NOTHING,
+    _CONTEXT_PYPI_DECLARES_NOTHING,
     _DEPENDENCIES_UNRECORDED,
     _CONTEXT_DEPENDENCIES_UNRECORDED,
     _CONTEXT_WHEELS,
@@ -1207,14 +1218,22 @@ def _runtime_range_sentences(constraints: Iterable[ContextConstraint]) -> str:
 
 
 def summarise_context(
-    outcome: ContextOutcome, target: Target, *, sources: Iterable[SourceCheck] = ()
+    outcome: ContextOutcome,
+    target: Target,
+    *,
+    sources: Iterable[SourceCheck] = (),
+    declares_nothing: bool = False,
 ) -> str:
     """Render the one-line summary for a ``get_compatibility_context`` result.
 
     ``sources`` matter only under ``lookup_failed``, where each required lookup that
-    failed gets a sentence naming the source and why.
+    failed gets a sentence naming the source and why. ``declares_nothing`` is the
+    registry document's own word that every field read for constraints was empty; under
+    ``evidence_not_found`` it names those fields, so "nothing found" is not "nothing read".
     """
-    summary = _context_summary(outcome, target, sources=sources)
+    summary = _context_summary(
+        outcome, target, sources=sources, declares_nothing=declares_nothing
+    )
     if any(
         limitation.code == "dependency_metadata_unrecorded"
         for limitation in outcome.limitations
@@ -1296,8 +1315,30 @@ def _render_cpython_versions(detail: str) -> str:
     return f"{listed}, plus {open_ended}" if listed else open_ended
 
 
+def _declares_nothing_sentence(target: Target, *, declares_nothing: bool) -> str:
+    """Name the fields that came back empty, so "nothing found" is not "nothing read".
+
+    Only on the document's own word: an npm alias of another package carries no
+    constraint yet is a dependency, and an unrecorded PyPI dependency list is "missing",
+    not "empty".
+    """
+    if not declares_nothing:
+        return ""
+    match namespace_of(target):
+        case "npm":
+            return _CONTEXT_NPM_DECLARES_NOTHING
+        case "pypi":
+            return _CONTEXT_PYPI_DECLARES_NOTHING
+        case _:
+            return ""
+
+
 def _context_summary(
-    outcome: ContextOutcome, target: Target, *, sources: Iterable[SourceCheck]
+    outcome: ContextOutcome,
+    target: Target,
+    *,
+    sources: Iterable[SourceCheck],
+    declares_nothing: bool,
 ) -> str:
     rendered = render_target(target)
     match outcome:
@@ -1330,9 +1371,12 @@ def _context_summary(
                         target=rendered
                     ) + _failed_source_sentences(sources)
                 case "evidence_not_found":
-                    template = _CONTEXT_EVIDENCE_NOT_FOUND
+                    return _CONTEXT_EVIDENCE_NOT_FOUND.format(
+                        target=rendered
+                    ) + _declares_nothing_sentence(
+                        target, declares_nothing=declares_nothing
+                    )
                 case never:
                     assert_never(never)
-            return template.format(target=rendered)
         case _:
             assert_never(outcome)
