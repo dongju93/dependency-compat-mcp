@@ -84,6 +84,7 @@ from dependency_compat_mcp.domain.claims import (
     Evidence,
     EvidenceId,
     InstallationGate,
+    LookupOutcome,
     LookupRole,
     NarrativeEvidence,
     ReleaseFacts,
@@ -131,6 +132,7 @@ from dependency_compat_mcp.domain.targets import (
     TargetId,
     name_of,
     namespace_of,
+    parse_npm_name,
     shares_runtime_name,
     version_of,
 )
@@ -584,9 +586,9 @@ class CompatibilityService:
             "declared_about": declared_side,
         }
         notices: list[Notice] = []
-        for (role, _, side), (check, notice) in zip(missing, pointers, strict=True):
-            if check is not None:
-                updated[role] = replace(side, checks=(*side.checks, check))
+        for (role, _, side), (checks, notice) in zip(missing, pointers, strict=True):
+            if checks:
+                updated[role] = replace(side, checks=(*side.checks, *checks))
             if notice is not None:
                 notices.append(notice)
         return updated["declaring"], updated["declared_about"], tuple(notices)
@@ -598,7 +600,7 @@ class CompatibilityService:
         role: LookupRole,
         argument: Literal["subject", "counterpart"],
         deadline: float,
-    ) -> tuple[SourceCheck | None, Notice | None]:
+    ) -> tuple[tuple[SourceCheck, ...], Notice | None]:
         """Read the registry's latest release for a package whose release was not found.
 
         A 404 there means the registry has no package by that name at all; an answer means
@@ -606,9 +608,14 @@ class CompatibilityService:
         Optional like every other pointer: it runs inside what is left of the call's
         budget, a failure only leaves the notice out, and the answer stays
         ``release_not_found`` either way. A runtime has no registry entry to point at.
+
+        npm names are case-sensitive and every name registered since 2017 is lowercase,
+        so ``React`` is a different, unregistered name from ``react``. When an npm name
+        with capitals is unknown, the lowercase spelling is looked up the same way and,
+        if the registry has it, named in the notice's ``detail``.
         """
         if not isinstance(target, PyPITarget | NpmTarget):
-            return None, None
+            return (), None
         try:
             async with asyncio.timeout_at(deadline):
                 lookup = await self._latest_lookup(target)
@@ -629,13 +636,13 @@ class CompatibilityService:
                     required=False,
                 )
                 if version == target.version:
-                    return check, None
+                    return (check,), None
                 code: NoticeCode = (
                     "subject_version_not_found"
                     if argument == "subject"
                     else "counterpart_version_not_found"
                 )
-                return check, Notice(code=code, detail=version)
+                return (check,), Notice(code=code, detail=version)
             case LatestReleaseFailed(detail="not_found"):
                 check = SourceCheck(
                     source=source,
@@ -649,18 +656,65 @@ class CompatibilityService:
                     if argument == "subject"
                     else "counterpart_package_not_found"
                 )
-                return check, Notice(code=code)
+                spelling_check, spelling = await self._lowercase_spelling(
+                    target, role=role, deadline=deadline
+                )
+                return (
+                    (check, *spelling_check),
+                    Notice(code=code, detail=spelling),
+                )
             case LatestReleaseFailed(detail=detail):
-                return SourceCheck(
-                    source=source,
-                    target=target,
-                    role=role,
-                    outcome="failed",
-                    required=False,
-                    detail=detail,
+                return (
+                    SourceCheck(
+                        source=source,
+                        target=target,
+                        role=role,
+                        outcome="failed",
+                        required=False,
+                        detail=detail,
+                    ),
                 ), None
             case _:
                 assert_never(lookup)
+
+    async def _lowercase_spelling(
+        self, target: Target, *, role: LookupRole, deadline: float
+    ) -> tuple[tuple[SourceCheck, ...], str | None]:
+        """The lowercase npm name, if the registry has it and the given name has capitals.
+
+        Returns the lookup row for ``sources_checked`` and the name to suggest. Optional
+        and budgeted like the pointer it extends: a failure leaves the suggestion out.
+        """
+        if not isinstance(target, NpmTarget):
+            return (), None
+        lowered = target.name.value.lower()
+        if lowered == target.name.value:
+            return (), None
+        candidate = NpmTarget(name=parse_npm_name(lowered), version=target.version)
+        try:
+            async with asyncio.timeout_at(deadline):
+                lookup = await self._latest_lookup(candidate)
+        except TimeoutError:
+            lookup = LatestReleaseFailed(detail="timeout")
+        match lookup:
+            case LatestRelease():
+                outcome: LookupOutcome = "ok"
+                detail = None
+            case LatestReleaseFailed(detail="not_found"):
+                outcome, detail = "not_found", None
+            case LatestReleaseFailed(detail=detail):
+                outcome = "failed"
+            case _:
+                assert_never(lookup)
+        check = SourceCheck(
+            source=self.npm.latest_source_id,
+            target=candidate,
+            role=role,
+            outcome=outcome,
+            required=False,
+            detail=detail,
+        )
+        return (check,), (lowered if outcome == "ok" else None)
 
     async def _latest_lookup(
         self, target: PyPITarget | NpmTarget
@@ -811,11 +865,11 @@ class CompatibilityService:
         ):
             # Same pointer as the verdict path: say whether the version or the name is
             # the thing to correct.
-            check, notice = await self._missing_release_pointer(
+            pointer_checks, notice = await self._missing_release_pointer(
                 target, role="declaring", argument="subject", deadline=deadline
             )
-            if check is not None:
-                side = replace(side, checks=(*side.checks, check))
+            if pointer_checks:
+                side = replace(side, checks=(*side.checks, *pointer_checks))
             if notice is not None:
                 state_notices.append(notice)
         checks = side.checks

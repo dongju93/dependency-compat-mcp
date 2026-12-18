@@ -89,6 +89,7 @@ EXPECTED_TEMPLATES: tuple[str, ...] = (
     "No release was found for {declaring}, so the pair was not evaluated.",
     "No release was found for {declared_about}, so the pair was not evaluated.",
     " The {registry} registry has no package named {package}.",
+    " npm package names are case-sensitive, and a package named {suggestion} exists.",
     " The {registry} registry lists {latest} as the latest release of {package}.",
     "A required source could not be read, so {declaring} and {declared_about} "
     "were not evaluated.",
@@ -750,6 +751,7 @@ def _template_skeletons() -> set[str]:
                 package="requires_dist",
                 registry="requires_python",
                 latest="5.2",
+                suggestion="requires_dist",
                 source="pypi_json",
                 failure="the request timed out",
             )

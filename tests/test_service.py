@@ -1417,6 +1417,55 @@ def test_context_for_a_missing_npm_package_says_the_name_is_unknown() -> None:
     assert _outcome(result, "npm_latest") == "not_found"
 
 
+def test_a_capitalised_npm_name_points_at_its_registered_lowercase_spelling() -> None:
+    """`React` is not registered; `react` is, and npm names are case-sensitive."""
+    fetcher = FakeFetcher(
+        payloads={
+            npm_url("react-dom", "18.3.1"): npm_manifest(
+                "react-dom", "18.3.1", peer_dependencies={"react": "^18.3.1"}
+            ),
+            npm_packument_url("react"): npm_packument(
+                "react", {"18.3.1": "2024-04-26T16:42:56.161Z"}, latest="18.3.1"
+            ),
+        }
+    )
+    result = _check(
+        build_service(fetcher),
+        ("npm", "react-dom", "18.3.1"),
+        ("npm", "React", "18.3.1"),
+    )
+
+    assert result["reason"] == "release_not_found"
+    (notice,) = result["notices"]
+    assert notice["code"] == "counterpart_package_not_found"
+    assert notice["detail"] == "react"
+    assert result["summary"].endswith(
+        " The npm registry has no package named React. npm package names are "
+        "case-sensitive, and a package named react exists."
+    )
+    assert _outcome(result, "npm_latest", "React") == "not_found"
+    assert _outcome(result, "npm_latest", "react") == "ok"
+
+
+def test_a_capitalised_npm_name_with_no_lowercase_match_suggests_nothing() -> None:
+    result = _context(build_service(FakeFetcher()), ("npm", "NoSuchPkg", "1.0.0"))
+
+    (notice,) = result["notices"]
+    assert notice["code"] == "subject_package_not_found"
+    assert notice.get("detail") is None
+    assert result["summary"].endswith(
+        " The npm registry has no package named NoSuchPkg."
+    )
+    assert _outcome(result, "npm_latest", "nosuchpkg") == "not_found"
+
+
+def test_a_lowercase_npm_name_that_is_unknown_is_looked_up_once() -> None:
+    result = _context(build_service(FakeFetcher()), ("npm", "no-such-pkg", "1.0.0"))
+
+    rows = [c for c in result["sources_checked"] if c["source"] == "npm_latest"]
+    assert len(rows) == 1
+
+
 def test_context_that_failed_to_read_the_release_looks_nothing_else_up() -> None:
     """`lookup_failed` says nothing about existence, so there is nothing to point at."""
     fetcher = FakeFetcher(failures={pypi_url("django", "5.1.99"): "status_503"})

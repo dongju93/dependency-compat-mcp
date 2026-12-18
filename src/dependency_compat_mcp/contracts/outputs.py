@@ -157,7 +157,9 @@ class NoticeOut(_Out):
 
     ``detail`` is the publisher's own text where the fact carries one - a PEP 592 yank
     reason or an npm deprecation message - quoted verbatim. It is registry content, not a
-    statement by this server.
+    statement by this server. On a ``*_version_not_found`` notice it is the release the
+    registry lists as latest, and on a ``*_package_not_found`` notice for an npm name
+    with capitals it is the lowercase spelling the registry does have.
     """
 
     code: NoticeCode
