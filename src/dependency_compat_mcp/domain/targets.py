@@ -82,9 +82,15 @@ _NAMESPACE_RE: Final = re.compile(NAMESPACE_PATTERN)
 _PYPI_NAME_RE: Final = re.compile(
     r"^([A-Za-z0-9]|[A-Za-z0-9][A-Za-z0-9._-]*[A-Za-z0-9])$"
 )
-# npm package name grammar: optional @scope/ prefix, url-safe, no uppercase.
+# npm package name grammar: optional @scope/ prefix, url-safe. The unscoped part may hold
+# capitals: npm stopped accepting them for new packages, but packages published before
+# that keep their names, and the registry still serves them under exactly those letters -
+# `JSONStream` is one, a dependency of browserify among many others. Its lookups are
+# case-sensitive (`jsonstream` is a 404), so a capital is kept, never folded, and a name
+# that matches no package comes back `release_not_found` rather than as malformed input.
+# The scope keeps the lowercase grammar: npm user and organisation names are lowercase.
 _NPM_NAME_RE: Final = re.compile(
-    r"^(?:@[a-z0-9\-~][a-z0-9\-._~]*/)?[a-z0-9\-~][a-z0-9\-._~]*$"
+    r"^(?:@[a-z0-9\-~][a-z0-9\-._~]*/)?[A-Za-z0-9\-~][A-Za-z0-9\-._~]*$"
 )
 # npm's own limit is 214, but 02's shared 200-character cap is checked first and always
 # binds, so it is not restated here: a second, unreachable bound would read like an

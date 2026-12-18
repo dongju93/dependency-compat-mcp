@@ -329,11 +329,21 @@ def test_an_engines_node_that_is_not_a_range_string_produces_no_statement(
     )
 
 
-def test_a_dependency_name_the_boundary_rejects_is_skipped() -> None:
-    """npm names are lowercase; an identity the tool boundary would refuse must not
-    enter the domain through a dependency list."""
+def test_a_legacy_capitalised_dependency_name_is_kept_as_written() -> None:
+    """browserify depends on `JSONStream`; dropping it would hide a declared gate."""
     payload = load("npm_sample_package.json")["versions"]["4.19.2"]
-    payload["dependencies"] = {"UPPERCASE-Name": "^1.0.0"}
+    payload["dependencies"] = {"JSONStream": "^1.0.3"}
+    document = parse_manifest(npm_target(), payload, retrieved_at=RETRIEVED_AT)
+    assert isinstance(document, ReleaseDocument)
+    gate = one_gate(document, "npm:dependencies:JSONStream")
+    assert gate.declared_about == TargetId("npm", CanonicalName("JSONStream"))
+
+
+def test_a_dependency_name_the_boundary_rejects_is_skipped() -> None:
+    """An identity the tool boundary would refuse must not enter the domain through a
+    dependency list."""
+    payload = load("npm_sample_package.json")["versions"]["4.19.2"]
+    payload["dependencies"] = {"@Upper/scope": "^1.0.0", ".hidden": "^1.0.0"}
     document = parse_manifest(npm_target(), payload, retrieved_at=RETRIEVED_AT)
     assert isinstance(document, ReleaseDocument)
     assert not any(

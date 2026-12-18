@@ -62,6 +62,8 @@ def _semver(raw: str) -> SemverVersion:
         pytest.param("npm", "@scope/pkg~ish", "1.0.0", "@scope/pkg~ish"),
         pytest.param("npm", "~tilde-start", "0.0.1", "~tilde-start"),
         pytest.param("npm", "node-fetch", "3.3.2-beta.1", "node-fetch"),
+        # A name published before npm required lowercase keeps its capitals.
+        pytest.param("npm", "JSONStream", "1.3.5", "JSONStream"),
         ("runtime", "python", "3.13.0", "python"),
         pytest.param("runtime", "node", "22.17.0", "node"),
     ],
@@ -127,7 +129,6 @@ def test_registry_and_runtime_targets_get_the_expected_variant() -> None:
         ("pypi", "_leading-underscore", "1.0", "name_syntax", "name"),
         ("pypi", "trailing-", "1.0", "name_syntax", "name"),
         ("pypi", "has space", "1.0", "name_syntax", "name"),
-        ("npm", "UPPERCASE", "1.0.0", "name_syntax", "name"),
         ("npm", ".hidden", "1.0.0", "name_syntax", "name"),
         ("npm", "@scope/", "1.0.0", "name_syntax", "name"),
         ("npm", "@Scope/pkg", "1.0.0", "name_syntax", "name"),
