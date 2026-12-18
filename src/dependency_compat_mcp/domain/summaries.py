@@ -253,6 +253,13 @@ _BUNDLED: Final = (
     " {declaring} ships its own copy of {package} (bundleDependencies), so npm uses that "
     "copy rather than installing a {package} release from the registry."
 )
+# Appended to `unsupported` when npm's pre-release rule is the whole reason: without it the
+# answer reads as if the version number itself fell outside the range.
+_PRERELEASE_EXCLUDED: Final = (
+    " {declared_about} is a pre-release; its version number is within the range, but npm "
+    "matches a pre-release only against a range that names a pre-release of the same "
+    "major.minor.patch."
+)
 # Appended to `no_declared_relationship` when the subject names the counterpart only in
 # `peerDependenciesMeta`: "no relationship" alone would hide that the publisher mentions it.
 _OPTIONAL_PEER_WITHOUT_RANGE: Final = (
@@ -328,6 +335,7 @@ TEMPLATES: Final[tuple[str, ...]] = (
     _UNSUPPORTED,
     _DECLARED_RANGE,
     _DECLARED_NO_RANGE,
+    _PRERELEASE_EXCLUDED,
     _RELEASE_NOT_FOUND,
     _DECLARING_NOT_FOUND,
     _DECLARED_ABOUT_NOT_FOUND,
@@ -619,6 +627,10 @@ def _resolved_summary(
     )
     if isinstance(verdict, Supported | Unsupported):
         summary += _declared_range_sentences(verdict.verdict_evidence_ids, evidence)
+    if any(
+        notice.code == "counterpart_prerelease_excluded" for notice in verdict.notices
+    ):
+        summary += _PRERELEASE_EXCLUDED.format(declared_about=declared_about)
     if isinstance(verdict, Unknown) and verdict.reason == "lookup_failed":
         summary += _failed_source_sentences(sources)
     if isinstance(verdict, Unknown) and any(

@@ -81,6 +81,9 @@ EXPECTED_TEMPLATES: tuple[str, ...] = (
     "backed by {evidence_count} source(s).",
     " Declared range: {expression}.",
     " Declared range: none; the requirement names no version specifier.",
+    " {declared_about} is a pre-release; its version number is within the range, but npm "
+    "matches a pre-release only against a range that names a pre-release of the same "
+    "major.minor.patch.",
     "No release was found for {declaring} or {declared_about}, "
     "so the pair was not evaluated.",
     "No release was found for {declaring}, so the pair was not evaluated.",

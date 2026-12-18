@@ -32,6 +32,7 @@ __all__ = [
     "admitted_under_ceiling",
     "any_newer_semver",
     "bounded_above",
+    "excluded_only_as_prerelease",
     "lower_bound",
     "parse_expression",
     "parse_semver_range",
@@ -138,6 +139,45 @@ def admits(
             return bool(nodesemver.satisfies(raw, expression, loose=False))
         case _:
             return None
+
+
+def excluded_only_as_prerelease(
+    expression: str, scheme: VersionScheme, version: ExactVersion
+) -> bool:
+    """Does an npm range reject ``version`` only because it is a pre-release?
+
+    npm matches a pre-release against a range only when the range names a pre-release
+    of the same ``[major, minor, patch]``, so ``>=1.0.0`` rejects ``2.0.0-beta.1`` even
+    though the number sits inside it. True exactly when that rule is the whole reason:
+    the range rejects the release, yet one branch of it holds both the pre-release by
+    plain ordering and the ``major.minor.patch`` release it leads up to.
+
+    Requiring the release as well keeps the answer narrow where npm's own opt-in
+    (``includePrerelease``) widens bounds to ``-0``: ``2.0.0-rc.1`` is not reported as
+    inside ``^1.0.0`` or ``<2.0.0``, and ``19.0.0-rc.1`` is not inside ``^19.0.0``,
+    because it precedes ``19.0.0``. ``nodesemver``'s own ``include_prerelease`` flag is
+    not used: it admits ``6.0.0-beta.10`` for ``>=6.0.0``, which npm does not. PEP 440
+    already reads an explicitly named pre-release as admitted, so only the SemVer scheme
+    can answer True.
+    """
+    if scheme != "semver" or not isinstance(version, SemverVersion):
+        return False
+    parsed = version.parsed
+    if not parsed.prerelease:
+        return False
+    semver_range = parse_semver_range(expression)
+    if semver_range is None or admits(expression, scheme, version) is not False:
+        return False
+    release = nodesemver.make_semver(
+        f"{parsed.major}.{parsed.minor}.{parsed.patch}", loose=False
+    )
+    return any(
+        all(
+            comparator.test(parsed) and comparator.test(release)
+            for comparator in branch
+        )
+        for branch in semver_range.set
+    )
 
 
 def bounded_above(expression: str, scheme: VersionScheme) -> bool | None:
