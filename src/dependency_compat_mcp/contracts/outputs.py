@@ -252,13 +252,20 @@ class OpenUpperBoundOut(_Out):
     The declaring release predates the release asked about and the gate names no
     ceiling, so asking about a later declaring release is the next exact-version question
     the tool can answer. The action is part of this variant rather than an optional field
-    on every cause, so an open upper bound with no path forward has no public
-    representation.
+    on every cause. It is left out only when the registry was read and names the declaring
+    release itself as the latest: then no newer declaring release exists to ask about, and
+    sending the caller to look for one would be the server inventing a path forward.
     """
 
     kind: Literal["open_upper_bound"] = "open_upper_bound"
     evidence_ids: Annotated[tuple[str, ...], Field(min_length=1)]
-    next_actions: tuple[Literal["check_newer_declaring_release"]]
+    next_actions: Annotated[
+        tuple[Literal["check_newer_declaring_release"], ...], Field(max_length=1)
+    ]
+    # The registry's latest release of the declaring package (npm `dist-tags.latest`,
+    # PyPI's project `info.version`), as it read at request time. Absent when it was
+    # not read; `sources_checked` says why.
+    latest_declaring_version: str | None = None
 
 
 type DecisionCauseOut = Annotated[

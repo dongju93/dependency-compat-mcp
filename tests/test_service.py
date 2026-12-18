@@ -28,6 +28,8 @@ from tests.conftest import (
     npm_packument,
     npm_packument_url,
     npm_url,
+    pypi_project,
+    pypi_project_url,
     pypi_release,
     pypi_url,
     python_release_index,
@@ -219,6 +221,129 @@ def test_an_open_ceiling_on_a_later_runtime_is_unknown_not_supported() -> None:
     # A missing 3.13 classifier is not negative evidence and must not become causal.
     assert classifier["id"] not in result["decision_causes"][0]["evidence_ids"]
     assert "verdict_evidence_ids" not in result
+
+
+def _open_ceiling_fetcher(**extra: object) -> FakeFetcher:
+    return FakeFetcher(
+        payloads={
+            pypi_url("example-pkg", "1.0"): pypi_release(
+                "example-pkg",
+                "1.0",
+                requires_python=">=3.10",
+                uploaded="2023-01-01T00:00:00.000000Z",
+            ),
+            **extra,
+        }
+    )
+
+
+def test_an_open_ceiling_names_the_newer_declaring_release_to_ask_about() -> None:
+    fetcher = _open_ceiling_fetcher(
+        **{pypi_project_url("example-pkg"): pypi_project("example-pkg", "2.0")}
+    )
+    result = _check(
+        build_service(fetcher),
+        ("pypi", "example-pkg", "1.0"),
+        ("runtime", "python", "3.13.0"),
+    )
+
+    cause = result["decision_causes"][0]
+    assert cause["kind"] == "open_upper_bound"
+    assert cause["next_actions"] == ["check_newer_declaring_release"]
+    assert cause["latest_declaring_version"] == "2.0"
+    row = _row(result, "pypi_latest")
+    assert (row["outcome"], row["required"], row["role"]) == ("ok", False, "declaring")
+    assert "latest release" not in result["summary"]
+
+
+def test_pypi_latest_alone_never_withdraws_the_action() -> None:
+    """PyPI's latest skips pre-releases, so it cannot prove no newer release exists."""
+    fetcher = _open_ceiling_fetcher(
+        **{pypi_project_url("example-pkg"): pypi_project("Example_Pkg", "1.0")}
+    )
+    result = _check(
+        build_service(fetcher),
+        ("pypi", "example-pkg", "1.0"),
+        ("runtime", "python", "3.13.0"),
+    )
+
+    assert result["verdict"] == "unknown"
+    cause = result["decision_causes"][0]
+    assert cause["next_actions"] == ["check_newer_declaring_release"]
+    assert cause["latest_declaring_version"] == "1.0"
+    assert "latest release" not in result["summary"]
+
+
+@pytest.mark.parametrize(
+    ("extra", "detail"),
+    [
+        pytest.param({}, "not_found", id="no-project"),
+        pytest.param(
+            {pypi_project_url("example-pkg"): pypi_project("other-pkg", "2.0")},
+            "invalid_document",
+            id="another-project",
+        ),
+        pytest.param(
+            {pypi_project_url("example-pkg"): {"info": {"name": "example-pkg"}}},
+            "invalid_document",
+            id="no-version",
+        ),
+    ],
+)
+def test_an_unread_latest_release_keeps_the_action_and_says_why(
+    extra: dict[str, object], detail: str
+) -> None:
+    result = _check(
+        build_service(_open_ceiling_fetcher(**extra)),
+        ("pypi", "example-pkg", "1.0"),
+        ("runtime", "python", "3.13.0"),
+    )
+
+    cause = result["decision_causes"][0]
+    assert cause["next_actions"] == ["check_newer_declaring_release"]
+    assert "latest_declaring_version" not in cause or (
+        cause["latest_declaring_version"] is None
+    )
+    row = _row(result, "pypi_latest")
+    assert (row["outcome"], row["required"], row["detail"]) == (
+        "failed",
+        False,
+        detail,
+    )
+    # Reported like every other optional source that could not be read.
+    assert "source_unavailable" in _codes(result, "limitations")
+
+
+def test_a_read_latest_release_adds_no_limitation() -> None:
+    fetcher = _open_ceiling_fetcher(
+        **{pypi_project_url("example-pkg"): pypi_project("example-pkg", "2.0")}
+    )
+    result = _check(
+        build_service(fetcher),
+        ("pypi", "example-pkg", "1.0"),
+        ("runtime", "python", "3.13.0"),
+    )
+
+    assert "source_unavailable" not in _codes(result, "limitations")
+
+
+def test_the_latest_release_is_only_read_for_an_open_upper_bound() -> None:
+    fetcher = FakeFetcher(
+        payloads={
+            pypi_url("example-pkg", "1.0"): pypi_release(
+                "example-pkg", "1.0", requires_python=">=3.10,<3.14"
+            ),
+        }
+    )
+    result = _check(
+        build_service(fetcher),
+        ("pypi", "example-pkg", "1.0"),
+        ("runtime", "python", "3.13.0"),
+    )
+
+    assert result["verdict"] == "supported"
+    assert pypi_project_url("example-pkg") not in fetcher.calls
+    assert all(row["source"] != "pypi_latest" for row in result["sources_checked"])
 
 
 def test_classifiers_alone_never_produce_supported() -> None:
@@ -1677,6 +1802,69 @@ def test_open_engines_stays_open_for_a_runtime_newer_than_the_release() -> None:
 
     assert result["verdict"] == "unknown"
     assert _kinds(result) == ["open_upper_bound"]
+
+
+@pytest.mark.parametrize(
+    ("latest", "others", "next_actions"),
+    [
+        pytest.param("19.1.1", {}, [], id="latest"),
+        pytest.param(
+            "19.2.0",
+            {"19.2.0": "2025-01-01T00:00:00.000Z"},
+            ["check_newer_declaring_release"],
+            id="newer",
+        ),
+        pytest.param(
+            "19.1.1",
+            {"20.0.0-rc.1": "2025-01-01T00:00:00.000Z"},
+            ["check_newer_declaring_release"],
+            id="newer-under-another-tag",
+        ),
+    ],
+)
+def test_open_engines_reads_latest_from_the_same_packument(
+    latest: str, others: dict[str, str], next_actions: list[str]
+) -> None:
+    fetcher = FakeFetcher(
+        payloads={
+            npm_url("react", "19.1.1"): npm_manifest(
+                "react", "19.1.1", engines={"node": ">=18"}
+            ),
+            npm_packument_url("react"): npm_packument(
+                "react",
+                {"19.1.1": "2024-12-05T00:00:00.000Z", **others},
+                latest=latest,
+            ),
+        }
+    )
+    result = _check(
+        build_service(fetcher),
+        ("npm", "react", "19.1.1"),
+        ("runtime", "node", "22.17.0"),
+    )
+
+    cause = result["decision_causes"][0]
+    assert cause["next_actions"] == next_actions
+    assert cause["latest_declaring_version"] == latest
+    assert _row(result, "npm_latest")["outcome"] == "ok"
+    # One packument answers both the release date and the latest pointer.
+    assert fetcher.calls.count(npm_packument_url("react")) == 1
+    says_latest = "is the latest release its registry lists" in result["summary"]
+    assert says_latest is (next_actions == [])
+
+
+def test_open_engines_without_a_latest_tag_keeps_the_action() -> None:
+    fetcher = _open_engines_fetcher({"19.1.1": "2024-12-05T00:00:00.000Z"})
+    result = _check(
+        build_service(fetcher),
+        ("npm", "react", "19.1.1"),
+        ("runtime", "node", "22.17.0"),
+    )
+
+    cause = result["decision_causes"][0]
+    assert cause["next_actions"] == ["check_newer_declaring_release"]
+    row = _row(result, "npm_latest")
+    assert (row["outcome"], row["detail"]) == ("failed", "invalid_document")
 
 
 def test_open_engines_with_a_dead_runtime_line_is_a_stale_floor() -> None:

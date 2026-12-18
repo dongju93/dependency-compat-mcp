@@ -10,7 +10,8 @@ Unlike a full packument, the exact-version document has no ``time`` map, so
 instant lives only in the packument (``/<package>``), whose ``time`` map the registry
 documents as the time each version was published. That document grows with every release
 a package has ever had, so it is read by :meth:`NpmAdapter.fetch_publish_times` only when
-a verdict actually waits on release order. It is read trimmed to :data:`PACKUMENT_KEYS`,
+a verdict actually waits on release order, or when an open upper bound makes the
+package's ``latest`` dist-tag worth reporting. It is read trimmed to :data:`PACKUMENT_KEYS`,
 under the larger ceiling :data:`~dependency_compat_mcp.infra.http.MAX_TRIMMED_RESPONSE_BYTES`
 that such a read allows: the rest of the document is skipped without being parsed, so
 its size costs bytes and never an object tree. A packument past even that ceiling leaves the
@@ -119,6 +120,7 @@ class NpmAdapter:
         self._fetcher = fetcher
 
     publish_time_source_id: SourceId = "npm_publish_time"
+    latest_source_id: SourceId = "npm_latest"
 
     async def fetch_publish_times(self, name: CanonicalName) -> PublishTimesLookup:
         """Read the publication instant of every version of ``name`` from its packument.
@@ -160,7 +162,7 @@ def release_url(target: NpmTarget) -> str:
     return build_url(NPM_REGISTRY_HOST, str(target.name), str(target.version))
 
 
-PACKUMENT_KEYS: Final = frozenset({"name", "time"})
+PACKUMENT_KEYS: Final = frozenset({"name", "time", "dist-tags"})
 """The packument keys this server reads. Everything else is skipped unparsed, which is
 what lets the large packuments of popular packages (vite's is 37 MiB) be read at all."""
 
@@ -179,6 +181,9 @@ class PublishTimes:
     """
 
     by_version: Mapping[str, datetime]
+    # The packument's `dist-tags.latest`, the release `npm install <name>` picks. None
+    # when the document names none, which is not a failure of the time map beside it.
+    latest: str | None = None
 
     def at(self, version: str) -> datetime | None:
         return self.by_version.get(version)
@@ -219,7 +224,15 @@ def parse_publish_times(name: CanonicalName, payload: object) -> PublishTimesLoo
         moment = _parse_timestamp(raw)
         if moment is not None:
             by_version[key] = moment
-    return PublishTimes(by_version=by_version)
+    return PublishTimes(by_version=by_version, latest=_latest_tag(payload))
+
+
+def _latest_tag(payload: Mapping[str, object]) -> str | None:
+    tags = payload.get("dist-tags")
+    if not isinstance(tags, dict):
+        return None
+    latest = tags.get("latest")
+    return latest if isinstance(latest, str) and latest else None
 
 
 def _parse_timestamp(raw: object) -> datetime | None:

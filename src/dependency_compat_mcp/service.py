@@ -36,6 +36,9 @@ from dependency_compat_mcp.adapters.npm import (
     PublishTimesLookup,
 )
 from dependency_compat_mcp.adapters.protocol import (
+    LatestRelease,
+    LatestReleaseFailed,
+    LatestReleaseLookup,
     LookupFailed,
     ReleaseDocument,
     ReleaseLookup,
@@ -66,6 +69,7 @@ from dependency_compat_mcp.contracts.outputs import (
     CheckCompatibilityResult,
     GetCompatibilityContextResult,
 )
+from dependency_compat_mcp.domain import versions
 from dependency_compat_mcp.domain.claims import (
     Claim,
     CompatibilityStatement,
@@ -226,6 +230,11 @@ class CompatibilityService:
     _publish_time_flights: SingleFlight[str, PublishTimesLookup] = field(
         init=False, repr=False
     )
+    # PyPI's latest-release pointer, keyed by project name. npm's comes with the packument.
+    _pypi_latest_cache: TtlCache[str, LatestRelease] = field(init=False, repr=False)
+    _pypi_latest_flights: SingleFlight[str, LatestReleaseLookup] = field(
+        init=False, repr=False
+    )
     # Documents re-read because they lacked a release, keyed like their own caches.
     _rechecked: TtlCache[str, bool] = field(init=False, repr=False)
 
@@ -250,6 +259,10 @@ class CompatibilityService:
             ttl_seconds=self.cache_ttl_seconds, clock=self.clock
         )
         self._publish_time_flights = SingleFlight()
+        self._pypi_latest_cache = TtlCache(
+            ttl_seconds=self.cache_ttl_seconds, clock=self.clock
+        )
+        self._pypi_latest_flights = SingleFlight()
         self._rechecked = TtlCache(ttl_seconds=self._absence_ttl(), clock=self.clock)
 
     def _absence_ttl(self) -> float:
@@ -322,7 +335,25 @@ class CompatibilityService:
                 relation, declaring_side, declared_side, deadline
             )
             verdict = self._evaluate(relation, declaring_side, declared_side)
-        return self._check_result(relation, declaring_side, declared_side, verdict)
+        latest: str | None = None
+        no_newer = False
+        if _has_open_upper_bound(verdict):
+            # Only an open upper bound sends the caller to a newer declaring release, so
+            # only then is the pointer to the newest one worth a request.
+            latest, no_newer, check = await self._latest_declaring(
+                relation.declaring, deadline
+            )
+            if check is not None:
+                declaring_side = replace(
+                    declaring_side, checks=(*declaring_side.checks, check)
+                )
+                # Re-derived so a failed optional row is reported as a coverage
+                # limitation like every other one; the decision itself cannot move,
+                # because no claim or fact changed.
+                verdict = self._evaluate(relation, declaring_side, declared_side)
+        return self._check_result(
+            relation, declaring_side, declared_side, verdict, latest, no_newer
+        )
 
     def _evaluate(
         self,
@@ -364,6 +395,8 @@ class CompatibilityService:
         declaring_side: _Collected,
         declared_side: _Collected,
         verdict: Verdict,
+        latest: str | None = None,
+        no_newer: bool = False,
     ) -> CheckCompatibilityResult:
         claims = _selected_claims(relation, declaring_side)
         evidence: list[Evidence] = (
@@ -373,16 +406,113 @@ class CompatibilityService:
         )
         checks = (*declaring_side.checks, *declared_side.checks)
         referenced: set[EvidenceId] = {claim_evidence_id(claim) for claim in claims}
+        is_latest = latest is not None and no_newer
         return build_check_result(
             subject=relation.subject,
             counterpart=relation.counterpart,
             resolution=relation,
             verdict=verdict,
-            summary=summarise_verdict(verdict=verdict, resolution=relation),
+            summary=summarise_verdict(
+                verdict=verdict, resolution=relation, declaring_is_latest=is_latest
+            ),
             evidence=evidence,
             referenced_evidence_ids=referenced,
             sources=checks,
+            latest_declaring_version=latest,
+            declaring_is_latest=is_latest,
         )
+
+    async def _latest_declaring(
+        self, target: Target, deadline: float
+    ) -> tuple[str | None, bool, SourceCheck | None]:
+        """The registry's latest release of the declaring package, whether no release at
+        all is newer than ``target``, and the row saying what was read.
+
+        Optional, like the publish-time lookup: it runs inside what is left of the call's
+        budget, and a failure only leaves the pointer out. The verdict never depends on it.
+
+        The latest pointer alone never proves that no newer release exists: npm's other
+        dist-tags and PyPI's pre-releases sit above it and can be asked about by exact
+        version. So "no newer release" is claimed only from a full version list - npm's
+        packument ``time`` map - and never on PyPI, whose list this lookup does not read.
+        """
+        source: SourceId
+        match target:
+            case PyPITarget():
+                source = self.pypi.latest_source_id
+            case NpmTarget():
+                source = self.npm.latest_source_id
+            case _:
+                # A runtime declares nothing, so it is never the declaring side here.
+                return None, False, None
+        no_newer = False
+        try:
+            async with asyncio.timeout_at(deadline):
+                lookup = await self._latest_lookup(target)
+                if isinstance(lookup, LatestRelease) and isinstance(target, NpmTarget):
+                    times = await self._publish_times(target)
+                    no_newer = isinstance(times, PublishTimes) and not (
+                        versions.any_newer_semver(times.by_version, target.version)
+                    )
+        except TimeoutError:
+            lookup = LatestReleaseFailed(detail="timeout")
+        match lookup:
+            case LatestRelease(version=version):
+                return (
+                    version,
+                    no_newer,
+                    SourceCheck(
+                        source=source,
+                        target=target,
+                        role="declaring",
+                        outcome="ok",
+                        required=False,
+                    ),
+                )
+            case LatestReleaseFailed(detail=detail):
+                return (
+                    None,
+                    False,
+                    SourceCheck(
+                        source=source,
+                        target=target,
+                        role="declaring",
+                        outcome="failed",
+                        required=False,
+                        detail=detail,
+                    ),
+                )
+            case _:
+                assert_never(lookup)
+
+    async def _latest_lookup(
+        self, target: PyPITarget | NpmTarget
+    ) -> LatestReleaseLookup:
+        if isinstance(target, NpmTarget):
+            # The packument that dates npm releases also carries the `latest` dist-tag,
+            # and is usually cached already by the time an open upper bound is reported.
+            times = await self._publish_times(target)
+            match times:
+                case PublishTimesFailed(detail=detail):
+                    return LatestReleaseFailed(detail=detail)
+                case PublishTimes(latest=str() as latest):
+                    return LatestRelease(version=latest)
+                case PublishTimes():
+                    return LatestReleaseFailed(detail="invalid_document")
+                case _:
+                    assert_never(times)
+        name = str(target.name)
+        cached = self._pypi_latest_cache.get(name)
+        if cached is not None:
+            return cached
+
+        async def fetch_and_store() -> LatestReleaseLookup:
+            fetched = await self.pypi.fetch_latest(target.name)
+            if isinstance(fetched, LatestRelease):
+                self._pypi_latest_cache.set(name, fetched)
+            return fetched
+
+        return await self._pypi_latest_flights.run(name, fetch_and_store)
 
     async def _add_publish_times(
         self,
@@ -922,6 +1052,12 @@ def _selected_claims(
     if declaring_side.document is None:
         return ()
     return select_claims(declaring_side.document, TargetId.of(relation.declared_about))
+
+
+def _has_open_upper_bound(verdict: Verdict) -> bool:
+    return isinstance(verdict, Unknown) and any(
+        cause_kind(cause) == "open_upper_bound" for cause in verdict.causes
+    )
 
 
 def _waits_on_release_order(verdict: Verdict) -> bool:

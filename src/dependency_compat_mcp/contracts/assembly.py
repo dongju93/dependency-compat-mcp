@@ -253,7 +253,11 @@ def condition_out(condition: MarkerCondition | None) -> ConditionOut:
 
 
 def _causes_out(
-    causes: Iterable[DecisionCause], mapping: Mapping[EvidenceId, str]
+    causes: Iterable[DecisionCause],
+    mapping: Mapping[EvidenceId, str],
+    *,
+    latest_declaring_version: str | None = None,
+    declaring_is_latest: bool = False,
 ) -> tuple[DecisionCauseOut, ...]:
     out: list[DecisionCauseOut] = []
     for cause in causes:
@@ -276,7 +280,12 @@ def _causes_out(
                         out.append(
                             OpenUpperBoundOut(
                                 evidence_ids=public_ids,
-                                next_actions=("check_newer_declaring_release",),
+                                next_actions=(
+                                    ()
+                                    if declaring_is_latest
+                                    else ("check_newer_declaring_release",)
+                                ),
+                                latest_declaring_version=latest_declaring_version,
                             )
                         )
                     case (
@@ -319,6 +328,8 @@ def build_check_result(
     evidence: Iterable[Evidence],
     referenced_evidence_ids: Iterable[EvidenceId],
     sources: Iterable[SourceCheck],
+    latest_declaring_version: str | None = None,
+    declaring_is_latest: bool = False,
 ) -> CheckCompatibilityResult:
     """Assemble a ``check_compatibility`` response from domain values.
 
@@ -372,7 +383,12 @@ def build_check_result(
             return CheckCompatibilityResult(
                 UnknownResult(
                     reason=reason,
-                    decision_causes=_causes_out(causes, mapping),
+                    decision_causes=_causes_out(
+                        causes,
+                        mapping,
+                        latest_declaring_version=latest_declaring_version,
+                        declaring_is_latest=declaring_is_latest,
+                    ),
                     **shared,
                 )
             )

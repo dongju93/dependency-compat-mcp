@@ -513,7 +513,45 @@ def test_publish_times_read_the_scoped_packument_url() -> None:
 
     assert fetcher.requested == ["https://registry.npmjs.org/@scope%2Fpkg"]
     # Read trimmed, so a packument larger than the plain ceiling still fits.
-    assert fetcher.kept == [frozenset({"name", "time"})]
+    assert fetcher.kept == [frozenset({"name", "time", "dist-tags"})]
+
+
+def test_publish_times_carry_the_latest_dist_tag() -> None:
+    parsed = parse_publish_times(
+        SCOPED,
+        {
+            "name": "@scope/pkg",
+            "dist-tags": {"latest": "1.0.0", "next": "2.0.0-rc.1"},
+            "time": {"1.0.0": "2021-02-03T04:05:06.789Z"},
+        },
+    )
+
+    assert isinstance(parsed, PublishTimes)
+    assert parsed.latest == "1.0.0"
+
+
+@pytest.mark.parametrize(
+    "tags",
+    [
+        pytest.param(None, id="no-dist-tags"),
+        pytest.param([], id="not-an-object"),
+        pytest.param({"next": "2.0.0"}, id="no-latest"),
+        pytest.param({"latest": ""}, id="empty"),
+        pytest.param({"latest": 1}, id="not-a-string"),
+    ],
+)
+def test_a_missing_latest_tag_leaves_the_time_map_usable(tags: object) -> None:
+    payload: dict[str, object] = {
+        "name": "@scope/pkg",
+        "time": {"1.0.0": "2021-02-03T04:05:06.789Z"},
+    }
+    if tags is not None:
+        payload["dist-tags"] = tags
+    parsed = parse_publish_times(SCOPED, payload)
+
+    assert isinstance(parsed, PublishTimes)
+    assert parsed.latest is None
+    assert parsed.at("1.0.0") is not None
 
 
 def test_an_exact_version_document_is_read_whole() -> None:

@@ -21,6 +21,11 @@ Which tier each field lands in is fixed by 03 "근거 티어" and is not a judge
   own support ``supported`` - and, per absolute rule 2, their *absence* proves nothing,
   which is why a missing classifier produces no claim at all rather than a negative one.
 
+The project endpoint ``/pypi/{name}/json`` is read for one thing only: ``info.version``,
+the release PyPI lists as the project's latest, which tells a caller whether a newer
+declaring release exists to ask about. It never stands in for the exact release, and it is
+read trimmed to ``info`` because the rest of it lists every file of every release.
+
 Nothing here raises on bad registry data. An entry that cannot be parsed into a
 trustworthy claim is skipped, because a guessed claim would be indistinguishable from a
 declared one once it reaches the decision procedure.
@@ -36,6 +41,9 @@ from packaging.requirements import InvalidRequirement, Requirement
 from packaging.version import InvalidVersion, Version
 
 from dependency_compat_mcp.adapters.protocol import (
+    LatestRelease,
+    LatestReleaseFailed,
+    LatestReleaseLookup,
     LookupFailed,
     ReleaseDocument,
     ReleaseLookup,
@@ -92,6 +100,7 @@ class PyPIAdapter:
 
     namespace: Namespace = "pypi"
     source_id: SourceId = "pypi_json"
+    latest_source_id: SourceId = "pypi_latest"
 
     __slots__ = ("_fetcher",)
 
@@ -114,6 +123,51 @@ class PyPIAdapter:
                 return parse_release(target, payload, retrieved_at=retrieved_at)
             case _:  # pragma: no cover - exhaustive over HttpResult
                 assert_never(result)
+
+    async def fetch_latest(self, name: CanonicalName) -> LatestReleaseLookup:
+        """Read the release PyPI lists as ``name``'s latest from the project endpoint.
+
+        A 404 is a failure here, not an absence: this lookup follows an exact release
+        that was just read, so a missing project says nothing about that release.
+        """
+        result = await self._fetcher.get_json(project_url(name), keep=PROJECT_KEYS)
+        match result:
+            case HttpNotFound():
+                return LatestReleaseFailed(detail="not_found")
+            case HttpFailed(detail=detail):
+                return LatestReleaseFailed(detail=detail)
+            case HttpOk(payload=payload):
+                return parse_latest(name, payload)
+            case _:  # pragma: no cover - exhaustive over HttpResult
+                assert_never(result)
+
+
+PROJECT_KEYS: Final = frozenset({"info"})
+
+
+def project_url(name: CanonicalName) -> str:
+    """The project endpoint, whose ``info`` describes the latest release."""
+    return build_url(PYPI_HOST, "pypi", str(name), "json")
+
+
+def parse_latest(name: CanonicalName, payload: object) -> LatestReleaseLookup:
+    """Read ``info.version`` from a project document that names ``name``. Pure."""
+    if not isinstance(payload, dict):
+        return LatestReleaseFailed(detail="invalid_document")
+    info = payload.get("info")
+    if not isinstance(info, dict):
+        return LatestReleaseFailed(detail="invalid_document")
+    raw_name = info.get("name")
+    version = info.get("version")
+    if not isinstance(raw_name, str) or not isinstance(version, str) or not version:
+        return LatestReleaseFailed(detail="invalid_document")
+    try:
+        if parse_pypi_name(raw_name) != name:
+            return LatestReleaseFailed(detail="invalid_document")
+        Version(version)
+    except InputError, InvalidVersion:
+        return LatestReleaseFailed(detail="invalid_document")
+    return LatestRelease(version=version)
 
 
 def release_url(target: PyPITarget) -> str:

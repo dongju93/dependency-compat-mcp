@@ -101,6 +101,7 @@ EXPECTED_TEMPLATES: tuple[str, ...] = (
     "so it neither includes nor excludes it.",
     "{declaring}'s declared expression could not be compared with {declared_about} "
     "under a single version scheme.",
+    " {declaring} is the latest release its registry lists, so no newer release states it.",
     " {additional_count} further cause(s) are listed in decision_causes.",
     " The arguments were read in reverse: the declaration comes from {declaring}.",
     "{target}: {constraint_count} declared constraint(s) from registry metadata.",
@@ -275,6 +276,28 @@ def test_the_summary_narrates_the_first_cause_and_counts_the_rest() -> None:
         "pypi:example-framework 5.2's requirement for runtime:python 3.13.0 is conditional"
     )
     assert summary.endswith(" 1 further cause(s) are listed in decision_causes.")
+
+
+def test_an_open_upper_bound_on_the_latest_release_says_no_newer_one_exists() -> None:
+    summary = summarise_verdict(
+        _insufficient(_unproven("open_upper_bound")),
+        PYTHON_RELATION,
+        declaring_is_latest=True,
+    )
+    assert summary.endswith(
+        " pypi:example-framework 5.2 is the latest release its registry lists, "
+        "so no newer release states it."
+    )
+
+
+def test_the_latest_sentence_follows_only_an_open_upper_bound() -> None:
+    """Narrated after any other cause, the sentence would explain nothing about it."""
+    summary = summarise_verdict(
+        _insufficient(_unproven("tier_c_only")),
+        PYTHON_RELATION,
+        declaring_is_latest=True,
+    )
+    assert "latest release" not in summary
 
 
 def test_a_single_cause_gets_no_additional_clause() -> None:

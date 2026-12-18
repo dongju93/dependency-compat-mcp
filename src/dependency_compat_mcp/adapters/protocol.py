@@ -29,6 +29,9 @@ from dependency_compat_mcp.domain.claims import (
 from dependency_compat_mcp.domain.targets import Namespace, Target, TargetId
 
 __all__ = [
+    "LatestRelease",
+    "LatestReleaseFailed",
+    "LatestReleaseLookup",
     "LookupFailed",
     "RegistryAdapter",
     "ReleaseDocument",
@@ -91,6 +94,27 @@ class LookupFailed:
 
 
 type ReleaseLookup = ReleaseDocument | ReleaseNotFound | LookupFailed
+
+
+@dataclass(frozen=True, slots=True)
+class LatestRelease:
+    """The version a registry currently marks as a package's latest release.
+
+    Kept as the registry wrote it. It is a pointer that moves, read only to tell a caller
+    whether a newer declaring release exists to ask about, so it never reaches a verdict.
+    """
+
+    version: str
+
+
+@dataclass(frozen=True, slots=True)
+class LatestReleaseFailed:
+    """The latest-release pointer could not be read. ``detail`` is a stable code."""
+
+    detail: str
+
+
+type LatestReleaseLookup = LatestRelease | LatestReleaseFailed
 
 
 class RegistryAdapter(Protocol):

@@ -10,6 +10,7 @@ questions about a gate (03 step 5): is the upper bound closed, and where does th
 bound sit? Both are answered structurally, from the parsed range, not by string matching.
 """
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Final, assert_never
 
@@ -28,6 +29,7 @@ __all__ = [
     "BoundedVersion",
     "admits",
     "admitted_under_ceiling",
+    "any_newer_semver",
     "bounded_above",
     "lower_bound",
     "parse_expression",
@@ -238,6 +240,22 @@ def lower_bound(expression: str, scheme: VersionScheme) -> BoundedVersion | None
             )
         case _:
             assert_never(scheme)
+
+
+def any_newer_semver(candidates: Iterable[str], version: SemverVersion) -> bool:
+    """Does any of ``candidates`` name a SemVer release later than ``version``?
+
+    Pre-releases count: a newer release is one a caller can ask about by its exact
+    version, whatever dist-tag points at it. A candidate that is not valid SemVer is
+    skipped rather than guessed at.
+    """
+    for candidate in candidates:
+        try:
+            if nodesemver.gt(candidate, version.raw, loose=False):
+                return True
+        except ValueError, TypeError:
+            continue
+    return False
 
 
 def release_tuple(version: ExactVersion) -> tuple[int, ...]:
