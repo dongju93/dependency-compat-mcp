@@ -106,6 +106,8 @@ EXPECTED_TEMPLATES: tuple[str, ...] = (
     "package reaches that copy only by the alias, so it does not answer this check.",
     " {declaring} marks {package} as an optional peer in peerDependenciesMeta but gives "
     "it no range in peerDependencies, so npm checks no version of it.",
+    " {declaring} ships its own copy of {package} (bundleDependencies), so npm uses that "
+    "copy rather than installing a {package} release from the registry.",
     " {target} has been yanked from PyPI; pip installs it only when that exact version "
     "is pinned.",
     " {target} is marked deprecated by its publisher, and npm warns when installing it.",

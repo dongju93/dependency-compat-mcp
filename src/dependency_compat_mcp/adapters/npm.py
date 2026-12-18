@@ -41,6 +41,7 @@ from typing import Final, assert_never
 
 from dependency_compat_mcp.adapters.protocol import (
     AliasedDependency,
+    BundledDependency,
     LookupFailed,
     ReleaseDocument,
     ReleaseLookup,
@@ -311,6 +312,7 @@ def parse_manifest(
         deprecated=_deprecated_info(payload),
         aliases=_aliases(payload, context),
         unranged_optional_peers=_unranged_optional_peers(payload, context),
+        bundled=_bundled(payload, context),
     )
 
 
@@ -521,6 +523,79 @@ def _aliases(
             )
         )
     return tuple(aliases)
+
+
+def _bundled(
+    manifest: Mapping[str, object], context: _Context
+) -> tuple[BundledDependency, ...]:
+    """Dependencies the release ships in its tarball (``bundleDependencies``).
+
+    npm accepts the field under either spelling, as a list of names or as ``true`` for
+    every entry of ``dependencies``. A listed name only counts when ``dependencies`` or
+    ``optionalDependencies`` declares it too, since that is the copy npm packs. A name whose
+    specifier is an alias for another package (``"semver": "npm:chalk@^5"``) packs that
+    other package under the name, so it is left out: it is not a copy of ``semver``.
+    """
+    raw = manifest.get("bundleDependencies")
+    if raw is None:
+        raw = manifest.get("bundledDependencies")
+    declared = {
+        *_section_names(manifest, "dependencies"),
+        *_section_names(manifest, "optionalDependencies"),
+    }
+    if raw is True:
+        names = sorted(_section_names(manifest, "dependencies"))
+        how = "sets bundleDependencies to true, bundling every dependency"
+    elif isinstance(raw, list):
+        names = sorted({n for n in raw if isinstance(n, str) and n in declared})
+        how = ""
+    else:
+        return ()
+    found: list[BundledDependency] = []
+    for raw_name in names:
+        try:
+            package = parse_npm_name(raw_name)
+        except InputError:
+            continue
+        if not _installs_own_name(manifest, raw_name, package):
+            continue
+        found.append(
+            BundledDependency(
+                package=package,
+                evidence=NarrativeEvidence(
+                    id=f"npm:bundleDependencies:{package}",
+                    tier="A",
+                    source_type="registry_metadata",
+                    title=context.title,
+                    url=context.url,
+                    substantiates=(
+                        f"{context.target.name} {context.target.version} "
+                        + (how or f'lists "{raw_name}" in bundleDependencies')
+                        + "."
+                    ),
+                    provenance=context.provenance,
+                ),
+            )
+        )
+    return tuple(found)
+
+
+def _installs_own_name(
+    manifest: Mapping[str, object], raw_name: str, package: CanonicalName
+) -> bool:
+    """Does the entry npm reads for ``raw_name`` install the package of that name?
+
+    ``optionalDependencies`` overrides ``dependencies`` for the same key, as in
+    ``_add_dependencies``; an alias to a different package installs that package instead.
+    """
+    for section in ("optionalDependencies", "dependencies"):
+        entries = manifest.get(section)
+        if isinstance(entries, dict) and isinstance(entries.get(raw_name), str):
+            aliased = _parse_alias(entries[raw_name])
+            if aliased is not None:
+                return aliased[0] == package
+            return not entries[raw_name].strip().startswith(_ALIAS_PREFIX)
+    return False
 
 
 def _unranged_optional_peers(
