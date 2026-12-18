@@ -2775,6 +2775,11 @@ def test_a_runtime_context_reports_its_release_date_and_end_of_life() -> None:
         "released_at": "2019-10-14",
         "end_of_life": {"status": "published", "at": "2024-10-07"},
     }
+    # The schedule was read on 2026-08-12, after that date, so the sentence says so.
+    assert result["summary"] == (
+        "runtime:python 3.8.0 was released on 2019-10-14; "
+        "its release line reached end of life on 2024-10-07."
+    )
     assert PYTHON_RELEASE_CYCLE_URL in fetcher.calls
     assert {check["source"] for check in result["sources_checked"]} == {
         "python_release_index",
@@ -2815,6 +2820,10 @@ def test_a_node_context_answers_from_its_own_two_documents() -> None:
         "released_at": "2025-06-24",
         "end_of_life": {"status": "published", "at": "2027-04-30"},
     }
+    assert result["summary"] == (
+        "runtime:node 22.17.0 was released on 2025-06-24; "
+        "its release line reaches end of life on 2027-04-30."
+    )
 
 
 def test_a_runtime_release_the_index_does_not_list_has_no_lifecycle() -> None:

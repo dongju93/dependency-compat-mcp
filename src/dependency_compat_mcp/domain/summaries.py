@@ -407,6 +407,10 @@ _CONTEXT_LIFECYCLE_EOL_PUBLISHED: Final = (
     "{target} was released on {released_at}; "
     "its release line reaches end of life on {eol_at}."
 )
+_CONTEXT_LIFECYCLE_EOL_PASSED: Final = (
+    "{target} was released on {released_at}; "
+    "its release line reached end of life on {eol_at}."
+)
 _CONTEXT_LIFECYCLE_EOL_UNPUBLISHED: Final = (
     "{target} was released on {released_at}; "
     "its publisher states no end-of-life date for the release line."
@@ -484,6 +488,7 @@ TEMPLATES: Final[tuple[str, ...]] = (
     _CONTEXT_PLATFORM,
     _SOURCE_FAILED,
     _CONTEXT_LIFECYCLE_EOL_PUBLISHED,
+    _CONTEXT_LIFECYCLE_EOL_PASSED,
     _CONTEXT_LIFECYCLE_EOL_UNPUBLISHED,
     _CONTEXT_LIFECYCLE_EOL_UNAVAILABLE,
 )
@@ -974,7 +979,17 @@ def _lifecycle_summary(lifecycle: ReleaseLifecycle, rendered: str) -> str:
     released_at = _render_day(lifecycle.released_at)
     match lifecycle.eol:
         case EolPublished(at=at):
-            return _CONTEXT_LIFECYCLE_EOL_PUBLISHED.format(
+            # Compared by day, at the precision the date was published: an end of life
+            # dated today has been reached.
+            passed = lifecycle.as_of is not None and official_day(at) <= official_day(
+                lifecycle.as_of
+            )
+            template = (
+                _CONTEXT_LIFECYCLE_EOL_PASSED
+                if passed
+                else _CONTEXT_LIFECYCLE_EOL_PUBLISHED
+            )
+            return template.format(
                 target=rendered, released_at=released_at, eol_at=_render_day(at)
             )
         case EolUnpublished():

@@ -116,6 +116,11 @@ class ReleaseLifecycle:
 
     released_at: datetime
     eol: RuntimeEol
+    # When the support schedule was read. Not a fact the publisher states, so it is not on
+    # the wire: it only decides whether the summary says a published end of life *has*
+    # passed or *will*, which a caller reading the bare date would otherwise have to work
+    # out against a clock it may not have.
+    as_of: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)

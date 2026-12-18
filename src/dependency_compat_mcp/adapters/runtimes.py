@@ -168,9 +168,14 @@ type RuntimeIndexLookup = RuntimeIndex | RuntimeSourceFailed
 
 @dataclass(frozen=True, slots=True)
 class RuntimeLifecycle:
-    """Per-release-line end of life. ``None`` means the line has no published date."""
+    """Per-release-line end of life. ``None`` means the line has no published date.
+
+    ``retrieved_at`` is when the schedule was read, which is the instant a published date
+    can be said to have passed or not. ``None`` only for a schedule built without a fetch.
+    """
 
     eol_at: Mapping[str, datetime | None]
+    retrieved_at: datetime | None = None
 
 
 type RuntimeLifecycleLookup = RuntimeLifecycle | RuntimeSourceFailed
@@ -495,11 +500,11 @@ class RuntimeReleaseAdapter:
         has an explicit branch for it instead of inheriting one from a caught exception.
         """
         runtime = runtime_of(target)
-        payload = await self._get(_INDEX_URLS[runtime])
-        match payload:
+        fetched = await self._get(_INDEX_URLS[runtime])
+        match fetched:
             case RuntimeSourceFailed():
-                return payload
-            case _:
+                return fetched
+            case HttpOk(payload=payload):
                 parsed = (
                     _parse_python_index(payload)
                     if runtime == "python"
@@ -515,23 +520,23 @@ class RuntimeReleaseAdapter:
     async def fetch_lifecycle(self, target: Target) -> RuntimeLifecycleLookup:
         """Fetch the support schedule for ``target``'s runtime."""
         runtime = runtime_of(target)
-        payload = await self._get(_LIFECYCLE_URLS[runtime])
-        match payload:
+        fetched = await self._get(_LIFECYCLE_URLS[runtime])
+        match fetched:
             case RuntimeSourceFailed():
-                return payload
-            case _:
+                return fetched
+            case HttpOk(payload=payload, retrieved_at=retrieved_at):
                 parsed = _parse_lifecycle(
                     payload, "end_of_life" if runtime == "python" else "end"
                 )
         if not parsed:
             return RuntimeSourceFailed(detail="invalid_document")
-        return RuntimeLifecycle(eol_at=parsed)
+        return RuntimeLifecycle(eol_at=parsed, retrieved_at=retrieved_at)
 
-    async def _get(self, url: str) -> object | RuntimeSourceFailed:
+    async def _get(self, url: str) -> HttpOk | RuntimeSourceFailed:
         result = await self.fetcher.get_json(url)
         match result:
-            case HttpOk(payload=payload):
-                return payload
+            case HttpOk():
+                return result
             case HttpNotFound():
                 # An official document that has moved is a failure to consult the source.
                 return RuntimeSourceFailed(detail="not_found")

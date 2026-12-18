@@ -62,6 +62,7 @@ from dependency_compat_mcp.domain.targets import (
 )
 from dependency_compat_mcp.infra.http import ALLOWED_HOSTS, HttpResult
 from tests.conftest import (
+    FIXED_NOW,
     FakeFetcher,
     node_release_index,
     node_release_schedule,
@@ -489,6 +490,8 @@ def test_a_readable_schedule_is_an_optional_ok_lookup() -> None:
     lifecycle = _lifecycle(target)
 
     assert isinstance(lifecycle, RuntimeLifecycle)
+    # When it was read rides along, so a published date can be placed before or after it.
+    assert lifecycle.retrieved_at == FIXED_NOW
     check = lifecycle_check(target, lifecycle, role="declared_about")
     assert (check.outcome, check.required) == ("ok", False)
 
