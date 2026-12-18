@@ -382,6 +382,7 @@ def _add_engines_node(
             expression=raw,
             scheme="semver",
             provenance=context.provenance,
+            declared_in="engines.node",
         )
     )
 
@@ -470,6 +471,7 @@ def _add_dependencies(
                 expression=raw_range,
                 scheme="semver",
                 provenance=context.provenance,
+                declared_in=section,
             )
         )
 
@@ -525,6 +527,7 @@ def _aliases(
                     expression=expression,
                     scheme="semver",
                     provenance=context.provenance,
+                    declared_in="dependencies",
                 ),
             )
         )

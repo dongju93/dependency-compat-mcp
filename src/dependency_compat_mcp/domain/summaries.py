@@ -51,6 +51,7 @@ from dependency_compat_mcp.domain.diagnostics import (
     RangeReading,
     UnprovenClaim,
     UnprovenKind,
+    cause_evidence_ids,
     cause_kind,
 )
 from dependency_compat_mcp.domain.errors import InvariantViolation
@@ -63,6 +64,7 @@ from dependency_compat_mcp.domain.evaluate import (
 from dependency_compat_mcp.domain.relations import (
     RelationResolution,
     ResolvedRelation,
+    RuleName,
     UnsupportedRelation,
     comparable_classes,
 )
@@ -542,6 +544,45 @@ def _comparable_with(subject: Target, counterpart: Target) -> str:
     )
 
 
+# The field a rule reads, for when the evidence behind a sentence does not name one field.
+# npm's rule spans several sections, so its fallback says so rather than picking one.
+_RULE_FIELDS: Final[dict[RuleName, str]] = {
+    "requires_python": "Requires-Python",
+    "requires_dist": "Requires-Dist",
+    "engines_node": "engines.node",
+    "npm_dependency": "dependency declarations",
+}
+
+
+def _field_label(
+    verdict: Verdict, relation: ResolvedRelation, evidence: Iterable[Evidence]
+) -> str:
+    """The metadata field a summary names: the publisher's word, not the rule's.
+
+    Read from the evidence the sentence rests on - the verdict's for a decided answer,
+    the lead cause's for an open one - so an npm peer range reads as ``peerDependencies``
+    and a regular one as ``dependencies``. When that evidence names no single field, the
+    rule's own field stands in.
+    """
+    match verdict:
+        case (
+            Supported(verdict_evidence_ids=ids) | Unsupported(verdict_evidence_ids=ids)
+        ):
+            cited = set(ids)
+        case Unknown(causes=causes) if causes:
+            cited = set(cause_evidence_ids(causes[0]))
+        case _:
+            cited = set()
+    fields = {
+        item.declared_in
+        for item in evidence
+        if isinstance(item, VersionConstraintEvidence) and item.id in cited
+    }
+    if len(fields) == 1 and (field := fields.pop()) is not None:
+        return field
+    return _RULE_FIELDS[relation.rule.name]
+
+
 def render_target(target: Target) -> str:
     """``namespace:name version`` - the identity the server actually evaluated (04)."""
     return f"{namespace_of(target)}:{name_of(target)} {version_of(target)}"
@@ -850,7 +891,7 @@ def _resolved_summary(
     summary = template.format(
         declaring=declaring,
         declared_about=declared_about,
-        rule=relation.rule.name,
+        rule=_field_label(verdict, relation, evidence),
         **values,
     )
     if isinstance(verdict, Supported | Unsupported):
