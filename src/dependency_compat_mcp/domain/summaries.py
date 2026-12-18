@@ -379,6 +379,14 @@ _REQUIRES_PYTHON_EXCLUDES: Final = (
     " {target}'s Requires-Python {expression} excludes the stated Python {python}, so "
     "pip does not install {target} in that environment."
 )
+_NO_WHEEL_FOR_ENVIRONMENT: Final = (
+    " None of {target}'s wheels is built for the stated CPython {python}, so pip would "
+    "build it from the source distribution there."
+)
+_NO_DISTRIBUTION_FOR_ENVIRONMENT: Final = (
+    " None of {target}'s wheels is built for the stated CPython {python}, and no source "
+    "distribution is published, so pip cannot install it there."
+)
 _ENGINES_NODE_MISMATCH: Final = (
     " npm warns (EBADENGINE) when installing {declaring} on {declared_about}, which its "
     "engines.node range leaves out, and refuses when engine-strict is set."
@@ -528,6 +536,8 @@ TEMPLATES: Final[tuple[str, ...]] = (
     _EXTRA_NOT_SELECTED,
     _ENVIRONMENT_EXCLUDED,
     _REQUIRES_PYTHON_EXCLUDES,
+    _NO_WHEEL_FOR_ENVIRONMENT,
+    _NO_DISTRIBUTION_FOR_ENVIRONMENT,
     _ENGINES_NODE_MISMATCH,
     _BUNDLED,
     _PLATFORM_RESTRICTED,
@@ -1093,6 +1103,14 @@ def _resolved_summary(
             summary += _REQUIRES_PYTHON_EXCLUDES.format(
                 target=render_target(excluded), expression=notice.detail, python=python
             )
+    line = _stated_python(relation.declaring, line_only=True)
+    for notice in verdict.notices:
+        wheels = _ENVIRONMENT_WHEEL_TEMPLATES.get(notice.code)
+        if wheels is None or line is None:
+            continue
+        template, side = wheels
+        target = relation.declaring if side == "subject" else relation.declared_about
+        summary += template.format(target=render_target(target), python=line)
     if isinstance(verdict, Unknown) and "runtime_named_as_package" in codes:
         lookalike = next(
             target
@@ -1310,11 +1328,28 @@ def _wheel_sentences(notices: Iterable[Notice]) -> str:
     return ""
 
 
-def _stated_python(target: Target) -> str | None:
-    """The interpreter a PyPI target's environment names, full version first."""
+_ENVIRONMENT_WHEEL_TEMPLATES: Final[dict[NoticeCode, tuple[str, str]]] = {
+    "subject_no_wheel_for_environment": (_NO_WHEEL_FOR_ENVIRONMENT, "subject"),
+    "subject_no_distribution_for_environment": (
+        _NO_DISTRIBUTION_FOR_ENVIRONMENT,
+        "subject",
+    ),
+    "counterpart_no_wheel_for_environment": (_NO_WHEEL_FOR_ENVIRONMENT, "counterpart"),
+    "counterpart_no_distribution_for_environment": (
+        _NO_DISTRIBUTION_FOR_ENVIRONMENT,
+        "counterpart",
+    ),
+}
+
+
+def _stated_python(target: Target, *, line_only: bool = False) -> str | None:
+    """The interpreter a PyPI target's environment names, full version first, or only
+    its ``major.minor`` line, which is what a wheel tag is built for."""
     if not isinstance(target, PyPITarget):
         return None
     environment = dict(target.environment or ())
+    if line_only:
+        return environment.get("python_version")
     return environment.get("python_full_version") or environment.get("python_version")
 
 
