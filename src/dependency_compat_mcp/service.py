@@ -426,7 +426,11 @@ class CompatibilityService:
             resolution=relation,
             verdict=verdict,
             summary=summarise_verdict(
-                verdict=verdict, resolution=relation, declaring_is_latest=is_latest
+                verdict=verdict,
+                resolution=relation,
+                declaring_is_latest=is_latest,
+                declaring_found=declaring_side.found,
+                declared_found=declared_side.found,
             ),
             evidence=evidence,
             referenced_evidence_ids=referenced,

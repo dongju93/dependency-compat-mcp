@@ -570,6 +570,37 @@ def test_an_unsupported_relation_costs_no_lookup() -> None:
     assert result["sources_checked"] == []
 
 
+def test_the_summary_names_the_release_that_was_not_found() -> None:
+    """`pypi:python` is no PyPI project; the summary says which argument to correct."""
+    fetcher = FakeFetcher(
+        payloads={pypi_url("requests", "2.32.3"): pypi_release("requests", "2.32.3")}
+    )
+    service = build_service(fetcher)
+
+    result = _check(
+        service, ("pypi", "requests", "2.32.3"), ("pypi", "python", "3.12.0")
+    )
+    assert result["reason"] == "release_not_found"
+    assert result["summary"] == (
+        "No release was found for pypi:python 3.12.0, so the pair was not evaluated."
+    )
+
+    result = _check(service, ("pypi", "missing", "1.0"), ("pypi", "requests", "2.32.3"))
+    assert result["summary"] == (
+        "No release was found for pypi:missing 1.0, so the pair was not evaluated."
+    )
+
+
+def test_the_summary_names_both_releases_when_neither_was_found() -> None:
+    result = _check(
+        build_service(FakeFetcher()), ("pypi", "a", "1.0"), ("pypi", "b", "1.0")
+    )
+    assert result["summary"] == (
+        "No release was found for pypi:a 1.0 or pypi:b 1.0, "
+        "so the pair was not evaluated."
+    )
+
+
 def test_a_missing_release_is_reported_apart_from_a_failed_lookup() -> None:
     service = build_service(FakeFetcher())
     missing = _check(

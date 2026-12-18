@@ -76,6 +76,8 @@ EXPECTED_TEMPLATES: tuple[str, ...] = (
     "backed by {evidence_count} source(s).",
     "No release was found for {declaring} or {declared_about}, "
     "so the pair was not evaluated.",
+    "No release was found for {declaring}, so the pair was not evaluated.",
+    "No release was found for {declared_about}, so the pair was not evaluated.",
     "A required source could not be read, so {declaring} and {declared_about} "
     "were not evaluated.",
     "No relation rule is registered for {subject} and {counterpart} "
