@@ -1,0 +1,770 @@
+"""Notices on a decided verdict: what an installer does with the declaration behind it.
+
+``evaluate`` decides from the claims alone. What follows here never moves that decision;
+it reads the same release documents again to say why an answer that is correct can still
+surprise the caller - npm nests a second copy, pip skips the release, the counterpart
+declares the edge the subject does not. Every function takes the documents rather than
+the service's lookup records, so this module does no I/O and needs nothing but the
+parsed metadata.
+"""
+
+from dataclasses import replace
+from typing import Final
+
+from dependency_compat_mcp.adapters.protocol import (
+    ReleaseDocument,
+    select_claims,
+)
+from dependency_compat_mcp.adapters.pypi import (
+    project_page_url,
+)
+from dependency_compat_mcp.domain import versions
+from dependency_compat_mcp.domain.claims import (
+    CompatibilityStatement,
+    Evidence,
+    EvidenceId,
+    Fetched,
+    InstallationGate,
+    NarrativeEvidence,
+    VersionConstraintEvidence,
+)
+from dependency_compat_mcp.domain.diagnostics import (
+    Notice,
+    NoticeCode,
+    sorted_notices,
+)
+from dependency_compat_mcp.domain.evaluate import (
+    Supported,
+    Unknown,
+    Unsupported,
+    Verdict,
+)
+from dependency_compat_mcp.domain.relations import (
+    ResolvedRelation,
+)
+from dependency_compat_mcp.domain.targets import (
+    CanonicalName,
+    NodeRuntimeTarget,
+    NpmTarget,
+    PyPITarget,
+    PythonRuntimeTarget,
+    Target,
+    TargetId,
+    name_of,
+    shares_runtime_name,
+)
+from dependency_compat_mcp.domain.wheels import cpython_coverage, fits_cpython
+
+__all__ = [
+    "NODE_RUNTIME",
+    "annotate",
+    "looks_for_reverse_declaration",
+    "wheel_coverage_notice",
+]
+
+
+def _note_runtime_lookalike(verdict: Verdict, relation: ResolvedRelation) -> Verdict:
+    """Point at the runtime namespace when an open answer names a package called like one.
+
+    Only an ``Unknown`` gets it: a decided verdict means the package itself was the
+    subject of a real declaration, and the caller asked about the package it meant.
+    """
+    if not isinstance(verdict, Unknown) or not any(
+        shares_runtime_name(t) for t in (relation.declaring, relation.declared_about)
+    ):
+        return verdict
+    return replace(
+        verdict,
+        notices=sorted_notices(
+            (*verdict.notices, Notice(code="runtime_named_as_package"))
+        ),
+    )
+
+
+def _note_same_package(verdict: Verdict, relation: ResolvedRelation) -> Verdict:
+    """Say so when both arguments name one package.
+
+    ``requests 2.32.3`` against ``requests 2.31.0`` asks what a release declares about an
+    older copy of itself, which no registry records, so the answer stays open. The caller
+    most likely wanted to know whether upgrading breaks anything, which is out of scope;
+    the notice says that instead of leaving a bare ``no_declared_relationship``. Only an
+    ``Unknown`` gets it, since a self-reference that was evaluated already answers.
+    """
+    declaring, declared_about = relation.declaring, relation.declared_about
+    if (
+        not isinstance(verdict, Unknown)
+        or not isinstance(declaring, PyPITarget | NpmTarget)
+        or type(declaring) is not type(declared_about)
+        or declaring.name != name_of(declared_about)
+    ):
+        return verdict
+    return replace(
+        verdict,
+        notices=sorted_notices((*verdict.notices, Notice(code="same_package"))),
+    )
+
+
+def _wheels_evidence(
+    document: ReleaseDocument, target: PyPITarget, substantiates: str
+) -> NarrativeEvidence | None:
+    """Evidence about a PyPI release's file list, citing the fetch that read it."""
+    if document.files_retrieved_at is None:
+        return None
+    return NarrativeEvidence(
+        id="pypi:wheels",
+        tier="A",
+        source_type="registry_metadata",
+        title=f"Distribution metadata for {target.name} {target.version}",
+        url=project_page_url(target),
+        substantiates=substantiates,
+        provenance=Fetched(retrieved_at=document.files_retrieved_at),
+    )
+
+
+def wheel_coverage_notice(
+    target: Target, document: ReleaseDocument
+) -> tuple[Notice | None, tuple[Evidence, ...]]:
+    """Name the CPython versions a PyPI release's live wheels are built for.
+
+    ``requires_python`` says where a release may be installed; the wheels say where pip
+    can install it without a compiler. numpy 1.26.4 declares ``>=3.9`` and ships wheels for
+    3.9-3.12 only. The list goes in the notice's ``detail``; whether a source distribution
+    backs the other versions picks the code. Yanked wheels are left out: pip skips them
+    while any live file fits. A pure (``py3-none``) or wheel-less release gets nothing.
+    """
+    if not isinstance(target, PyPITarget):
+        return None, ()
+    coverage = cpython_coverage(document.wheel_tags)
+    if coverage is None:
+        return None, ()
+    # A yanked sdist still builds an exact pin wherever no live file fits, as
+    # `_note_wheel_coverage` counts it, so it backs the other versions too.
+    builds_from_source = document.has_sdist or document.has_yanked_sdist
+    fallback = (
+        "other CPython versions build it from the source distribution."
+        if builds_from_source
+        else "no source distribution is published for other CPython versions."
+    )
+    evidence = _wheels_evidence(
+        document,
+        target,
+        f"The wheels {target.name} {target.version} publishes are built for CPython "
+        f"{coverage.render()}; {fallback}",
+    )
+    if evidence is None:
+        return None, ()
+    code: NoticeCode = (
+        "wheels_built_for_cpython"
+        if builds_from_source
+        else "wheels_built_for_cpython_only"
+    )
+    return Notice(code=code, evidence_ids=(evidence.id,), detail=coverage.render()), (
+        evidence,
+    )
+
+
+def _note_wheel_coverage(
+    verdict: Verdict, relation: ResolvedRelation, document: ReleaseDocument | None
+) -> tuple[Verdict, tuple[Evidence, ...]]:
+    """Say so when no published wheel can be installed on the runtime being asked about.
+
+    ``requires_python`` admitting CPython 3.13 is the release's declaration; whether pip
+    can install it there without a compiler depends on the wheels it actually ships.
+    numpy 1.26.4 declares ``>=3.9`` and publishes none for 3.13. The verdict stays about
+    the declaration, so only a notice is added, with the file listing as its evidence, and
+    only to an answer that weighed the declaration: an exclusion makes the wheels moot, and
+    a missing or unreadable release leaves nothing to add them to. A
+    release that ships no wheel at all (a pure source release) is left alone: building
+    from source is then its only path on every version, not a gap at this one.
+
+    Yanked files follow pip's rule for an exact pin: they are skipped while any file that
+    fits the interpreter is not yanked, and used when every such file is. So a live source
+    distribution outranks a yanked wheel, and a yanked wheel that fits is still installable
+    when nothing live fits.
+    """
+    runtime = relation.declared_about
+    if (
+        not (
+            isinstance(verdict, Supported)
+            or (
+                isinstance(verdict, Unknown)
+                and verdict.reason == "insufficient_evidence"
+            )
+        )
+        or document is None
+        or not (document.wheel_tags or document.yanked_wheel_tags)
+        or not isinstance(relation.declaring, PyPITarget)
+        or not isinstance(runtime, PythonRuntimeTarget)
+    ):
+        return verdict, ()
+    release = versions.release_tuple(runtime.version)
+    if len(release) < 2:
+        return verdict, ()
+    major, minor = release[0], release[1]
+    if fits_cpython(document.wheel_tags, major, minor):
+        return verdict, ()
+    if not document.has_sdist and fits_cpython(
+        document.yanked_wheel_tags, major, minor
+    ):
+        return verdict, ()
+    builds_from_source = document.has_sdist or document.has_yanked_sdist
+    declaring = relation.declaring
+    fallback = (
+        "pip would have to build it from the source distribution."
+        if builds_from_source
+        else "no source distribution is published either, so pip has nothing to install."
+    )
+    evidence = _wheels_evidence(
+        document,
+        declaring,
+        f"None of the wheels {declaring.name} {declaring.version} publishes is built "
+        f"for CPython {major}.{minor}; {fallback}",
+    )
+    if evidence is None or any(item.id == evidence.id for item in document.evidence):
+        return verdict, ()
+    code: NoticeCode = (
+        "no_wheel_for_runtime" if builds_from_source else "no_distribution_for_runtime"
+    )
+    notice = Notice(code=code, evidence_ids=(evidence.id,))
+    return _with_notice(verdict, notice), (evidence,)
+
+
+def _note_aliased_copy(
+    verdict: Verdict,
+    relation: ResolvedRelation,
+    document: ReleaseDocument | None,
+    *,
+    taken: set[EvidenceId],
+) -> tuple[Verdict, tuple[Evidence, ...]]:
+    """Say so when the subject also installs the counterpart under another name.
+
+    @isaacs/cliui 8.0.2 requires ``string-width`` ``^5.1.2`` and also declares
+    ``"string-width-cjs": "npm:string-width@^4.2.0"``. Asked about string-width 4.2.3, the
+    gate on the name ``string-width`` decides, so the verdict stays ``unsupported``; the
+    aliased copy lives in its own folder and the package reaches it only by the alias. It is
+    reported with its evidence so the caller sees why 4.x still ends up installed, and is
+    never evaluated: no import of ``string-width`` resolves to it.
+
+    ``taken`` holds the ids of evidence other notices already brought in. The counterpart's
+    own declarations use the same id scheme, so an alias named like one of them is left
+    out rather than allowed to overwrite the other notice's source.
+    """
+    if (
+        document is None
+        or not isinstance(relation.declaring, NpmTarget)
+        or not isinstance(relation.declared_about, NpmTarget)
+    ):
+        return verdict, ()
+    taken = taken | {item.id for item in document.evidence}
+    evidence = tuple(
+        alias.evidence
+        for alias in document.aliases
+        if alias.package == relation.declared_about.name
+        and alias.evidence.id not in taken
+    )
+    if not evidence:
+        return verdict, ()
+    notice = Notice(
+        code="counterpart_installed_under_alias",
+        evidence_ids=tuple(item.id for item in evidence),
+    )
+    return (
+        _with_notice(verdict, notice),
+        evidence,
+    )
+
+
+def _note_bundled_copy(
+    verdict: Verdict,
+    relation: ResolvedRelation,
+    document: ReleaseDocument | None,
+) -> tuple[Verdict, tuple[Evidence, ...]]:
+    """Say so when the subject ships its own copy of the counterpart.
+
+    npm 10.9.0 bundles ``semver``, so installing npm never resolves its ``^7.6.3`` range
+    against the registry: the copy packed at publish time is what runs. The range is still
+    the publisher's own statement and the verdict stands on it; the notice tells the caller
+    that another semver release would not be the one npm uses.
+    """
+    if (
+        document is None
+        or not isinstance(relation.declaring, NpmTarget)
+        or not isinstance(relation.declared_about, NpmTarget)
+    ):
+        return verdict, ()
+    evidence = tuple(
+        item.evidence
+        for item in document.bundled
+        if item.package == relation.declared_about.name
+    )
+    if not evidence:
+        return verdict, ()
+    notice = Notice(
+        code="counterpart_bundled", evidence_ids=tuple(item.id for item in evidence)
+    )
+    return (
+        _with_notice(verdict, notice),
+        evidence,
+    )
+
+
+def _note_platform_restriction(
+    verdict: Verdict, document: ReleaseDocument | None
+) -> tuple[Verdict, tuple[Evidence, ...]]:
+    """Say so when the release the verdict is about installs on some platforms only.
+
+    esbuild 0.24.0 requires ``@esbuild/linux-x64`` at ``0.24.0`` as an optional
+    dependency, and the verdict says the version fits. It does not say that npm installs
+    that package on Linux x64 alone, refusing it elsewhere or skipping it when optional,
+    which the package's own ``os`` and ``cpu`` fields state. The verdict stands.
+    """
+    if document is None or document.platform is None:
+        return verdict, ()
+    platform = document.platform
+    notice = Notice(
+        code="counterpart_platform_restricted",
+        evidence_ids=(platform.evidence.id,),
+        detail=platform.render(),
+    )
+    return (
+        _with_notice(verdict, notice),
+        (platform.evidence,),
+    )
+
+
+def _note_prerelease_exclusion(
+    verdict: Verdict,
+    relation: ResolvedRelation,
+    document: ReleaseDocument | None,
+) -> Verdict:
+    """Say so when npm's pre-release rule is the only thing that rejects the counterpart.
+
+    ``>=1.0.0`` rejects ``2.0.0-beta.1``: npm matches a pre-release only against a range
+    naming a pre-release of the same ``[major, minor, patch]``. The verdict stays
+    ``unsupported``, because that is what npm does, but without the notice the answer
+    reads as if the version number itself were out of range. The notice is added only
+    when every range the verdict cites would admit the release once pre-releases are
+    included; a range that rejects the number as well needs no such explanation.
+    """
+    if document is None or not isinstance(verdict, Unsupported):
+        return verdict
+    by_id = {item.id: item for item in document.evidence}
+    cited = [by_id.get(identifier) for identifier in verdict.verdict_evidence_ids]
+    version = relation.declared_about.version
+    if not all(
+        isinstance(item, VersionConstraintEvidence)
+        and versions.excluded_only_as_prerelease(item.expression, item.scheme, version)
+        for item in cited
+    ):
+        return verdict
+    notice = Notice(
+        code="counterpart_prerelease_excluded",
+        evidence_ids=verdict.verdict_evidence_ids,
+    )
+    return _with_notice(verdict, notice)
+
+
+NODE_RUNTIME: Final = TargetId(namespace="runtime", name=CanonicalName("node"))
+
+
+def _note_engines_node_mismatch(
+    verdict: Verdict,
+    relation: ResolvedRelation,
+    document: ReleaseDocument | None,
+) -> Verdict:
+    """Say what npm does when the Node.js release falls outside ``engines.node``.
+
+    ``engines.node`` is a support statement, so a Node.js outside it is not proven
+    incompatible and the answer stays open: eslint 9.17.0 states
+    ``^18.18.0 || ^20.9.0 || >=21.1.0`` and Node.js 18.17.0 is ``unknown``. npm still acts
+    on the range, though: it warns with EBADENGINE, and refuses under engine-strict. That
+    is an installer fact, not a compatibility verdict, so it is a notice on the statements
+    that leave the release out, matched with npm's own ``satisfies``.
+
+    npm's engine check (npm-install-checks ``checkEngine``) passes ``includePrerelease``,
+    unlike the dependency ranges ``versions.admits`` models, so it accepts
+    ``22.0.0-rc.1`` under ``>=18``. A pre-release Node.js is left without the notice
+    rather than judged by the wrong rule.
+    """
+    if (
+        document is None
+        or not isinstance(relation.declaring, NpmTarget)
+        or not isinstance(relation.declared_about, NodeRuntimeTarget)
+    ):
+        return verdict
+    version = relation.declared_about.version
+    if "-" in version.raw:
+        return verdict
+    outside = tuple(
+        claim.evidence_id
+        for claim in document.claims
+        if isinstance(claim, CompatibilityStatement)
+        and claim.declared_about == NODE_RUNTIME
+        and versions.admits(claim.expression, claim.scheme, version) is False
+    )
+    if not outside:
+        return verdict
+    notice = Notice(code="engines_node_mismatch", evidence_ids=outside)
+    return _with_notice(verdict, notice)
+
+
+def _note_engines_node_undeclared(
+    verdict: Verdict,
+    relation: ResolvedRelation,
+    document: ReleaseDocument | None,
+) -> Verdict:
+    """Say what npm does when the release declares no ``engines.node`` at all.
+
+    vue 3.5.13 has no ``engines`` field, so nothing relates it to any Node.js and the
+    answer is ``evidence_not_found``. That alone reads as "nothing could be read", when
+    the manifest was read and simply states no range: npm runs no Node.js version check
+    for such a release (``engines.npm`` is checked on its own and is not this), and the
+    publisher has said nothing about where it runs. The
+    notice carries no evidence id, because the point is the absence of a declaration.
+    """
+    if (
+        document is None
+        or not isinstance(verdict, Unknown)
+        or verdict.reason != "evidence_not_found"
+        or not isinstance(relation.declaring, NpmTarget)
+        or not isinstance(relation.declared_about, NodeRuntimeTarget)
+        or any(
+            isinstance(claim, CompatibilityStatement | InstallationGate)
+            and claim.declared_about == NODE_RUNTIME
+            for claim in document.claims
+        )
+    ):
+        return verdict
+    notice = Notice(code="engines_node_undeclared")
+    return _with_notice(verdict, notice)
+
+
+# Notices that already say which copy of the counterpart npm installs for the subject.
+_COPY_NOTICES: Final = frozenset(
+    {"counterpart_bundled", "counterpart_installed_under_alias"}
+)
+
+
+def _with_notice[V: Verdict](verdict: V, notice: Notice) -> V:
+    """``verdict`` with ``notice`` added, keeping the notices in their canonical order."""
+    return replace(verdict, notices=sorted_notices((*verdict.notices, notice)))
+
+
+def _cited_gates(
+    verdict: Unsupported, document: ReleaseDocument
+) -> tuple[InstallationGate, ...]:
+    """The installation gates an ``unsupported`` verdict rests on.
+
+    Empty when the verdict cites anything that is not one of ``document``'s gates, so a
+    note that describes how an installer treats those gates is never attached to an
+    exclusion that came from somewhere else.
+    """
+    gates = {
+        claim.evidence_id: claim
+        for claim in document.claims
+        if isinstance(claim, InstallationGate)
+    }
+    cited = tuple(gates.get(identifier) for identifier in verdict.verdict_evidence_ids)
+    return tuple(gate for gate in cited if gate is not None) if all(cited) else ()
+
+
+def _note_nested_copy(
+    verdict: Verdict,
+    relation: ResolvedRelation,
+    document: ReleaseDocument | None,
+) -> Verdict:
+    """Say so when npm can still install the counterpart beside a private copy.
+
+    express 4.21.0 lists ``debug`` 2.6.9 in ``dependencies``, so debug 4.3.4 is outside
+    its range and the verdict is ``unsupported``. But npm resolves such a range for express
+    alone: a project on debug 4.3.4 keeps it, and npm nests debug 2.6.9 under express. Only
+    a peer is shared with the project, so a peer conflict is the one npm refuses. The
+    verdict stays on the declared range; the notice tells the caller that the exclusion
+    means "not the copy express uses", not "cannot be installed together". It is added
+    only when every range the verdict cites is a ranged, non-peer npm dependency, and not
+    when the counterpart is bundled or installed under an alias, which
+    ``counterpart_bundled`` and ``counterpart_installed_under_alias`` already explain.
+    """
+    if (
+        document is None
+        or not isinstance(verdict, Unsupported)
+        or not isinstance(relation.declaring, NpmTarget)
+        or not isinstance(relation.declared_about, NpmTarget)
+        or any(notice.code in _COPY_NOTICES for notice in verdict.notices)
+    ):
+        return verdict
+    cited = _cited_gates(verdict, document)
+    if not cited or not all(not gate.peer and not gate.not_a_range for gate in cited):
+        return verdict
+    notice = Notice(
+        code="counterpart_nested_copy", evidence_ids=verdict.verdict_evidence_ids
+    )
+    return _with_notice(verdict, notice)
+
+
+def _note_peer_conflict(
+    verdict: Verdict,
+    relation: ResolvedRelation,
+    document: ReleaseDocument | None,
+) -> Verdict:
+    """Say so when the exclusion is a peer conflict npm refuses to install.
+
+    next 15.0.3 lists ``react`` in ``peerDependencies`` as ``^18.2.0 || 19.0.0-rc-…``, so
+    react 19.0.0 is ``unsupported``. Unlike a regular dependency, a peer is the project's
+    own copy, so npm cannot nest a second one: npm 7 and later stop the install with
+    ERESOLVE unless ``--legacy-peer-deps`` or ``--force`` is set. That holds for an
+    optional peer too, because npm checks an optional peer that is present. It is the
+    counterpart of ``counterpart_nested_copy`` and added only when every range the verdict
+    cites is a ranged npm peer, and not when the counterpart is bundled or installed
+    under an alias, which the notices in ``_COPY_NOTICES`` already explain.
+    """
+    if (
+        document is None
+        or not isinstance(verdict, Unsupported)
+        or not isinstance(relation.declaring, NpmTarget)
+        or not isinstance(relation.declared_about, NpmTarget)
+        or any(notice.code in _COPY_NOTICES for notice in verdict.notices)
+    ):
+        return verdict
+    cited = _cited_gates(verdict, document)
+    if not cited or not all(gate.peer and not gate.not_a_range for gate in cited):
+        return verdict
+    notice = Notice(
+        code="counterpart_peer_conflict", evidence_ids=verdict.verdict_evidence_ids
+    )
+    return _with_notice(verdict, notice)
+
+
+def _note_resolution_conflict(
+    verdict: Verdict,
+    relation: ResolvedRelation,
+    document: ReleaseDocument | None,
+) -> Verdict:
+    """Say so when a Requires-Dist exclusion means pip and uv cannot resolve the pair.
+
+    tensorflow 2.18.0 requires ``numpy<2.1.0,>=1.26.0``, so numpy 2.1.0 is ``unsupported``.
+    A Python environment holds one copy of each distribution, so unlike npm there is no
+    nested copy to fall back on: pip's resolver (20.3 and later) stops with
+    ResolutionImpossible and uv finds no solution when both are pinned. The note is the
+    PyPI counterpart of ``counterpart_peer_conflict`` and is added only when every range
+    the verdict cites is a Requires-Dist gate of the subject.
+    """
+    if (
+        document is None
+        or not isinstance(verdict, Unsupported)
+        or not isinstance(relation.declaring, PyPITarget)
+        or not isinstance(relation.declared_about, PyPITarget)
+    ):
+        return verdict
+    cited = _cited_gates(verdict, document)
+    if not cited or any(gate.not_a_range for gate in cited):
+        return verdict
+    notice = Notice(
+        code="counterpart_resolution_conflict",
+        evidence_ids=verdict.verdict_evidence_ids,
+    )
+    return _with_notice(verdict, notice)
+
+
+def _note_pip_skip(
+    verdict: Verdict,
+    relation: ResolvedRelation,
+    document: ReleaseDocument | None,
+) -> Verdict:
+    """Say what pip does with a release whose Requires-Python excludes the runtime.
+
+    numpy 1.26.4 declares ``Requires-Python: >=3.9,<3.13``, so CPython 3.13.0 is
+    ``unsupported``. pip enforces that field before it looks at any file: a pinned
+    install finds no matching distribution, and an unpinned one picks the newest release
+    whose Requires-Python admits the interpreter *and* that has a file pip can install
+    there; a wheel-only release built for other CPythons is skipped as well. Both are
+    what a caller asking "can I use this release" next needs to know. Added only when
+    every range the verdict cites is the subject's own Requires-Python gate.
+    """
+    if (
+        document is None
+        or not isinstance(verdict, Unsupported)
+        or not isinstance(relation.declaring, PyPITarget)
+        or not isinstance(relation.declared_about, PythonRuntimeTarget)
+    ):
+        return verdict
+    if not _cited_gates(verdict, document):
+        return verdict
+    notice = Notice(code="pip_skips_release", evidence_ids=verdict.verdict_evidence_ids)
+    return _with_notice(verdict, notice)
+
+
+def _note_unranged_optional_peer(
+    verdict: Verdict,
+    relation: ResolvedRelation,
+    document: ReleaseDocument | None,
+) -> tuple[Verdict, tuple[Evidence, ...]]:
+    """Say so when the subject names the counterpart only as a rangeless optional peer.
+
+    typescript-eslint 8.15.0 against typescript stays ``no_declared_relationship``: the name sits
+    in ``peerDependenciesMeta`` alone, which npm never turns into a version check. Only that
+    answer gets the notice; any other verdict already rests on a real declaration.
+    """
+    if (
+        document is None
+        or not isinstance(verdict, Unknown)
+        or verdict.reason != "no_declared_relationship"
+        or not isinstance(relation.declared_about, NpmTarget)
+    ):
+        return verdict, ()
+    evidence = tuple(
+        peer.evidence
+        for peer in document.unranged_optional_peers
+        if peer.package == relation.declared_about.name
+    )
+    if not evidence:
+        return verdict, ()
+    notice = Notice(
+        code="counterpart_optional_peer_without_range",
+        evidence_ids=tuple(item.id for item in evidence),
+    )
+    return (
+        _with_notice(verdict, notice),
+        evidence,
+    )
+
+
+def _note_dev_dependency(
+    verdict: Verdict,
+    relation: ResolvedRelation,
+    document: ReleaseDocument | None,
+) -> tuple[Verdict, tuple[Evidence, ...]]:
+    """Say so when the subject names the counterpart in ``devDependencies``.
+
+    A library that builds with typescript lists it there and nowhere else, so asking it
+    about typescript stays ``no_declared_relationship``: npm installs development
+    dependencies only for the package's own checkout, never for a project that depends on
+    it. The notice carries the range as written, which tells the caller what the publisher
+    developed against without passing it off as a requirement. Only that answer gets it;
+    any other verdict already rests on a real declaration.
+    """
+    if (
+        document is None
+        or not isinstance(verdict, Unknown)
+        or verdict.reason != "no_declared_relationship"
+        or not isinstance(relation.declared_about, NpmTarget)
+    ):
+        return verdict, ()
+    entry = next(
+        (
+            item
+            for item in document.dev_dependencies
+            if item.package == relation.declared_about.name
+        ),
+        None,
+    )
+    if entry is None:
+        return verdict, ()
+    notice = Notice(
+        code="counterpart_dev_dependency",
+        evidence_ids=(entry.evidence.id,),
+        detail=entry.expression,
+    )
+    return (
+        _with_notice(verdict, notice),
+        (entry.evidence,),
+    )
+
+
+def looks_for_reverse_declaration(verdict: Verdict) -> bool:
+    return isinstance(verdict, Unknown) and verdict.reason in (
+        "no_declared_relationship",
+        "evidence_not_found",
+    )
+
+
+def _note_reverse_declaration(
+    verdict: Verdict,
+    relation: ResolvedRelation,
+    declaring: ReleaseDocument | None,
+    document: ReleaseDocument | None,
+) -> tuple[Verdict, tuple[Evidence, ...]]:
+    """Say so when the counterpart declares the edge the subject does not.
+
+    A dependency rule is directional: ``react -> react-dom`` asks what react declares, and
+    react declares nothing about react-dom, so the answer stays ``no_declared_relationship``.
+    But react-dom's own manifest, already read to confirm the release exists, names react
+    as a peer - the declaration the caller most likely meant to ask about. It is reported
+    as a notice with that evidence and never evaluated here: reading it would answer the
+    other question, which the caller has to ask by swapping the arguments. The same holds
+    when the subject's dependency list was never recorded (numpy 2.1.0 on PyPI): nothing
+    was seen on its side, and pandas's requirement on numpy is still the other question.
+    """
+    if not looks_for_reverse_declaration(verdict):
+        return verdict, ()
+    if document is None:
+        return verdict, ()
+    claims = [
+        claim
+        for claim in select_claims(document, TargetId.of(relation.declaring))
+        if isinstance(claim, InstallationGate)
+    ]
+    if not claims:
+        return verdict, ()
+    wanted = {claim.evidence_id for claim in claims}
+    taken = {item.id for item in declaring.evidence} if declaring is not None else set()
+    evidence = tuple(item for item in document.evidence if item.id in wanted)
+    # An id the declaring document already uses would make two catalogue entries share
+    # it; the notice is a pointer, so it is left out rather than allowed to blur them.
+    if not evidence or any(item.id in taken for item in evidence):
+        return verdict, ()
+    notice = Notice(
+        code="counterpart_declares_subject",
+        evidence_ids=tuple(item.id for item in evidence),
+    )
+    return (
+        _with_notice(verdict, notice),
+        evidence,
+    )
+
+
+def annotate(
+    verdict: Verdict,
+    relation: ResolvedRelation,
+    declaring: ReleaseDocument | None,
+    declared: ReleaseDocument | None,
+) -> tuple[Verdict, tuple[Evidence, ...]]:
+    """Add every notice a decided verdict carries, with the evidence those notices cite.
+
+    The notices never move the decision; each explains what an installer does with the
+    declaration the verdict was computed from, or names a declaration next to it. They run
+    in a fixed order because some read what an earlier one added: the nested-copy and
+    peer-conflict notes stay silent once a bundled or aliased copy has been named.
+    """
+    verdict, reverse_evidence = _note_reverse_declaration(
+        verdict, relation, declaring, declared
+    )
+    verdict = _note_runtime_lookalike(verdict, relation)
+    verdict = _note_same_package(verdict, relation)
+    verdict = _note_engines_node_mismatch(verdict, relation, declaring)
+    verdict = _note_engines_node_undeclared(verdict, relation, declaring)
+    verdict, wheel_evidence = _note_wheel_coverage(verdict, relation, declaring)
+    verdict, alias_evidence = _note_aliased_copy(
+        verdict,
+        relation,
+        declaring,
+        taken={item.id for item in (*reverse_evidence, *wheel_evidence)},
+    )
+    verdict, peer_evidence = _note_unranged_optional_peer(verdict, relation, declaring)
+    verdict, dev_evidence = _note_dev_dependency(verdict, relation, declaring)
+    verdict, bundled_evidence = _note_bundled_copy(verdict, relation, declaring)
+    verdict = _note_prerelease_exclusion(verdict, relation, declaring)
+    verdict = _note_nested_copy(verdict, relation, declaring)
+    verdict = _note_peer_conflict(verdict, relation, declaring)
+    verdict = _note_resolution_conflict(verdict, relation, declaring)
+    verdict = _note_pip_skip(verdict, relation, declaring)
+    verdict, platform_evidence = _note_platform_restriction(verdict, declared)
+    return verdict, (
+        *reverse_evidence,
+        *wheel_evidence,
+        *alias_evidence,
+        *peer_evidence,
+        *dev_evidence,
+        *bundled_evidence,
+        *platform_evidence,
+    )
