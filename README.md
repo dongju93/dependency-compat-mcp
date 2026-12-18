@@ -134,7 +134,7 @@ docker run --rm -p 8080:8080 dependency-compat-mcp \
 | `unsupported` | 정확한 버전 조합을 배제하는 명시적 근거가 있음 |
 | `unknown`     | 현재 근거로 어느 쪽도 증명할 수 없음           |
 
-`supported`나 `unsupported`일 때 `summary` 끝에는 판정 근거가 된 선언 범위를 `Declared range: …` 문장으로 그대로 옮겨 적습니다. 근거 목록을 열지 않아도 어떤 범위 때문에 그런 판정이 나왔는지 알 수 있고, 같은 범위는 한 번만 적습니다. 버전 지정 없이 이름만 적힌 요구(`Requires-Dist: setuptools`)는 "Declared range: none; the requirement names no version specifier."으로 적습니다. `unknown`일 때는 범위를 적지 않습니다.
+`supported`나 `unsupported`일 때 `summary` 끝에는 판정 근거가 된 선언 범위를 `Declared range: …` 문장으로 그대로 옮겨 적습니다. 근거 목록을 열지 않아도 어떤 범위 때문에 그런 판정이 나왔는지 알 수 있고, 같은 범위는 한 번만 적습니다. 서로 다른 범위가 여럿이면(예: pandas 2.2.3이 `python_version`별로 나눠 적은 numpy 요구) `Declared ranges: >=1.22.4; >=1.23.2; >=1.26.0.`처럼 한 문장에 모읍니다. 버전 지정 없이 이름만 적힌 요구(`Requires-Dist: setuptools`)는 "Declared range: none; the requirement names no version specifier."으로 적습니다. `unknown`일 때는 판정 이유를 설명하는 첫 원인이 범위 자체에 관한 것(`open_upper_bound`, `release_order_unavailable`, `stale_lower_bound`, `lifecycle_unavailable`, `claim_outside_range`)일 때만 그 범위를 같은 방식으로 적습니다. 예를 들어 eslint 9.15.0 × Node.js 21.0.0은 `Declared range: ^18.18.0 || ^20.9.0 || >=21.1.0.`으로 21.0.0이 빠진 범위를 보여 줍니다. URL·태그로 선언된 경우(`declared_without_range`)와 읽을 수 없는 범위(`uncomparable_claim`)는 적지 않습니다.
 
 서버의 응답 자료형은 `supported`와 `unsupported` 판정에 직접 근거가 **적어도 하나** 포함되도록 강제합니다. `verdict_evidence_ids`에는 `evidence` 목록 중 판정을 직접 뒷받침하는 항목의 `id`가 들어갑니다. `unknown`은 도구 실행 실패가 아니라 현재 근거만으로 결론을 낼 수 없다는 정상적인 판정입니다. `unknown` 응답에는 결론을 막은 원인과 추가로 확인할 자료가 정해진 코드 값으로 들어갑니다.
 
