@@ -124,6 +124,7 @@ from dependency_compat_mcp.domain.relations import (
 )
 from dependency_compat_mcp.domain.summaries import summarise_context, summarise_verdict
 from dependency_compat_mcp.domain.targets import (
+    CanonicalName,
     NodeRuntimeTarget,
     NpmTarget,
     PyPITarget,
@@ -1511,6 +1512,23 @@ def _note_prerelease_exclusion(
     return replace(verdict, notices=sorted_notices((*verdict.notices, notice)))
 
 
+_NODE_RUNTIME: Final = TargetId(namespace="runtime", name=CanonicalName("node"))
+
+
+def _statement_explanation(statement: CompatibilityStatement) -> str:
+    """Say what a publisher's support statement is and what the installer does with it."""
+    if statement.declared_about == _NODE_RUNTIME:
+        return (
+            "Declared in engines.node by the release metadata: npm warns on a Node.js "
+            "outside the range but still installs unless engine-strict is set."
+        )
+    return (
+        "Declared as a supported range."
+        if statement.stance == "supports"
+        else "Declared as an excluded range."
+    )
+
+
 # Notices that already say which copy of the counterpart npm installs for the subject.
 _COPY_NOTICES: Final = frozenset(
     {"counterpart_bundled", "counterpart_installed_under_alias"}
@@ -1859,9 +1877,15 @@ def _claim_to_constraint(
                     "copy within this range for this package, nested under it when the "
                     "project uses a release outside the range."
                 )
+            elif claim.declared_about.namespace == "runtime":
+                explanation = (
+                    "Declared as Requires-Python by the release metadata: pip does not "
+                    "install this release on a Python outside the range."
+                )
             else:
                 explanation = (
-                    "Declared as a required constraint by the release metadata."
+                    "Declared as Requires-Dist by the release metadata: pip installs "
+                    "one copy for the whole environment, which must satisfy this range."
                 )
             if condition is not None:
                 explanation += f" Conditional on: {condition.expression}"
@@ -1888,11 +1912,7 @@ def _claim_to_constraint(
                     # A support statement carries no PEP 508 marker: `engines.node` is a
                     # bare range, not one guarded by an environment.
                     condition=None,
-                    explanation=(
-                        "Declared as a supported range."
-                        if stance == "supports"
-                        else "Declared as an excluded range."
-                    ),
+                    explanation=_statement_explanation(claim),
                     evidence_ids=(claim.evidence_id,),
                 ),
                 (False, False),
