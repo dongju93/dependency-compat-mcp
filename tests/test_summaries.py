@@ -82,6 +82,7 @@ EXPECTED_TEMPLATES: tuple[str, ...] = (
     " Declared range: {expression}.",
     " Declared range: none; the requirement names no version specifier.",
     " Declared ranges: {expressions}.",
+    "{range} where {marker}",
     " {declared_about} is a pre-release; its version number is within the range, but npm "
     "matches a pre-release only against a range that names a pre-release of the same "
     "major.minor.patch.",
@@ -220,7 +221,9 @@ def test_unsupported_summary_counts_the_verdict_evidence() -> None:
     assert "via requires_dist" in summary
 
 
-def _range(identifier: str, expression: str) -> VersionConstraintEvidence:
+def _range(
+    identifier: str, expression: str, marker: str | None = None
+) -> VersionConstraintEvidence:
     return VersionConstraintEvidence(
         id=identifier,
         tier="A",
@@ -231,6 +234,7 @@ def _range(identifier: str, expression: str) -> VersionConstraintEvidence:
         expression=expression,
         scheme="pep440",
         provenance=Fetched(retrieved_at=datetime(2026, 8, 12, tzinfo=UTC)),
+        marker=marker,
     )
 
 
@@ -290,6 +294,55 @@ def test_several_distinct_ranges_share_one_sentence() -> None:
     )
     assert summary.endswith(" Declared ranges: >=1.22.4; none.")
     assert "Declared range:" not in summary
+
+
+def test_each_listed_range_names_the_marker_that_guards_it() -> None:
+    """pandas 2.2.3's numpy ranges each apply to one span of Python versions."""
+    summary = summarise_verdict(
+        Supported(
+            verdict_evidence_ids=("ev-1", "ev-2", "ev-3"), notices=(), limitations=()
+        ),
+        DIST_RELATION,
+        evidence=(
+            _range("ev-1", ">=1.22.4", 'python_version < "3.11"'),
+            _range("ev-2", ">=1.23.2", 'python_version == "3.11"'),
+            _range("ev-3", ">=1.26.0", 'python_version >= "3.12"'),
+        ),
+    )
+    assert summary.endswith(
+        ' Declared ranges: >=1.22.4 where python_version < "3.11"; >=1.23.2 where '
+        'python_version == "3.11"; >=1.26.0 where python_version >= "3.12".'
+    )
+
+
+def test_a_range_under_no_marker_or_several_is_listed_bare() -> None:
+    summary = summarise_verdict(
+        Supported(
+            verdict_evidence_ids=("ev-1", "ev-2", "ev-3", "ev-4"),
+            notices=(),
+            limitations=(),
+        ),
+        DIST_RELATION,
+        evidence=(
+            _range("ev-1", ">=1", 'python_version < "3.11"'),
+            _range("ev-2", ">=1", 'python_version >= "3.13"'),
+            _range("ev-3", ">=2"),
+            _range("ev-4", "", 'sys_platform == "win32"'),
+        ),
+    )
+    assert summary.endswith(
+        ' Declared ranges: >=1; >=2; none where sys_platform == "win32".'
+    )
+
+
+def test_a_single_range_is_quoted_without_its_marker() -> None:
+    """One range is the whole answer; the marker stays in the evidence."""
+    summary = summarise_verdict(
+        Supported(verdict_evidence_ids=("ev-1",), notices=(), limitations=()),
+        DIST_RELATION,
+        evidence=(_range("ev-1", ">=1.26.0", 'python_version >= "3.12"'),),
+    )
+    assert summary.endswith(" Declared range: >=1.26.0.")
 
 
 def test_an_unknown_verdict_quotes_no_range() -> None:
@@ -806,6 +859,7 @@ def _template_skeletons() -> set[str]:
                 suggestion="requires_dist",
                 expressions='sys_platform == "win32"',
                 range='sys_platform == "win32"',
+                marker='sys_platform == "win32"',
                 source="pypi_json",
                 failure="the request timed out",
             )
