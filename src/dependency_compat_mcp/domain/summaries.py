@@ -329,6 +329,13 @@ _PEER_CONFLICT: Final = (
     "npm 7 and later stop the install with ERESOLVE when the project depends on "
     "{declared_about} directly, unless --legacy-peer-deps or --force is set."
 )
+# Appended to `unsupported` when every cited range is a Requires-Dist gate: an environment
+# holds one copy of each distribution, so the exclusion is one a resolver refuses.
+_RESOLUTION_CONFLICT: Final = (
+    " A Python environment holds one copy of {package}, so pip and uv cannot install "
+    "{declaring} together with {declared_about}; pip 20.3 and later stop with "
+    "ResolutionImpossible."
+)
 # Appended to `no_declared_relationship` when the subject names the counterpart only in
 # `peerDependenciesMeta`: "no relationship" alone would hide that the publisher mentions it.
 _OPTIONAL_PEER_WITHOUT_RANGE: Final = (
@@ -449,6 +456,7 @@ TEMPLATES: Final[tuple[str, ...]] = (
     _PRERELEASE_EXCLUDED,
     _NESTED_COPY,
     _PEER_CONFLICT,
+    _RESOLUTION_CONFLICT,
     _RELEASE_NOT_FOUND,
     _DECLARING_NOT_FOUND,
     _DECLARED_ABOUT_NOT_FOUND,
@@ -935,6 +943,14 @@ def _resolved_summary(
         )
     if any(notice.code == "counterpart_peer_conflict" for notice in verdict.notices):
         summary += _PEER_CONFLICT.format(
+            declaring=declaring,
+            package=name_of(relation.declared_about),
+            declared_about=declared_about,
+        )
+    if any(
+        notice.code == "counterpart_resolution_conflict" for notice in verdict.notices
+    ):
+        summary += _RESOLUTION_CONFLICT.format(
             declaring=declaring,
             package=name_of(relation.declared_about),
             declared_about=declared_about,

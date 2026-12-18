@@ -708,6 +708,55 @@ def test_a_reversed_question_is_answered_and_says_so() -> None:
     assert result["subject"]["namespace"] == "runtime"
 
 
+def _requirement_check(requirement: str, version: str) -> dict[str, Any]:
+    fetcher = FakeFetcher(
+        payloads={
+            pypi_url("app", "1.0"): pypi_release(
+                "app", "1.0", requires_dist=[requirement]
+            ),
+            pypi_url("library", version): pypi_release(
+                "library", version, requires_dist=[]
+            ),
+        }
+    )
+    return _check(
+        build_service(fetcher), ("pypi", "app", "1.0"), ("pypi", "library", version)
+    )
+
+
+def test_an_excluding_requirement_is_a_conflict_pip_refuses() -> None:
+    """One environment holds one copy, so there is no nested copy to fall back on."""
+    result = _requirement_check("library<2.1,>=1.26", "2.1")
+
+    assert result["verdict"] == "unsupported"
+    (notice,) = result["notices"]
+    assert notice["code"] == "counterpart_resolution_conflict"
+    assert notice["evidence_ids"] == result["verdict_evidence_ids"]
+    assert result["summary"].endswith(
+        " Declared range: <2.1,>=1.26. A Python environment holds one copy of library, "
+        "so pip and uv cannot install pypi:app 1.0 together with pypi:library 2.1; pip "
+        "20.3 and later stop with ResolutionImpossible."
+    )
+
+
+def test_a_satisfied_requirement_gets_no_resolution_conflict_notice() -> None:
+    result = _requirement_check("library<2.1,>=1.26", "2.0")
+
+    assert result["verdict"] == "supported"
+    assert result["notices"] == []
+
+
+def test_a_conditional_exclusion_gets_no_resolution_conflict_notice() -> None:
+    """Under an extra the requirement may never apply, so nothing is refused yet."""
+    result = _requirement_check('library<2.1; extra == "fast"', "2.1")
+
+    assert result["verdict"] == "unknown"
+    assert all(
+        notice["code"] != "counterpart_resolution_conflict"
+        for notice in result["notices"]
+    )
+
+
 def test_a_directional_rule_is_never_flipped() -> None:
     """`A -> B` and `B -> A` read different declarations and may disagree."""
     fetcher = FakeFetcher(
@@ -1496,7 +1545,7 @@ def test_a_core_metadata_requirement_can_exclude_the_counterpart() -> None:
     )
 
     assert result["verdict"] == "unsupported"
-    assert result["summary"].endswith("Declared range: <2.")
+    assert "Declared range: <2." in result["summary"]
 
 
 def test_core_metadata_with_no_requirement_is_no_relationship() -> None:
