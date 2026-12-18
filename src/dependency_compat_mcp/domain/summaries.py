@@ -347,8 +347,8 @@ _PIP_SKIPS_RELEASE: Final = (
 # Appended to `evidence_not_found` when the npm release has no engines.node: the manifest
 # was read, and the absence itself decides what npm does.
 _ENGINES_NODE_UNDECLARED: Final = (
-    " {declaring} declares no engines.node range, so npm installs it on any Node.js "
-    "without a warning; its publisher states nothing about which versions it runs on."
+    " {declaring} declares no engines.node range, so npm checks no Node.js version "
+    "when installing it; its publisher states nothing about which versions it runs on."
 )
 # Appended to `no_declared_relationship` when the subject names the counterpart only in
 # `peerDependenciesMeta`: "no relationship" alone would hide that the publisher mentions it.

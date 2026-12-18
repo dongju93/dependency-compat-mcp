@@ -1797,8 +1797,9 @@ def _note_engines_node_undeclared(
 
     vue 3.5.13 has no ``engines`` field, so nothing relates it to any Node.js and the
     answer is ``evidence_not_found``. That alone reads as "nothing could be read", when
-    the manifest was read and simply states no range: npm installs such a release on every
-    Node.js without a warning, and the publisher has said nothing about where it runs. The
+    the manifest was read and simply states no range: npm runs no Node.js version check
+    for such a release (``engines.npm`` is checked on its own and is not this), and the
+    publisher has said nothing about where it runs. The
     notice carries no evidence id, because the point is the absence of a declaration.
     """
     document = declaring_side.document

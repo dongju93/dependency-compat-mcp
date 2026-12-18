@@ -2696,8 +2696,8 @@ def test_a_release_without_engines_node_says_npm_installs_it_anywhere(
     assert notice["evidence_ids"] == []
     assert result["summary"] == (
         "No source relating npm:vue 3.5.13 to runtime:node 22.17.0 was found. "
-        "npm:vue 3.5.13 declares no engines.node range, so npm installs it on any "
-        "Node.js without a warning; its publisher states nothing about which versions "
+        "npm:vue 3.5.13 declares no engines.node range, so npm checks no Node.js "
+        "version when installing it; its publisher states nothing about which versions "
         "it runs on."
     )
 
