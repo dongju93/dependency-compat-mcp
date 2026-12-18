@@ -777,7 +777,7 @@ def test_platform_fields_are_read_as_npm_reads_them() -> None:
     payload = load("npm_sample_package.json")["versions"]["4.19.2"]
     payload["os"] = "linux"
     payload["cpu"] = ["x64", "!ia32", "x64; rm -rf /", 7]
-    payload["libc"] = ["any"]
+    payload["libc"] = None
     document = parse_manifest(npm_target(), payload, retrieved_at=RETRIEVED_AT)
     assert isinstance(document, ReleaseDocument)
 
@@ -803,3 +803,15 @@ def test_a_field_that_restricts_nothing_gives_no_platform(value: object) -> None
     document = parse_manifest(npm_target(), payload, retrieved_at=RETRIEVED_AT)
     assert isinstance(document, ReleaseDocument)
     assert document.platform is None
+
+
+@pytest.mark.parametrize("value", [["any"], [], "glibc!"])
+def test_any_libc_field_still_needs_linux(value: object) -> None:
+    """npm fails a libc field, even ``["any"]``, wherever it detects no libc."""
+    payload = load("npm_sample_package.json")["versions"]["4.19.2"]
+    payload["libc"] = value
+    document = parse_manifest(npm_target(), payload, retrieved_at=RETRIEVED_AT)
+    assert isinstance(document, ReleaseDocument)
+    assert document.platform is not None
+    assert document.platform.libc == ("any",)
+    assert document.platform.render() == "libc: any"

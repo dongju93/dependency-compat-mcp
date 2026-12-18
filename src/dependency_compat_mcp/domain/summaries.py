@@ -1049,15 +1049,23 @@ def _render_platforms(detail: str) -> str:
     """``os: darwin, linux; cpu: !ia32`` -> ``os darwin or linux and cpu other than ia32``.
 
     npm rejects a platform a negated entry names, and when a field lists any plain entry,
-    every platform it does not list; so the plain entries alone say where it installs.
+    every platform it does not list; so the plain entries a negation does not cancel say
+    where it installs. ``libc: any`` still needs Linux, where npm can detect the libc.
     """
     parts: list[str] = []
     for field in detail.split("; "):
         name, _, raw = field.partition(": ")
         entries = raw.split(", ")
-        allowed = [entry for entry in entries if not entry.startswith("!")]
-        if allowed:
+        excluded = [entry[1:] for entry in entries if entry.startswith("!")]
+        listed = [entry for entry in entries if not entry.startswith("!")]
+        # A negated entry wins over a plain one naming the same platform.
+        allowed = [entry for entry in listed if entry not in excluded]
+        if name == "libc" and allowed == ["any"]:
+            parts.append("Linux with any libc")
+        elif allowed:
             parts.append(f"{name} {_join(allowed, 'or')}")
+        elif listed:
+            parts.append(f"no {name} it lists, since it also excludes each one")
         else:
             parts.append(f"{name} other than {_join([e[1:] for e in entries], 'and')}")
     return _join(parts, "and")

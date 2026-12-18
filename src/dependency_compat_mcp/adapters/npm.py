@@ -597,11 +597,19 @@ def _platform(
 
     npm reads each as a list, accepts a lone string as a one-entry list, and treats a list
     whose only entry is ``any`` as no restriction (``npm-install-checks``). Entries that are
-    not platform names are dropped, and a field left empty restricts nothing.
+    not platform names are dropped, and an ``os`` or ``cpu`` field left empty restricts
+    nothing. A ``libc`` field always restricts to Linux, so it is kept as ``any`` then.
     """
     fields = {
         key: _platform_entries(manifest.get(key)) for key in ("os", "cpu", "libc")
     }
+    raw_libc = manifest.get("libc")
+    if not fields["libc"] and (
+        isinstance(raw_libc, list) or (isinstance(raw_libc, str) and raw_libc)
+    ):
+        # Unlike `os` and `cpu`, any `libc` field fails where npm detects no C library,
+        # which is everywhere but Linux - `["any"]` included (`checkPlatform`).
+        fields["libc"] = ("any",)
     if not any(fields.values()):
         return None
     listed = "; ".join(

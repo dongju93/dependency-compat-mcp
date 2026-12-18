@@ -998,6 +998,9 @@ def test_every_generated_verdict_summary_instantiates_a_pinned_template() -> Non
         ("os: darwin, linux", "os darwin or linux"),
         ("os: !win32, !aix", "os other than win32 and aix"),
         ("os: linux, !android; cpu: !ia32", "os linux and cpu other than ia32"),
+        ("os: linux, darwin, !darwin", "os linux"),
+        ("os: darwin, !darwin", "no os it lists, since it also excludes each one"),
+        ("libc: any", "Linux with any libc"),
     ],
 )
 def test_context_names_the_platforms_an_npm_release_installs_on(
