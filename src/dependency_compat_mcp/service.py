@@ -360,6 +360,16 @@ class CompatibilityService:
                 # limitation like every other one; the decision itself cannot move,
                 # because no claim or fact changed.
                 verdict = self._evaluate(relation, declaring_side, declared_side)
+        if isinstance(verdict, Unknown) and verdict.reason == "release_not_found":
+            # The caller's next move is to correct an argument, and the summary alone
+            # cannot say whether the version or the whole package name is wrong.
+            declaring_side, declared_side, missing = await self._look_up_missing(
+                relation, declaring_side, declared_side, deadline
+            )
+            verdict = self._evaluate(relation, declaring_side, declared_side)
+            verdict = replace(
+                verdict, notices=sorted_notices((*verdict.notices, *missing))
+            )
         verdict, reverse_evidence = _note_reverse_declaration(
             verdict, relation, declaring_side, declared_side
         )
@@ -520,6 +530,97 @@ class CompatibilityService:
                 )
             case _:
                 assert_never(lookup)
+
+    async def _look_up_missing(
+        self,
+        relation: ResolvedRelation,
+        declaring_side: _Collected,
+        declared_side: _Collected,
+        deadline: float,
+    ) -> tuple[_Collected, _Collected, tuple[Notice, ...]]:
+        """Read the registry's latest release for each package whose release was not found.
+
+        A 404 there means the registry has no package by that name at all; an answer means
+        the package exists and only the version is wrong, and names the release to try.
+        Optional like every other pointer: it runs inside what is left of the call's
+        budget, a failure only leaves the notice out, and the verdict stays
+        ``release_not_found`` either way.
+        """
+        sides: tuple[tuple[LookupRole, Target, _Collected], ...] = (
+            ("declaring", relation.declaring, declaring_side),
+            ("declared_about", relation.declared_about, declared_side),
+        )
+        missing: list[tuple[LookupRole, PyPITarget | NpmTarget, _Collected]] = [
+            (role, target, side)
+            for role, target, side in sides
+            if not side.found and isinstance(target, PyPITarget | NpmTarget)
+        ]
+        if not missing:
+            return declaring_side, declared_side, ()
+
+        async def look_up(target: PyPITarget | NpmTarget) -> LatestReleaseLookup:
+            try:
+                async with asyncio.timeout_at(deadline):
+                    return await self._latest_lookup(target)
+            except TimeoutError:
+                return LatestReleaseFailed(detail="timeout")
+
+        lookups = await asyncio.gather(*(look_up(target) for _, target, _ in missing))
+        updated: dict[LookupRole, _Collected] = {
+            "declaring": declaring_side,
+            "declared_about": declared_side,
+        }
+        notices: list[Notice] = []
+        for (role, target, side), lookup in zip(missing, lookups, strict=True):
+            is_subject = target == relation.subject
+            version_code: NoticeCode = (
+                "subject_version_not_found"
+                if is_subject
+                else "counterpart_version_not_found"
+            )
+            package_code: NoticeCode = (
+                "subject_package_not_found"
+                if is_subject
+                else "counterpart_package_not_found"
+            )
+            source = (
+                self.pypi.latest_source_id
+                if isinstance(target, PyPITarget)
+                else self.npm.latest_source_id
+            )
+            match lookup:
+                case LatestRelease(version=version):
+                    check = SourceCheck(
+                        source=source,
+                        target=target,
+                        role=role,
+                        outcome="ok",
+                        required=False,
+                    )
+                    if version != target.version:
+                        notices.append(Notice(code=version_code, detail=version))
+                case LatestReleaseFailed(detail="not_found"):
+                    check = SourceCheck(
+                        source=source,
+                        target=target,
+                        role=role,
+                        outcome="not_found",
+                        required=False,
+                    )
+                    notices.append(Notice(code=package_code))
+                case LatestReleaseFailed(detail=detail):
+                    check = SourceCheck(
+                        source=source,
+                        target=target,
+                        role=role,
+                        outcome="failed",
+                        required=False,
+                        detail=detail,
+                    )
+                case _:
+                    assert_never(lookup)
+            updated[role] = replace(side, checks=(*side.checks, check))
+        return updated["declaring"], updated["declared_about"], tuple(notices)
 
     async def _latest_lookup(
         self, target: PyPITarget | NpmTarget

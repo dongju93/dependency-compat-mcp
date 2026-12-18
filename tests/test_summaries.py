@@ -78,6 +78,8 @@ EXPECTED_TEMPLATES: tuple[str, ...] = (
     "so the pair was not evaluated.",
     "No release was found for {declaring}, so the pair was not evaluated.",
     "No release was found for {declared_about}, so the pair was not evaluated.",
+    " The {registry} registry has no package named {package}.",
+    " The {registry} registry lists {latest} as the latest release of {package}.",
     "A required source could not be read, so {declaring} and {declared_about} "
     "were not evaluated.",
     "No relation rule is registered for {subject} and {counterpart} "
@@ -471,6 +473,8 @@ def _template_skeletons() -> set[str]:
                 lookalike="pypi:example-library 2.0",
                 runtime="requires_python",
                 package="requires_dist",
+                registry="requires_python",
+                latest="5.2",
             )
         )
         for template in TEMPLATES

@@ -862,11 +862,13 @@ def test_the_summary_names_the_release_that_was_not_found() -> None:
     assert result["reason"] == "release_not_found"
     assert result["summary"] == (
         "No release was found for pypi:missing 3.12.0, so the pair was not evaluated."
+        " The pypi registry has no package named missing."
     )
 
     result = _check(service, ("pypi", "missing", "1.0"), ("pypi", "requests", "2.32.3"))
     assert result["summary"] == (
         "No release was found for pypi:missing 1.0, so the pair was not evaluated."
+        " The pypi registry has no package named missing."
     )
 
 
@@ -877,6 +879,8 @@ def test_the_summary_names_both_releases_when_neither_was_found() -> None:
     assert result["summary"] == (
         "No release was found for pypi:a 1.0 or pypi:b 1.0, "
         "so the pair was not evaluated."
+        " The pypi registry has no package named a."
+        " The pypi registry has no package named b."
     )
 
 
@@ -902,6 +906,103 @@ def test_npm_node_in_an_open_answer_points_at_the_runtime() -> None:
     )
 
 
+def test_a_missing_version_of_a_real_package_names_its_latest_release() -> None:
+    """The package exists, so the caller is told which release to try instead."""
+    fetcher = FakeFetcher(
+        payloads={
+            pypi_url("asgiref", "3.8.1"): pypi_release("asgiref", "3.8.1"),
+            pypi_project_url("django"): pypi_project("django", "5.1.4"),
+        }
+    )
+    result = _check(
+        build_service(fetcher),
+        ("pypi", "django", "5.1.99"),
+        ("pypi", "asgiref", "3.8.1"),
+    )
+
+    assert result["verdict"] == "unknown"
+    assert result["reason"] == "release_not_found"
+    assert result["notices"] == [
+        {"code": "subject_version_not_found", "evidence_ids": [], "detail": "5.1.4"}
+    ]
+    assert result["summary"] == (
+        "No release was found for pypi:django 5.1.99, so the pair was not evaluated."
+        " The pypi registry lists 5.1.4 as the latest release of django."
+    )
+    latest_rows = [
+        row for row in result["sources_checked"] if row["source"] == "pypi_latest"
+    ]
+    assert [(r["role"], r["required"], r["outcome"]) for r in latest_rows] == [
+        ("declaring", False, "ok")
+    ]
+    # The found side is never looked up again.
+    assert pypi_project_url("asgiref") not in fetcher.calls
+
+
+def test_a_missing_npm_package_and_version_are_told_apart() -> None:
+    fetcher = FakeFetcher(
+        payloads={
+            npm_packument_url("express"): npm_packument(
+                "express", {"4.21.2": "2024-12-05T00:00:00.000Z"}, latest="4.21.2"
+            ),
+        }
+    )
+    result = _check(
+        build_service(fetcher),
+        ("npm", "express", "4.99.0"),
+        ("npm", "expres-typo", "1.0.0"),
+    )
+
+    assert result["reason"] == "release_not_found"
+    assert [(n["code"], n["detail"]) for n in result["notices"]] == [
+        ("subject_version_not_found", "4.21.2"),
+        ("counterpart_package_not_found", None),
+    ]
+    assert result["summary"].endswith(
+        " The npm registry lists 4.21.2 as the latest release of express."
+        " The npm registry has no package named expres-typo."
+    )
+    outcomes = {
+        (row["target"]["name"], row["outcome"])
+        for row in result["sources_checked"]
+        if row["source"] == "npm_latest"
+    }
+    assert outcomes == {("express", "ok"), ("expres-typo", "not_found")}
+    assert result["limitations"] == []
+
+
+def test_a_failed_latest_lookup_only_leaves_the_pointer_out() -> None:
+    fetcher = FakeFetcher(failures={pypi_project_url("django"): "status_503"})
+    result = _check(
+        build_service(fetcher),
+        ("pypi", "django", "5.1.99"),
+        ("runtime", "python", "3.13.0"),
+    )
+
+    assert result["reason"] == "release_not_found"
+    assert result["notices"] == []
+    assert result["summary"] == (
+        "No release was found for pypi:django 5.1.99, so the pair was not evaluated."
+    )
+    assert [item["code"] for item in result["limitations"]] == ["source_unavailable"]
+
+
+def test_a_reversed_pair_names_the_argument_the_caller_passed() -> None:
+    """The notice speaks of the caller's subject, whichever side declares."""
+    fetcher = FakeFetcher(
+        payloads={pypi_project_url("django"): pypi_project("django", "5.1.4")}
+    )
+    result = _check(
+        build_service(fetcher),
+        ("runtime", "python", "3.13.0"),
+        ("pypi", "django", "5.1.99"),
+    )
+
+    assert result["relation"]["direction"] == "reversed"
+    assert [n["code"] for n in result["notices"]] == ["counterpart_version_not_found"]
+    assert "lists 5.1.4 as the latest release of django." in result["summary"]
+
+
 def test_pypi_python_that_is_not_found_points_at_the_runtime() -> None:
     fetcher = FakeFetcher(
         payloads={pypi_url("requests", "2.32.3"): pypi_release("requests", "2.32.3")}
@@ -913,7 +1014,10 @@ def test_pypi_python_that_is_not_found_points_at_the_runtime() -> None:
     )
 
     assert result["reason"] == "release_not_found"
-    assert [n["code"] for n in result["notices"]] == ["runtime_named_as_package"]
+    assert [n["code"] for n in result["notices"]] == [
+        "runtime_named_as_package",
+        "counterpart_package_not_found",
+    ]
     assert 'pass namespace "runtime" with name "python"' in result["summary"]
 
 
