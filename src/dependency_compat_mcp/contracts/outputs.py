@@ -35,6 +35,7 @@ from pydantic import (
 
 from dependency_compat_mcp.domain.claims import LookupRole, SourceId, SourceType
 from dependency_compat_mcp.domain.diagnostics import (
+    NOTICE_DETAILS,
     GuardKind,
     LimitationCode,
     NoticeCode,
@@ -153,19 +154,28 @@ class NarrativeEvidenceOut(_Out):
 type EvidenceOut = VersionConstraintEvidenceOut | NarrativeEvidenceOut
 
 
+def _notice_detail_description() -> str:
+    """One line per code that sets ``detail``, grouped where codes share a meaning."""
+    by_meaning: dict[str, list[str]] = {}
+    for code, meaning in NOTICE_DETAILS.items():
+        by_meaning.setdefault(meaning, []).append(code)
+    lines = [f"{', '.join(codes)}: {meaning}." for meaning, codes in by_meaning.items()]
+    return "Set only on these codes, and null on every other:\n" + "\n".join(lines)
+
+
 class NoticeOut(_Out):
     """A confirmed fact that does not move the verdict.
 
-    ``detail`` is the publisher's own text where the fact carries one - a PEP 592 yank
-    reason or an npm deprecation message - quoted verbatim. It is registry content, not a
-    statement by this server. On a ``*_version_not_found`` notice it is the release the
-    registry lists as latest, and on a ``*_package_not_found`` notice for an npm name
-    with capitals it is the lowercase spelling the registry does have.
+    ``detail`` is set on a few codes only; its description says what it holds for each.
+    A yank reason or deprecation message is registry content quoted verbatim, not a
+    statement by this server.
     """
 
     code: NoticeCode
     evidence_ids: tuple[str, ...] = ()
-    detail: str | None = None
+    detail: Annotated[str | None, Field(description=_notice_detail_description())] = (
+        None
+    )
 
 
 class LimitationOut(_Out):
