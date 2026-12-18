@@ -149,8 +149,29 @@ def pypi_release(
     uploaded: str = "2024-04-08T00:00:00.000000Z",
     yanked: bool = False,
     yanked_reason: str | None = None,
+    files: tuple[tuple[str, str], ...] = (),
 ) -> dict[str, Any]:
-    """The shape of ``https://pypi.org/pypi/{name}/{version}/json`` we actually read."""
+    """The shape of ``https://pypi.org/pypi/{name}/{version}/json`` we actually read.
+
+    ``files`` lists ``(filename, packagetype)`` pairs; without it the release has one file
+    entry carrying only its upload time, which names no wheel.
+    """
+    entries: list[dict[str, Any]] = [
+        {
+            "filename": filename,
+            "packagetype": packagetype,
+            "upload_time_iso_8601": uploaded,
+            "yanked": yanked,
+            "yanked_reason": yanked_reason,
+        }
+        for filename, packagetype in files
+    ] or [
+        {
+            "upload_time_iso_8601": uploaded,
+            "yanked": yanked,
+            "yanked_reason": yanked_reason,
+        }
+    ]
     return {
         "info": {
             "name": name,
@@ -161,13 +182,7 @@ def pypi_release(
             "yanked": yanked,
             "yanked_reason": yanked_reason,
         },
-        "urls": [
-            {
-                "upload_time_iso_8601": uploaded,
-                "yanked": yanked,
-                "yanked_reason": yanked_reason,
-            }
-        ],
+        "urls": entries,
     }
 
 

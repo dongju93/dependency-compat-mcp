@@ -72,6 +72,7 @@ from dependency_compat_mcp.domain.targets import (
     TargetId,
     parse_pypi_name,
 )
+from dependency_compat_mcp.domain.wheels import WheelTag, parse_wheel_filename
 from dependency_compat_mcp.infra.http import (
     HttpFailed,
     HttpNotFound,
@@ -225,7 +226,29 @@ def parse_release(
         # `null` is ambiguous on PyPI - no dependencies, or none recorded - so only a list
         # counts as a record. Reading `null` as "no dependencies" is what would be wrong.
         dependencies_recorded=isinstance(info.get("requires_dist"), list),
+        wheel_tags=_wheel_tags(files),
+        has_sdist=any(
+            entry.get("packagetype") == "sdist" for entry in _live_files(files)
+        ),
     )
+
+
+def _live_files(files: Sequence[object]) -> list[dict[str, object]]:
+    """File entries an installer would still choose: yanked files are skipped by pip."""
+    return [
+        entry
+        for entry in files
+        if isinstance(entry, dict) and entry.get("yanked") is not True
+    ]
+
+
+def _wheel_tags(files: Sequence[object]) -> tuple[WheelTag, ...]:
+    tags: dict[WheelTag, None] = {}
+    for entry in _live_files(files):
+        filename = entry.get("filename")
+        if entry.get("packagetype") == "bdist_wheel" and isinstance(filename, str):
+            tags.update(dict.fromkeys(parse_wheel_filename(filename)))
+    return tuple(tags)
 
 
 @dataclass(frozen=True, slots=True)
