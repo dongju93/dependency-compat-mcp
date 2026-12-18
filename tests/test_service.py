@@ -87,17 +87,15 @@ class StallingFetcher(FakeFetcher):
 
 def _check(
     service: CompatibilityService,
-    subject: tuple[str, str, str],
-    counterpart: tuple[str, str, str],
+    subject: tuple[Any, ...],
+    counterpart: tuple[Any, ...],
 ) -> dict[str, Any]:
     return asyncio.run(
         service.check_compatibility(parse_target(*subject), parse_target(*counterpart))
     ).model_dump(mode="json")
 
 
-def _context(
-    service: CompatibilityService, target: tuple[str, str, str]
-) -> dict[str, Any]:
+def _context(service: CompatibilityService, target: tuple[Any, ...]) -> dict[str, Any]:
     return asyncio.run(
         service.get_compatibility_context(parse_target(*target))
     ).model_dump(mode="json")
@@ -1400,6 +1398,114 @@ def test_a_platform_restricted_subject_is_not_the_verdicts_concern() -> None:
     )
     assert result["verdict"] == "supported"
     assert not any("platform" in n["code"] for n in result["notices"])
+
+
+def _fsevents_fetcher() -> FakeFetcher:
+    return FakeFetcher(
+        payloads={
+            npm_url("fsevents", "2.3.3"): {
+                **npm_manifest("fsevents", "2.3.3", dependencies={"ms": "^2.1.0"}),
+                "os": ["darwin"],
+            },
+            npm_url("ms", "2.1.3"): npm_manifest("ms", "2.1.3"),
+        }
+    )
+
+
+def test_context_says_npm_refuses_a_release_on_the_stated_platform() -> None:
+    """fsevents 2.3.3 lists os darwin; on a stated Linux npm stops with EBADPLATFORM."""
+    service = build_service(_fsevents_fetcher())
+    result = _context(
+        service, ("npm", "fsevents", "2.3.3", None, {"os": "linux", "cpu": "x64"})
+    )
+
+    (notice,) = [
+        n for n in result["notices"] if n["code"] == "platform_excludes_environment"
+    ]
+    assert notice["detail"] == "os: darwin"
+    (restricted,) = [n for n in result["notices"] if n["code"] == "platform_restricted"]
+    assert notice["evidence_ids"] == restricted["evidence_ids"]
+    assert result["target"]["environment"] == {"os": "linux", "cpu": "x64"}
+    assert result["summary"].endswith(
+        " Its manifest limits installation to os darwin; npm refuses to install it on "
+        "other platforms, and skips it when it is an optional dependency. The stated "
+        "platform, os linux and cpu x64, is not one of them."
+    )
+
+    fitting = _context(service, ("npm", "fsevents", "2.3.3", None, {"os": "darwin"}))
+    assert not any(
+        n["code"] == "platform_excludes_environment" for n in fitting["notices"]
+    )
+    assert "stated platform" not in fitting["summary"]
+
+
+def test_a_subject_refusing_the_stated_platform_is_noticed() -> None:
+    """With an environment stated, npm refusing the subject itself is the caller's
+    concern too: none of its requirements is installed there."""
+    result = _check(
+        build_service(_fsevents_fetcher()),
+        ("npm", "fsevents", "2.3.3", None, {"os": "linux"}),
+        ("npm", "ms", "2.1.3"),
+    )
+
+    assert result["verdict"] == "supported"
+    (notice,) = [
+        n
+        for n in result["notices"]
+        if n["code"] == "subject_platform_excludes_environment"
+    ]
+    assert notice["detail"] == "os: darwin"
+    evidence = {e["id"]: e for e in result["evidence"]}
+    (evidence_id,) = notice["evidence_ids"]
+    assert (
+        "fsevents 2.3.3 limits the platforms" in evidence[evidence_id]["substantiates"]
+    )
+    assert result["summary"].endswith(
+        " npm:fsevents 2.3.3 installs only on os darwin, so npm refuses it on the "
+        "stated platform, os linux."
+    )
+
+
+def test_a_counterpart_refusing_the_stated_platform_is_noticed() -> None:
+    """esbuild's @esbuild/linux-x64 is skipped on a stated macOS."""
+    fetcher = FakeFetcher(
+        payloads={
+            npm_url("esbuild", "0.24.0"): {
+                **npm_manifest(
+                    "esbuild",
+                    "0.24.0",
+                    optional_dependencies={"@esbuild/linux-x64": "0.24.0"},
+                ),
+            },
+            npm_url("@esbuild/linux-x64", "0.24.0"): {
+                **npm_manifest("@esbuild/linux-x64", "0.24.0"),
+                "os": ["linux"],
+                "cpu": ["x64"],
+            },
+        }
+    )
+    service = build_service(fetcher)
+    result = _check(
+        service,
+        ("npm", "esbuild", "0.24.0", None, {"os": "darwin", "cpu": "arm64"}),
+        ("npm", "@esbuild/linux-x64", "0.24.0"),
+    )
+
+    codes = [n["code"] for n in result["notices"]]
+    assert "counterpart_platform_excludes_environment" in codes
+    assert "subject_platform_excludes_environment" not in codes
+    assert result["summary"].endswith(
+        " npm:@esbuild/linux-x64 0.24.0 installs only on os linux and cpu x64; npm "
+        "refuses it on other platforms, and skips it when it is an optional dependency. "
+        "The stated platform, os darwin and cpu arm64, is not one of them."
+    )
+
+    fitting = _check(
+        service,
+        ("npm", "esbuild", "0.24.0", None, {"os": "linux", "cpu": "x64"}),
+        ("npm", "@esbuild/linux-x64", "0.24.0"),
+    )
+    assert not any("excludes_environment" in n["code"] for n in fitting["notices"])
 
 
 def test_context_gives_no_platform_notice_to_an_unrestricted_release() -> None:

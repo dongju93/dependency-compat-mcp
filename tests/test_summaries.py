@@ -156,6 +156,9 @@ EXPECTED_TEMPLATES: tuple[str, ...] = (
     "copy rather than installing a {package} release from the registry.",
     " {declared_about} installs only on {platforms}; npm refuses it on other platforms, "
     "and skips it when it is an optional dependency.",
+    " The stated platform, {stated}, is not one of them.",
+    " {declaring} installs only on {platforms}, so npm refuses it on the stated "
+    "platform, {stated}.",
     " {target} has been yanked from PyPI; pip installs it only when that exact version "
     "is pinned.",
     " {target} is marked deprecated by its publisher, and npm warns when installing it.",
@@ -1089,6 +1092,7 @@ def _template_skeletons() -> set[str]:
                 platform=" on Linux x86_64",
                 extras="'socks'",
                 that="that extra",
+                stated="os linux and cpu x64",
             )
         )
         for template in TEMPLATES

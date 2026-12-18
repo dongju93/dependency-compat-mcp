@@ -94,7 +94,7 @@ class TargetInput(BaseModel):
             default=None,
             max_length=len(ENVIRONMENT_VARIABLES),
             description=(
-                "PyPI only: PEP 508 environment values of the install, for example "
+                "PyPI: PEP 508 environment values of the install, for example "
                 "{'python_version': '3.12', 'sys_platform': 'linux'}. Requirements whose "
                 "environment marker compares a stated value are settled as pip settles "
                 "them; comparisons on values left out stay open. Accepted keys: "
@@ -106,7 +106,12 @@ class TargetInput(BaseModel):
                 "against both releases' Requires-Python and wheels, and a stated "
                 "sys_platform or platform_machine narrows the wheels counted. Against "
                 "runtime:python the runtime is the interpreter, and an environment "
-                "naming another Python is refused."
+                "naming another Python is refused. npm: the platform of the install in "
+                "npm's own --os, --cpu and --libc names, for example {'os': 'linux', "
+                "'cpu': 'x64'}, with values as Node reports them (win32, darwin; x64, "
+                "arm64; glibc, musl). A release whose os, cpu or libc fields refuse it "
+                "is noticed, as npm refuses it there with EBADPLATFORM. Runtime "
+                "targets take no environment."
             ),
         ),
     ] = None

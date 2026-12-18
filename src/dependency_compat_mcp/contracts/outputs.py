@@ -120,9 +120,9 @@ class TargetOut(_Out):
             default=None,
             exclude_if=lambda value: value is None,
             description=(
-                "The PEP 508 environment values the install was evaluated with, "
-                "including a python_version filled from python_full_version. Absent "
-                "when none were stated."
+                "The environment the install was evaluated with: PEP 508 values for "
+                "PyPI, including those filled from the stated ones, or os, cpu and "
+                "libc for npm. Absent when none were stated."
             ),
         ),
     ] = None
