@@ -49,6 +49,7 @@ from typing import Final, assert_never
 from urllib.parse import urlsplit
 
 from packaging.requirements import InvalidRequirement, Requirement
+from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
 
 from dependency_compat_mcp.adapters.protocol import (
@@ -112,6 +113,10 @@ _CLASSIFIER_PREFIX: Final = "Programming Language :: Python :: "
 # Only dotted feature versions are enumerable support signals. A bare `3` says nothing
 # about which 3.x releases were tested, and `3 :: Only` is a statement about Python 2.
 _DOTTED_VERSION_RE: Final = re.compile(r"^\d+\.\d+$")
+# `extra == "socks"` or `"socks" == extra` inside a Requires-Dist marker.
+_MARKER_EXTRA_RE: Final = re.compile(
+    r"""\bextra\s*==\s*(['"])(?P<a>[^'"]+)\1|(['"])(?P<b>[^'"]+)\3\s*==\s*extra\b"""
+)
 
 
 class PyPIAdapter:
@@ -287,7 +292,28 @@ def parse_release(
         has_yanked_sdist=_has_sdist(files, yanked=True),
         files_retrieved_at=retrieved_at,
         declares_nothing=_declares_nothing(info),
+        provided_extras=_provided_extras(info),
     )
+
+
+def _provided_extras(info: dict[str, object]) -> frozenset[str] | None:
+    """Provides-Extra together with every extra a Requires-Dist marker names.
+
+    Older metadata can use an extra in a marker without listing it in Provides-Extra, so
+    the union is taken. Either list unrecorded, or an empty Provides-Extra (which cannot be
+    told apart from metadata that predates the field), leaves the answer unknown.
+    """
+    provides, requires = info.get("provides_extra"), info.get("requires_dist")
+    if not isinstance(provides, list) or not provides or not isinstance(requires, list):
+        return None
+    names = {str(canonicalize_name(item)) for item in provides if isinstance(item, str)}
+    for item in requires:
+        if isinstance(item, str):
+            names.update(
+                str(canonicalize_name(match["a"] or match["b"]))
+                for match in _MARKER_EXTRA_RE.finditer(item)
+            )
+    return frozenset(names)
 
 
 def _declares_nothing(info: dict[str, object]) -> bool:

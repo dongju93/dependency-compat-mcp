@@ -4931,3 +4931,73 @@ def test_a_subject_without_a_wheel_for_the_stated_cpython_is_named() -> None:
         " None of pypi:lib 2.2's wheels is built for the stated CPython 3.13"
         in (result["summary"])
     )
+
+
+def _provides_service(provides: list[str] | None) -> CompatibilityService:
+    fetcher = FakeFetcher(
+        payloads={
+            pypi_url("app", "1.0"): pypi_release(
+                "app",
+                "1.0",
+                requires_dist=["pysocks<2", 'cryptography>=42; extra == "tls"'],
+                provides_extra=provides,
+            ),
+            pypi_url("pysocks", "1.7.1"): pypi_release(
+                "pysocks", "1.7.1", requires_dist=[]
+            ),
+        }
+    )
+    return build_service(fetcher)
+
+
+def test_a_selected_extra_the_release_does_not_provide_is_named() -> None:
+    service = _provides_service(["socks"])
+
+    result = _extras_check(service, ["Sock", "socks", "tls", "zz"])
+
+    assert result["verdict"] == "supported"
+    (notice,) = (
+        item
+        for item in result["notices"]
+        if item["code"] == "subject_extra_not_provided"
+    )
+    assert notice["detail"] == "sock, zz"
+    assert set(notice["evidence_ids"]) <= {item["id"] for item in result["evidence"]}
+    assert result["summary"].endswith(
+        " pypi:app 1.0 provides no extra named 'sock' or 'zz'; pip warns and installs "
+        "it without those extras."
+    )
+
+
+@pytest.mark.parametrize("provides", [None, []])
+def test_an_unrecorded_provides_extra_names_no_missing_extra(
+    provides: list[str] | None,
+) -> None:
+    result = _extras_check(_provides_service(provides), ["zz"])
+
+    assert "subject_extra_not_provided" not in {
+        item["code"] for item in result["notices"]
+    }
+
+
+def test_context_names_a_selected_extra_the_release_does_not_provide() -> None:
+    service = _provides_service(["socks"])
+
+    result = asyncio.run(
+        service.get_compatibility_context(
+            parse_target("pypi", "app", "1.0", ["standrad", "tls"])
+        )
+    ).model_dump(mode="json")
+    plain = asyncio.run(
+        service.get_compatibility_context(parse_target("pypi", "app", "1.0", ["tls"]))
+    ).model_dump(mode="json")
+
+    (notice,) = (
+        item for item in result["notices"] if item["code"] == "extra_not_provided"
+    )
+    assert notice["detail"] == "standrad"
+    assert (
+        " It provides no extra named 'standrad'; pip warns and installs it without "
+        "that extra." in result["summary"]
+    )
+    assert "extra_not_provided" not in {item["code"] for item in plain["notices"]}

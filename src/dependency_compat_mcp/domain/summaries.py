@@ -380,6 +380,10 @@ _REQUIRES_PYTHON_EXCLUDES: Final = (
     " {target}'s Requires-Python {expression} excludes the stated Python {python}, so "
     "pip does not install {target} in that environment."
 )
+_EXTRA_NOT_PROVIDED: Final = (
+    " {target} provides no extra named {extras}; pip warns and installs it without "
+    "{that}."
+)
 _NO_WHEEL_FOR_ENVIRONMENT: Final = (
     " None of {target}'s wheels is built for the stated CPython {python}{platform}, so "
     "pip would build it from the source distribution there."
@@ -474,6 +478,9 @@ _CONTEXT_REQUIRES_PYTHON_EXCLUDES: Final = (
     " Its Requires-Python {expression} excludes the stated Python {python}, so pip does "
     "not install it in that environment."
 )
+_CONTEXT_EXTRA_NOT_PROVIDED: Final = (
+    " It provides no extra named {extras}; pip warns and installs it without {that}."
+)
 _CONTEXT_NO_WHEEL_FOR_ENVIRONMENT: Final = (
     " None of its wheels is built for the stated CPython {python}{platform}, so pip "
     "would build it from the source distribution there."
@@ -552,6 +559,7 @@ TEMPLATES: Final[tuple[str, ...]] = (
     _EXTRA_NOT_SELECTED,
     _ENVIRONMENT_EXCLUDED,
     _REQUIRES_PYTHON_EXCLUDES,
+    _EXTRA_NOT_PROVIDED,
     _NO_WHEEL_FOR_ENVIRONMENT,
     _NO_DISTRIBUTION_FOR_ENVIRONMENT,
     _ENGINES_NODE_MISMATCH,
@@ -594,6 +602,7 @@ TEMPLATES: Final[tuple[str, ...]] = (
     _CONTEXT_WHEELS,
     _CONTEXT_WHEELS_ONLY,
     _CONTEXT_REQUIRES_PYTHON_EXCLUDES,
+    _CONTEXT_EXTRA_NOT_PROVIDED,
     _CONTEXT_NO_WHEEL_FOR_ENVIRONMENT,
     _CONTEXT_NO_DISTRIBUTION_FOR_ENVIRONMENT,
     _CONTEXT_PLATFORM,
@@ -1126,6 +1135,12 @@ def _resolved_summary(
             summary += _REQUIRES_PYTHON_EXCLUDES.format(
                 target=render_target(excluded), expression=notice.detail, python=python
             )
+    for notice in verdict.notices:
+        if notice.code == "subject_extra_not_provided" and notice.detail:
+            summary += _EXTRA_NOT_PROVIDED.format(
+                target=render_target(relation.declaring),
+                **_extra_names(notice.detail),
+            )
     line = _stated_python(relation.declaring, line_only=True)
     platform = _stated_platform(relation.declaring)
     for notice in verdict.notices:
@@ -1352,6 +1367,7 @@ def summarise_context(
     return (
         summary
         + _wheel_sentences(outcome.notices)
+        + _context_extra_sentences(outcome.notices)
         + _context_python_sentences(outcome.notices, target)
         + _platform_sentences(outcome.notices)
         + _withdrawn_sentences(outcome.notices, subject=target)
@@ -1405,6 +1421,22 @@ def _stated_platform(target: Target) -> str:
         return ""
     platform = stated_platform(dict(target.environment or ()))
     return "" if platform is None else f" on {platform.render()}"
+
+
+def _extra_names(detail: str) -> dict[str, str]:
+    """``socks, tls`` -> ``'socks' or 'tls'`` and the noun phrase that refers back."""
+    names = [f"'{name}'" for name in detail.split(", ")]
+    return {
+        "extras": " or ".join(names),
+        "that": "that extra" if len(names) == 1 else "those extras",
+    }
+
+
+def _context_extra_sentences(notices: Iterable[Notice]) -> str:
+    for notice in notices:
+        if notice.code == "extra_not_provided" and notice.detail:
+            return _CONTEXT_EXTRA_NOT_PROVIDED.format(**_extra_names(notice.detail))
+    return ""
 
 
 def _context_python_sentences(notices: Iterable[Notice], target: Target) -> str:

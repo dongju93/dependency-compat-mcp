@@ -66,6 +66,7 @@ __all__ = [
     "NODE_RUNTIME",
     "annotate",
     "environment_wheel_notice",
+    "extras_notice",
     "looks_for_reverse_declaration",
     "requires_python_notice",
     "wheel_coverage_notice",
@@ -367,6 +368,77 @@ def wheel_coverage_notice(
     return Notice(code=code, evidence_ids=(evidence.id,), detail=coverage.render()), (
         evidence,
     )
+
+
+def _unprovided_extras(
+    target: Target, document: ReleaseDocument | None
+) -> tuple[str, Evidence] | None:
+    """The selected extras the release does not provide, and the evidence for it."""
+    if (
+        document is None
+        or not isinstance(target, PyPITarget)
+        or not target.extras
+        or document.provided_extras is None
+        or document.files_retrieved_at is None
+    ):
+        return None
+    missing = sorted(
+        extra.value
+        for extra in target.extras
+        if extra.value not in document.provided_extras
+    )
+    if not missing:
+        return None
+    provided = ", ".join(sorted(document.provided_extras)) or "none"
+    detail = ", ".join(missing)
+    evidence = NarrativeEvidence(
+        id="pypi:provides_extra",
+        tier="A",
+        source_type="registry_metadata",
+        title=f"Release metadata for {target.name} {target.version}",
+        url=project_page_url(target),
+        substantiates=(
+            f"{target.name} {target.version} provides the extras {provided} "
+            f"(Provides-Extra and the extras its Requires-Dist markers name); it does "
+            f"not provide {detail}."
+        ),
+        provenance=Fetched(retrieved_at=document.files_retrieved_at),
+    )
+    return detail, evidence
+
+
+def extras_notice(
+    target: Target, document: ReleaseDocument
+) -> tuple[Notice | None, tuple[Evidence, ...]]:
+    """For ``get_compatibility_context``: an extra the caller selected that the release
+    does not provide. pip warns about it and installs the release without it."""
+    found = _unprovided_extras(target, document)
+    if found is None:
+        return None, ()
+    detail, evidence = found
+    return Notice(
+        code="extra_not_provided", evidence_ids=(evidence.id,), detail=detail
+    ), (evidence,)
+
+
+def _note_unprovided_extras(
+    verdict: Verdict, relation: ResolvedRelation, document: ReleaseDocument | None
+) -> tuple[Verdict, tuple[Evidence, ...]]:
+    """Say so when the declaring release does not provide an extra the caller selected.
+
+    ``fastapi[standrad]`` is a typo pip only warns about ("does not provide the extra")
+    before installing fastapi without it, so a requirement behind ``extra ==
+    "standard"`` is quietly left out - the answer is right for that install, which is
+    not the install the caller meant.
+    """
+    found = _unprovided_extras(relation.declaring, document)
+    if found is None:
+        return verdict, ()
+    detail, evidence = found
+    notice = Notice(
+        code="subject_extra_not_provided", evidence_ids=(evidence.id,), detail=detail
+    )
+    return _with_notice(verdict, notice), (evidence,)
 
 
 def environment_wheel_notice(
@@ -1091,6 +1163,7 @@ def annotate(
     verdict, peer_evidence = _note_unranged_optional_peer(verdict, relation, declaring)
     verdict, dev_evidence = _note_dev_dependency(verdict, relation, declaring)
     verdict = _note_unselected_extra(verdict, relation, declaring)
+    verdict, extras_evidence = _note_unprovided_extras(verdict, relation, declaring)
     verdict, bundled_evidence = _note_bundled_copy(verdict, relation, declaring)
     verdict = _note_prerelease_exclusion(verdict, relation, declaring)
     verdict = _note_nested_copy(verdict, relation, declaring)
@@ -1110,6 +1183,7 @@ def annotate(
         *alias_evidence,
         *peer_evidence,
         *dev_evidence,
+        *extras_evidence,
         *bundled_evidence,
         *platform_evidence,
         *python_evidence,

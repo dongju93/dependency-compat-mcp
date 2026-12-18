@@ -211,6 +211,10 @@ class ReleaseDocument:
     # PyPI only: when the file list above was read, so evidence about the files can cite
     # the same fetch even when the release declares nothing else.
     files_retrieved_at: datetime | None = None
+    # PyPI only: the extras the release provides, PEP 685-normalised - its Provides-Extra
+    # plus any extra its Requires-Dist markers name. `None` when either list is unrecorded,
+    # because then an extra missing from it may still exist.
+    provided_extras: frozenset[str] | None = None
     # npm only: dependencies installed under another name (`"string-width-cjs":
     # "npm:string-width@^4.2.0"`). They are not gates on the package's own name, so they
     # carry no claim; the evidence travels with them and is cited only when reported.

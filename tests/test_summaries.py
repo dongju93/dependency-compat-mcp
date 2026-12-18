@@ -144,6 +144,8 @@ EXPECTED_TEMPLATES: tuple[str, ...] = (
     "stated environment, so pip does not install {package} for it.",
     " {target}'s Requires-Python {expression} excludes the stated Python {python}, so "
     "pip does not install {target} in that environment.",
+    " {target} provides no extra named {extras}; pip warns and installs it without "
+    "{that}.",
     " None of {target}'s wheels is built for the stated CPython {python}{platform}, so "
     "pip would build it from the source distribution there.",
     " None of {target}'s wheels is built for the stated CPython {python}{platform}, and "
@@ -214,6 +216,7 @@ EXPECTED_TEMPLATES: tuple[str, ...] = (
     "source distribution is published for other CPython versions.",
     " Its Requires-Python {expression} excludes the stated Python {python}, so pip does "
     "not install it in that environment.",
+    " It provides no extra named {extras}; pip warns and installs it without {that}.",
     " None of its wheels is built for the stated CPython {python}{platform}, so pip "
     "would build it from the source distribution there.",
     " None of its wheels is built for the stated CPython {python}{platform}, and no "
@@ -1084,6 +1087,8 @@ def _template_skeletons() -> set[str]:
                 failure="the request timed out",
                 python="3.13.0",
                 platform=" on Linux x86_64",
+                extras="'socks'",
+                that="that extra",
             )
         )
         for template in TEMPLATES

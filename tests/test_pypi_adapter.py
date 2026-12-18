@@ -927,3 +927,32 @@ def test_an_adapter_without_a_file_fetcher_reads_no_core_metadata() -> None:
     assert run(adapter.fetch_core_metadata(core_ref())) == CoreMetadataFailed(
         detail="unsupported"
     )
+
+
+@pytest.mark.parametrize(
+    ("provides", "requires", "expected"),
+    [
+        (
+            ["Socks", "use_chardet"],
+            ["a; extra == 'security'"],
+            {"socks", "use-chardet", "security"},
+        ),
+        (["socks"], ['b; "TLS" == extra and python_version < "4"'], {"socks", "tls"}),
+        (None, ["a; extra == 'x'"], None),
+        ([], ["a; extra == 'x'"], None),
+        (["x"], None, None),
+    ],
+)
+def test_provided_extras_join_provides_extra_with_marker_extras(
+    provides: object, requires: object, expected: set[str] | None
+) -> None:
+    payload = load("pypi_sample_project_5.2.1.json")
+    payload["info"]["provides_extra"] = provides
+    payload["info"]["requires_dist"] = requires
+
+    document = parse_release(pypi_target(), payload, retrieved_at=RETRIEVED_AT)
+
+    assert isinstance(document, ReleaseDocument)
+    assert document.provided_extras == (
+        None if expected is None else frozenset(expected)
+    )
