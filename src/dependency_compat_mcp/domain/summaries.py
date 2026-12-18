@@ -474,6 +474,14 @@ _CONTEXT_REQUIRES_PYTHON_EXCLUDES: Final = (
     " Its Requires-Python {expression} excludes the stated Python {python}, so pip does "
     "not install it in that environment."
 )
+_CONTEXT_NO_WHEEL_FOR_ENVIRONMENT: Final = (
+    " None of its wheels is built for the stated CPython {python}{platform}, so pip "
+    "would build it from the source distribution there."
+)
+_CONTEXT_NO_DISTRIBUTION_FOR_ENVIRONMENT: Final = (
+    " None of its wheels is built for the stated CPython {python}{platform}, and no "
+    "source distribution is published, so pip cannot install it there."
+)
 _CONTEXT_PLATFORM: Final = (
     " Its manifest limits installation to {platforms}; npm refuses to install it on "
     "other platforms, and skips it when it is an optional dependency."
@@ -586,6 +594,8 @@ TEMPLATES: Final[tuple[str, ...]] = (
     _CONTEXT_WHEELS,
     _CONTEXT_WHEELS_ONLY,
     _CONTEXT_REQUIRES_PYTHON_EXCLUDES,
+    _CONTEXT_NO_WHEEL_FOR_ENVIRONMENT,
+    _CONTEXT_NO_DISTRIBUTION_FOR_ENVIRONMENT,
     _CONTEXT_PLATFORM,
     _SOURCE_FAILED,
     _CONTEXT_LIFECYCLE_EOL_PUBLISHED,
@@ -1399,11 +1409,18 @@ def _stated_platform(target: Target) -> str:
 
 def _context_python_sentences(notices: Iterable[Notice], target: Target) -> str:
     python = _stated_python(target)
+    line = _stated_python(target, line_only=True)
     for notice in notices:
         if notice.code == "requires_python_excludes_environment" and python:
             return _CONTEXT_REQUIRES_PYTHON_EXCLUDES.format(
                 expression=notice.detail, python=python
             )
+        template = {
+            "no_wheel_for_environment": _CONTEXT_NO_WHEEL_FOR_ENVIRONMENT,
+            "no_distribution_for_environment": _CONTEXT_NO_DISTRIBUTION_FOR_ENVIRONMENT,
+        }.get(notice.code)
+        if template is not None and line:
+            return template.format(python=line, platform=_stated_platform(target))
     return ""
 
 

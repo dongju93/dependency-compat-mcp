@@ -214,6 +214,10 @@ EXPECTED_TEMPLATES: tuple[str, ...] = (
     "source distribution is published for other CPython versions.",
     " Its Requires-Python {expression} excludes the stated Python {python}, so pip does "
     "not install it in that environment.",
+    " None of its wheels is built for the stated CPython {python}{platform}, so pip "
+    "would build it from the source distribution there.",
+    " None of its wheels is built for the stated CPython {python}{platform}, and no "
+    "source distribution is published, so pip cannot install it there.",
     " Its manifest limits installation to {platforms}; npm refuses to install it on "
     "other platforms, and skips it when it is an optional dependency.",
     " The {source} lookup for {target} failed: {failure}.",
