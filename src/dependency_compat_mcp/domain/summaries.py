@@ -164,6 +164,10 @@ _EVIDENCE_NOT_FOUND: Final = (
 _NO_DECLARED_RELATIONSHIP: Final = (
     "{declaring} declares no relationship to {declared_about}."
 )
+_COUNTERPART_DECLARES: Final = (
+    " {declared_about} does declare a requirement on {declaring}; swap the two "
+    "arguments to have that declaration evaluated."
+)
 _REVERSED_SUFFIX: Final = (
     " The arguments were read in reverse: the declaration comes from {declaring}."
 )
@@ -211,6 +215,7 @@ TEMPLATES: Final[tuple[str, ...]] = (
     _CONFLICTING_EVIDENCE,
     _EVIDENCE_NOT_FOUND,
     _NO_DECLARED_RELATIONSHIP,
+    _COUNTERPART_DECLARES,
     _CONDITIONAL_ENVIRONMENT,
     _CONDITIONAL_EXTRA,
     _OPEN_UPPER_BOUND,
@@ -256,6 +261,13 @@ def _cause_template(cause: DecisionCause) -> tuple[str, dict[str, str]]:
             assert_never(cause)
 
 
+def _counterpart_pointer(verdict: Unknown) -> str:
+    """The sentence naming the counterpart's own declaration, when there is one."""
+    if any(notice.code == "counterpart_declares_subject" for notice in verdict.notices):
+        return _COUNTERPART_DECLARES
+    return ""
+
+
 def _unknown_template(
     verdict: Unknown, *, declaring_is_latest: bool = False
 ) -> tuple[str, dict[str, str]]:
@@ -273,9 +285,9 @@ def _unknown_template(
         case "conflicting_evidence":
             return _CONFLICTING_EVIDENCE, {}
         case "evidence_not_found":
-            return _EVIDENCE_NOT_FOUND, {}
+            return _EVIDENCE_NOT_FOUND + _counterpart_pointer(verdict), {}
         case "no_declared_relationship":
-            return _NO_DECLARED_RELATIONSHIP, {}
+            return _NO_DECLARED_RELATIONSHIP + _counterpart_pointer(verdict), {}
         case "insufficient_evidence":
             if not verdict.causes:  # pragma: no cover - refused by `Unknown`
                 raise InvariantViolation(

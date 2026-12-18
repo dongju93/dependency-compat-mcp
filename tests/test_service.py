@@ -424,6 +424,60 @@ def test_a_directional_rule_is_never_flipped() -> None:
     assert backward["verdict"] == "unknown"
     # "these two are unrelated" is a different answer from "we found nothing".
     assert backward["reason"] == "no_declared_relationship"
+    # The flipped declaration is pointed at, never evaluated: the verdict stays open.
+    (notice,) = backward["notices"]
+    assert notice["code"] == "counterpart_declares_subject"
+    (evidence,) = backward["evidence"]
+    assert notice["evidence_ids"] == [evidence["id"]]
+    assert evidence["expression"] == ">=2.0"
+    assert backward["summary"].endswith(
+        "pypi:app 1.0 does declare a requirement on pypi:library 2.5; swap the two "
+        "arguments to have that declaration evaluated."
+    )
+    assert forward["notices"] == []
+
+
+def test_a_peer_declared_only_by_the_counterpart_is_pointed_at() -> None:
+    """react declares nothing about react-dom; react-dom names react as a peer."""
+    fetcher = FakeFetcher(
+        payloads={
+            npm_url("react", "18.3.1"): npm_manifest(
+                "react", "18.3.1", dependencies={"loose-envify": "^1.1.0"}
+            ),
+            npm_url("react-dom", "18.3.1"): npm_manifest(
+                "react-dom", "18.3.1", peer_dependencies={"react": "^18.3.1"}
+            ),
+        }
+    )
+    result = _check(
+        build_service(fetcher),
+        ("npm", "react", "18.3.1"),
+        ("npm", "react-dom", "18.3.1"),
+    )
+    assert result["verdict"] == "unknown"
+    assert result["reason"] == "no_declared_relationship"
+    assert [n["code"] for n in result["notices"]] == ["counterpart_declares_subject"]
+    (evidence,) = result["evidence"]
+    assert evidence["substantiates"].startswith("react-dom 18.3.1 declares")
+    assert "swap the two arguments" in result["summary"]
+
+
+def test_no_pointer_when_neither_side_declares_the_other() -> None:
+    fetcher = FakeFetcher(
+        payloads={
+            npm_url("react", "18.3.1"): npm_manifest("react", "18.3.1"),
+            npm_url("lodash", "4.17.21"): npm_manifest(
+                "lodash", "4.17.21", dependencies={"other": "^1.0.0"}
+            ),
+        }
+    )
+    result = _check(
+        build_service(fetcher), ("npm", "react", "18.3.1"), ("npm", "lodash", "4.17.21")
+    )
+    assert result["reason"] == "no_declared_relationship"
+    assert result["notices"] == []
+    assert result["evidence"] == []
+    assert "swap" not in result["summary"]
 
 
 def test_an_unrecorded_dependency_list_is_not_read_as_no_relationship() -> None:
@@ -446,6 +500,29 @@ def test_an_unrecorded_dependency_list_is_not_read_as_no_relationship() -> None:
     assert result["verdict"] == "unknown"
     assert result["reason"] == "evidence_not_found"
     assert result["limitations"] == [{"code": "dependency_metadata_unrecorded"}]
+
+
+def test_an_unrecorded_subject_still_points_at_the_counterparts_requirement() -> None:
+    """numpy 2.1.0 has no recorded dependency list; pandas names numpy in its own."""
+    fetcher = FakeFetcher(
+        payloads={
+            pypi_url("numpy", "2.1.0"): pypi_release(
+                "numpy", "2.1.0", requires_dist=None
+            ),
+            pypi_url("pandas", "2.2.3"): pypi_release(
+                "pandas", "2.2.3", requires_dist=["numpy>=1.26.0"]
+            ),
+        }
+    )
+    result = _check(
+        build_service(fetcher), ("pypi", "numpy", "2.1.0"), ("pypi", "pandas", "2.2.3")
+    )
+
+    assert result["reason"] == "evidence_not_found"
+    assert [n["code"] for n in result["notices"]] == ["counterpart_declares_subject"]
+    assert result["summary"].endswith(
+        "swap the two arguments to have that declaration evaluated."
+    )
 
 
 def test_context_says_when_the_dependency_list_was_not_recorded() -> None:

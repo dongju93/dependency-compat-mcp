@@ -74,6 +74,7 @@ type NoticeCode = Literal[
     "subject_deprecated",
     "counterpart_deprecated",
     "gate_contradicts_statement",
+    "counterpart_declares_subject",
 ]
 
 LIMITATION_CODES: Final[tuple[LimitationCode, ...]] = (
@@ -89,6 +90,7 @@ NOTICE_CODES: Final[tuple[NoticeCode, ...]] = (
     "subject_deprecated",
     "counterpart_deprecated",
     "gate_contradicts_statement",
+    "counterpart_declares_subject",
 )
 
 
