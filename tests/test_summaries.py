@@ -164,6 +164,12 @@ EXPECTED_TEMPLATES: tuple[str, ...] = (
     " {target} has been yanked from PyPI; pip installs it only when that exact version "
     "is pinned.",
     " {target} is marked deprecated by its publisher, and npm warns when installing it.",
+    " PyPI marks the {project} project as archived: its maintainers expect no further "
+    "releases.",
+    " PyPI marks the {project} project as deprecated: its maintainers consider it "
+    "obsolete.",
+    " PyPI has quarantined the {project} project: it holds the project unsafe and "
+    "serves none of its files, so pip cannot install it.",
     "{declaring}'s requirement for {declared_about} is conditional on {expression}; "
     "the request does not state the environment it reads, so compatibility is "
     "unknown.",
@@ -1095,6 +1101,7 @@ def _template_skeletons() -> set[str]:
                 extras="'socks'",
                 that="that extra",
                 stated="os linux and cpu x64",
+                project="example-library",
             )
         )
         for template in TEMPLATES

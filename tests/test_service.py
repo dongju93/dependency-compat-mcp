@@ -1505,6 +1505,124 @@ def test_a_node_index_without_files_gives_no_build_notice() -> None:
     }
 
 
+def _status_url(name: str) -> str:
+    return f"https://pypi.org/simple/{name}/?format=application/vnd.pypi.simple.v1+json"
+
+
+def _archived_fetcher(**failures: str) -> FakeFetcher:
+    return FakeFetcher(
+        payloads={
+            pypi_url("aioredis", "2.0.1"): pypi_release(
+                "aioredis", "2.0.1", requires_dist=["async-timeout"]
+            ),
+            pypi_url("async-timeout", "4.0.3"): pypi_release("async-timeout", "4.0.3"),
+            _status_url("aioredis"): {
+                "name": "aioredis",
+                "project-status": {"status": "archived"},
+            },
+            _status_url("async-timeout"): {
+                "name": "async-timeout",
+                "project-status": {"status": "deprecated", "reason": "Use asyncio."},
+            },
+        },
+        failures={_status_url(name): detail for name, detail in failures.items()},
+    )
+
+
+def test_an_archived_project_is_noticed_on_both_sides_of_a_check() -> None:
+    """aioredis is archived on PyPI: no release will follow 2.0.1."""
+    result = _check(
+        build_service(_archived_fetcher()),
+        ("pypi", "aioredis", "2.0.1"),
+        ("pypi", "async-timeout", "4.0.3"),
+    )
+
+    notices = {n["code"]: n for n in result["notices"]}
+    assert notices["subject_project_status"]["detail"] == "archived"
+    assert notices["counterpart_project_status"]["detail"] == (
+        "deprecated: Use asyncio."
+    )
+    (evidence,) = [
+        e
+        for e in result["evidence"]
+        if e["id"] in notices["subject_project_status"]["evidence_ids"]
+    ]
+    assert evidence["url"] == _status_url("aioredis")
+    assert evidence["substantiates"] == (
+        "PyPI's index marks the project aioredis as archived (PEP 792 project status)."
+    )
+    assert result["summary"].endswith(
+        " PyPI marks the aioredis project as archived: its maintainers expect no "
+        "further releases. PyPI marks the async-timeout project as deprecated: its "
+        "maintainers consider it obsolete."
+    )
+    rows = [
+        r for r in result["sources_checked"] if r["source"] == "pypi_project_status"
+    ]
+    assert [(r["role"], r["outcome"], r["required"]) for r in rows] == [
+        ("declaring", "ok", False),
+        ("declared_about", "ok", False),
+    ]
+    assert result["limitations"] == []
+
+
+def test_an_unread_project_status_is_a_coverage_limitation() -> None:
+    result = _check(
+        build_service(_archived_fetcher(aioredis="timeout")),
+        ("pypi", "aioredis", "2.0.1"),
+        ("pypi", "async-timeout", "4.0.3"),
+    )
+
+    assert "subject_project_status" not in {n["code"] for n in result["notices"]}
+    (row,) = [
+        r
+        for r in result["sources_checked"]
+        if r["source"] == "pypi_project_status" and r["outcome"] == "failed"
+    ]
+    assert row["detail"] == "timeout"
+    assert {"code": "source_unavailable"} in result["limitations"]
+
+
+def test_context_notices_a_quarantined_project() -> None:
+    fetcher = FakeFetcher(
+        payloads={
+            pypi_url("sample", "1.0"): pypi_release(
+                "sample", "1.0", requires_python=">=3.9"
+            ),
+            _status_url("sample"): {"project-status": {"status": "quarantined"}},
+        }
+    )
+    result = _context(build_service(fetcher), ("pypi", "sample", "1.0", ["x"]))
+
+    (notice,) = [n for n in result["notices"] if n["code"] == "subject_project_status"]
+    assert notice["detail"] == "quarantined"
+    assert result["summary"].endswith(
+        " PyPI has quarantined the sample project: it holds the project unsafe and "
+        "serves none of its files, so pip cannot install it."
+    )
+    (row,) = [
+        r for r in result["sources_checked"] if r["source"] == "pypi_project_status"
+    ]
+    assert row["target"] == {"namespace": "pypi", "name": "sample", "version": "1.0"}
+
+
+def test_an_active_project_gets_no_status_notice_and_is_read_once() -> None:
+    fetcher = _archived_fetcher()
+    fetcher.payloads = {**fetcher.payloads, _status_url("aioredis"): {}}
+    service = build_service(fetcher)
+    for _ in range(2):
+        result = _context(service, ("pypi", "aioredis", "2.0.1"))
+        assert "subject_project_status" not in {n["code"] for n in result["notices"]}
+
+    assert fetcher.calls.count(_status_url("aioredis")) == 1
+
+
+def test_an_npm_target_reads_no_pypi_project_status() -> None:
+    result = _context(build_service(_fsevents_fetcher()), ("npm", "fsevents", "2.3.3"))
+
+    assert "pypi_project_status" not in {r["source"] for r in result["sources_checked"]}
+
+
 def test_context_says_npm_refuses_a_release_on_the_stated_platform() -> None:
     """fsevents 2.3.3 lists os darwin; on a stated Linux npm stops with EBADPLATFORM."""
     service = build_service(_fsevents_fetcher())
@@ -2583,7 +2701,8 @@ def test_the_call_level_budget_cancels_owned_lookups_and_returns_unknown() -> No
     assert result["verdict"] == "unknown"
     assert result["reason"] == "lookup_failed"
     assert _outcome(result, "pypi_json") == "failed"
-    assert fetcher.cancelled == 2
+    # Both release documents and both projects' status pages.
+    assert fetcher.cancelled == 4
 
 
 def test_ranges_split_by_python_version_name_their_markers() -> None:
@@ -3322,7 +3441,8 @@ def test_context_collection_obeys_the_call_level_budget() -> None:
     assert result["availability"] == "unknown"
     assert result["reason"] == "lookup_failed"
     assert _outcome(result, "pypi_json") == "failed"
-    assert fetcher.cancelled == 1
+    # The release document and the project's status page.
+    assert fetcher.cancelled == 2
 
 
 def test_a_release_with_no_material_is_unknown_rather_than_an_empty_available() -> None:
@@ -4006,8 +4126,9 @@ def test_the_budget_cancels_both_runtime_documents_together() -> None:
     assert result["verdict"] == "unknown"
     assert result["reason"] == "lookup_failed"
     assert _outcome(result, "python_release_index") == "failed"
-    # The registry lookup plus both official runtime documents.
-    assert fetcher.cancelled == 3
+    # The registry lookup, the project's status page and both official runtime
+    # documents.
+    assert fetcher.cancelled == 4
 
 
 def test_a_stalled_schedule_does_not_withdraw_the_release_the_index_confirmed() -> None:
@@ -4109,6 +4230,7 @@ def test_a_stalled_release_index_is_still_a_required_failure() -> None:
     assert _outcome(result, "python_release_index") == "failed"
     assert [check["source"] for check in result["sources_checked"]] == [
         "pypi_json",
+        "pypi_project_status",
         "python_release_index",
     ]
 

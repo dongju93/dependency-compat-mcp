@@ -61,6 +61,9 @@ from dependency_compat_mcp.adapters.protocol import (
     LatestReleaseFailed,
     LatestReleaseLookup,
     LookupFailed,
+    ProjectStatus,
+    ProjectStatusFailed,
+    ProjectStatusLookup,
     ReleaseDocument,
     ReleaseLookup,
     ReleaseNotFound,
@@ -130,6 +133,7 @@ class PyPIAdapter:
     source_id: SourceId = "pypi_json"
     latest_source_id: SourceId = "pypi_latest"
     core_metadata_source_id: SourceId = "pypi_core_metadata"
+    project_status_source_id: SourceId = "pypi_project_status"
 
     __slots__ = ("_fetcher", "_files")
 
@@ -197,8 +201,69 @@ class PyPIAdapter:
             case _:  # pragma: no cover - exhaustive over HttpResult
                 assert_never(result)
 
+    async def fetch_project_status(self, name: CanonicalName) -> ProjectStatusLookup:
+        """Read the PEP 792 project status from the JSON simple index.
+
+        Only ``project-status`` is kept: the rest of the page lists every file the project
+        ever uploaded, which this lookup does not need. A 404 is a failure, as for the
+        latest pointer: it follows a release that was just read.
+        """
+        url = project_status_url(name)
+        result = await self._fetcher.get_json(url, keep=_STATUS_KEYS)
+        match result:
+            case HttpNotFound():
+                return ProjectStatusFailed(detail="not_found")
+            case HttpFailed(detail=detail):
+                return ProjectStatusFailed(detail=detail)
+            case HttpOk(payload=payload, retrieved_at=retrieved_at):
+                return parse_project_status(payload, url=url, retrieved_at=retrieved_at)
+            case _:  # pragma: no cover - exhaustive over HttpResult
+                assert_never(result)
+
 
 PROJECT_KEYS: Final = frozenset({"info"})
+_STATUS_KEYS: Final = frozenset({"project-status", "name"})
+# PEP 792's statuses. An index that names another is a document this server cannot read.
+PROJECT_STATUSES: Final = frozenset({"active", "archived", "deprecated", "quarantined"})
+# PEP 691 content negotiation by query string, which PyPI honours only unescaped: the
+# fetcher sends no Accept header of its own.
+_SIMPLE_JSON_FORMAT: Final = "?format=application/vnd.pypi.simple.v1+json"
+
+
+def project_status_url(name: CanonicalName) -> str:
+    """The project's page in the JSON simple index, which states its PEP 792 status."""
+    return build_url(PYPI_HOST, "simple", str(name), "") + _SIMPLE_JSON_FORMAT
+
+
+def parse_project_status(
+    payload: object, *, url: str, retrieved_at: datetime
+) -> ProjectStatusLookup:
+    """Read ``project-status`` from a simple-index page. Pure.
+
+    PEP 792: a page without ``project-status`` describes an active project. A status
+    that is not a string naming one of the four, or a ``reason`` that is not a string, is
+    an invalid document rather than a guess.
+    """
+    if not isinstance(payload, dict):
+        return ProjectStatusFailed(detail="invalid_document")
+    raw = payload.get("project-status")
+    if raw is None:
+        return ProjectStatus(
+            status="active", reason=None, url=url, retrieved_at=retrieved_at
+        )
+    if not isinstance(raw, dict):
+        return ProjectStatusFailed(detail="invalid_document")
+    status, reason = raw.get("status"), raw.get("reason")
+    if not isinstance(status, str) or status not in PROJECT_STATUSES:
+        return ProjectStatusFailed(detail="invalid_document")
+    if reason is not None and not isinstance(reason, str):
+        return ProjectStatusFailed(detail="invalid_document")
+    return ProjectStatus(
+        status=status,
+        reason=reason.strip() or None if reason is not None else None,
+        url=url,
+        retrieved_at=retrieved_at,
+    )
 
 
 def project_url(name: CanonicalName) -> str:

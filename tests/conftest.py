@@ -107,6 +107,9 @@ RUNTIME_DOCUMENTS: Final[Mapping[str, object]] = {
 }
 
 
+SIMPLE_INDEX_PREFIX: Final = "https://pypi.org/simple/"
+
+
 @dataclass
 class FakeFetcher:
     """A :class:`JsonFetcher` backed by a dict of canned responses.
@@ -145,6 +148,9 @@ class FakeFetcher:
             return HttpOk(
                 url=url, payload=RUNTIME_DOCUMENTS[url], retrieved_at=self.now
             )
+        if self.serve_runtime_documents and url.startswith(SIMPLE_INDEX_PREFIX):
+            # Every project has an index page; one with no PEP 792 status is active.
+            return HttpOk(url=url, payload={}, retrieved_at=self.now)
         return HttpNotFound(url=url)
 
     async def aclose(self) -> None:

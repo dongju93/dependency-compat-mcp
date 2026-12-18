@@ -300,6 +300,20 @@ _YANKED: Final = (
 _DEPRECATED: Final = (
     " {target} is marked deprecated by its publisher, and npm warns when installing it."
 )
+# Appended when PyPI's index gives a compared release's whole project a PEP 792 status
+# other than active: it bears on every release of the project, not on this one alone.
+_PROJECT_ARCHIVED: Final = (
+    " PyPI marks the {project} project as archived: its maintainers expect no further "
+    "releases."
+)
+_PROJECT_DEPRECATED: Final = (
+    " PyPI marks the {project} project as deprecated: its maintainers consider it "
+    "obsolete."
+)
+_PROJECT_QUARANTINED: Final = (
+    " PyPI has quarantined the {project} project: it holds the project unsafe and "
+    "serves none of its files, so pip cannot install it."
+)
 
 # Appended when the subject ships the counterpart in its own tarball: the verdict reads the
 # declared range, but npm installs the bundled copy, never a release resolved from it.
@@ -587,6 +601,9 @@ TEMPLATES: Final[tuple[str, ...]] = (
     _RUNTIME_NO_BUILD,
     _YANKED,
     _DEPRECATED,
+    _PROJECT_ARCHIVED,
+    _PROJECT_DEPRECATED,
+    _PROJECT_QUARANTINED,
     _CONDITIONAL_ENVIRONMENT,
     _CONDITIONAL_EXTRA,
     _CONDITIONAL_RANGE_ADMITS,
@@ -844,6 +861,32 @@ def _withdrawn_sentences(
     return sentences
 
 
+_PROJECT_STATUS_SENTENCES: Final[dict[str, str]] = {
+    "archived": _PROJECT_ARCHIVED,
+    "deprecated": _PROJECT_DEPRECATED,
+    "quarantined": _PROJECT_QUARANTINED,
+}
+
+
+def _project_status_sentences(
+    notices: Iterable[Notice], *, subject: Target, counterpart: Target | None = None
+) -> str:
+    """One sentence per compared release whose project PyPI marks other than active."""
+    sentences = ""
+    for notice in notices:
+        if notice.code == "subject_project_status":
+            target = subject
+        elif notice.code == "counterpart_project_status" and counterpart is not None:
+            target = counterpart
+        else:
+            continue
+        status = (notice.detail or "").split(":", 1)[0]
+        template = _PROJECT_STATUS_SENTENCES.get(status)
+        if template is not None:
+            sentences += template.format(project=name_of(target))
+    return sentences
+
+
 _MISSING_RELEASE_SIDES: Final[
     dict[NoticeCode, tuple[Literal["subject", "counterpart"], bool]]
 ] = {
@@ -1086,6 +1129,9 @@ def _resolved_summary(
         verdict.notices, subject=relation.subject, counterpart=relation.counterpart
     )
     summary += _withdrawn_sentences(
+        verdict.notices, subject=relation.subject, counterpart=relation.counterpart
+    )
+    summary += _project_status_sentences(
         verdict.notices, subject=relation.subject, counterpart=relation.counterpart
     )
     if "no_wheel_for_runtime" in codes:
@@ -1405,6 +1451,7 @@ def summarise_context(
         + _context_python_sentences(outcome.notices, target)
         + _platform_sentences(outcome.notices, target)
         + _withdrawn_sentences(outcome.notices, subject=target)
+        + _project_status_sentences(outcome.notices, subject=target)
     )
 
 

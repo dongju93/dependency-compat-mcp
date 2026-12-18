@@ -45,6 +45,9 @@ from dependency_compat_mcp.adapters.protocol import (
     LatestReleaseFailed,
     LatestReleaseLookup,
     LookupFailed,
+    ProjectStatus,
+    ProjectStatusFailed,
+    ProjectStatusLookup,
     ReleaseDocument,
     ReleaseLookup,
     ReleaseNotFound,
@@ -151,6 +154,7 @@ from dependency_compat_mcp.notes import (
     extras_notice,
     looks_for_reverse_declaration,
     platform_environment_notice,
+    project_status_notice,
     requires_python_notice,
     wheel_coverage_notice,
 )
@@ -272,6 +276,11 @@ class CompatibilityService:
     _core_metadata_flights: SingleFlight[str, CoreMetadataLookup] = field(
         init=False, repr=False
     )
+    # PyPI's PEP 792 project status, keyed by project name.
+    _project_status_cache: TtlCache[str, ProjectStatus] = field(init=False, repr=False)
+    _project_status_flights: SingleFlight[str, ProjectStatusLookup] = field(
+        init=False, repr=False
+    )
     # Documents re-read because they lacked a release, keyed like their own caches.
     _rechecked: TtlCache[str, bool] = field(init=False, repr=False)
 
@@ -304,6 +313,10 @@ class CompatibilityService:
             ttl_seconds=self.cache_ttl_seconds, clock=self.clock
         )
         self._core_metadata_flights = SingleFlight()
+        self._project_status_cache = TtlCache(
+            ttl_seconds=self.cache_ttl_seconds, clock=self.clock
+        )
+        self._project_status_flights = SingleFlight()
         self._rechecked = TtlCache(ttl_seconds=self._absence_ttl(), clock=self.clock)
 
     def _absence_ttl(self) -> float:
@@ -315,6 +328,56 @@ class CompatibilityService:
             return False
         self._rechecked.set(document_key, True)
         return True
+
+    async def _project_status(
+        self, target: Target, role: LookupRole, deadline: float
+    ) -> tuple[ProjectStatus | None, SourceCheck | None]:
+        """PyPI's PEP 792 status for ``target``'s project, and the row saying what was read.
+
+        Optional, like the latest pointer: it runs inside the call's budget, and a failure
+        only leaves the status out. Any other target has no such status, and no row.
+        """
+        if not isinstance(target, PyPITarget):
+            return None, None
+        name = str(target.name)
+        lookup: ProjectStatusLookup | None = self._project_status_cache.get(name)
+        if lookup is None:
+
+            async def fetch_and_store() -> ProjectStatusLookup:
+                fetched = await self.pypi.fetch_project_status(target.name)
+                if isinstance(fetched, ProjectStatus):
+                    self._project_status_cache.set(name, fetched)
+                return fetched
+
+            try:
+                async with asyncio.timeout_at(deadline):
+                    lookup = await self._project_status_flights.run(
+                        name, fetch_and_store
+                    )
+            except TimeoutError:
+                lookup = ProjectStatusFailed(detail="timeout")
+        check = SourceCheck(
+            source=self.pypi.project_status_source_id,
+            target=_release_of(target),
+            role=role,
+            outcome="ok" if isinstance(lookup, ProjectStatus) else "failed",
+            required=False,
+            detail=lookup.detail if isinstance(lookup, ProjectStatusFailed) else None,
+        )
+        return (lookup if isinstance(lookup, ProjectStatus) else None), check
+
+    async def _project_statuses(
+        self, relation: ResolvedRelation, deadline: float
+    ) -> tuple[
+        tuple[ProjectStatus | None, SourceCheck | None],
+        tuple[ProjectStatus | None, SourceCheck | None],
+    ]:
+        """Both sides' project statuses, read concurrently."""
+        declaring, declared = await asyncio.gather(
+            self._project_status(relation.declaring, "declaring", deadline),
+            self._project_status(relation.declared_about, "declared_about", deadline),
+        )
+        return declaring, declared
 
     # ----------------------------------------------------------------------------------
     # check_compatibility
@@ -365,9 +428,23 @@ class CompatibilityService:
         self, relation: ResolvedRelation
     ) -> CheckCompatibilityResult:
         deadline = asyncio.get_running_loop().time() + self.request_budget_seconds
-        declaring_side, declared_side = await self._collect_both(
-            relation.declaring, relation.declared_about
+        async with asyncio.TaskGroup() as group:
+            sides = group.create_task(
+                self._collect_both(relation.declaring, relation.declared_about)
+            )
+            statuses = group.create_task(self._project_statuses(relation, deadline))
+        declaring_side, declared_side = sides.result()
+        (declaring_status, declaring_row), (declared_status, declared_row) = (
+            statuses.result()
         )
+        if declaring_row is not None:
+            declaring_side = replace(
+                declaring_side, checks=(*declaring_side.checks, declaring_row)
+            )
+        if declared_row is not None:
+            declared_side = replace(
+                declared_side, checks=(*declared_side.checks, declared_row)
+            )
         if isinstance(relation.declared_about, PyPITarget):
             # Only a requirement on another project reads the dependency list.
             declaring_side = await self._with_core_metadata(
@@ -423,6 +500,29 @@ class CompatibilityService:
             declared_side.document,
             runtime_builds=declared_side.builds,
         )
+        status_evidence: list[Evidence] = []
+        # Notice codes follow the caller's argument order, as for yanks.
+        declaring_is_subject = relation.declaring == relation.subject
+        for target, status, side in (
+            (
+                relation.declaring,
+                declaring_status,
+                "subject" if declaring_is_subject else "counterpart",
+            ),
+            (
+                relation.declared_about,
+                declared_status,
+                "counterpart" if declaring_is_subject else "subject",
+            ),
+        ):
+            noted = project_status_notice(target, status, side)
+            if noted is not None:
+                notice, evidence = noted
+                verdict = replace(
+                    verdict, notices=sorted_notices((*verdict.notices, notice))
+                )
+                status_evidence.append(evidence)
+        note_evidence = (*note_evidence, *status_evidence)
         return self._check_result(
             relation,
             declaring_side,
@@ -950,11 +1050,22 @@ class CompatibilityService:
         schedule is fetched here as well as on the verdict path.
         """
         deadline = asyncio.get_running_loop().time() + self.request_budget_seconds
-        side = await self._collect_one_with_budget(
-            target, role="declaring", with_lifecycle=True
-        )
+        async with asyncio.TaskGroup() as group:
+            collected = group.create_task(
+                self._collect_one_with_budget(
+                    target, role="declaring", with_lifecycle=True
+                )
+            )
+            status_lookup = group.create_task(
+                self._project_status(target, "declaring", deadline)
+            )
+        side = collected.result()
+        status, status_row = status_lookup.result()
+        if status_row is not None:
+            side = replace(side, checks=(*side.checks, status_row))
         side = await self._with_core_metadata(side, target, "declaring", deadline)
         state_notices = release_state_notices("subject", side.yanked, side.deprecated)
+        status_noted = project_status_notice(target, status, "subject")
         if not side.found and not any(
             check.required and check.outcome == "failed" for check in side.checks
         ):
@@ -976,6 +1087,9 @@ class CompatibilityService:
 
         if side.document is not None:
             evidence.extend(side.document.evidence)
+            if status_noted is not None:
+                state_notices.append(status_noted[0])
+                evidence.append(status_noted[1])
             for claim in side.document.claims:
                 constraint, guards = _claim_to_constraint(claim)
                 marker_guarded = marker_guarded or guards[0]

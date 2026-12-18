@@ -47,6 +47,9 @@ __all__ = [
     "LatestReleaseLookup",
     "LookupFailed",
     "PlatformRestriction",
+    "ProjectStatus",
+    "ProjectStatusFailed",
+    "ProjectStatusLookup",
     "RegistryAdapter",
     "ReleaseDocument",
     "ReleaseLookup",
@@ -282,6 +285,31 @@ class LatestReleaseFailed:
 
 
 type LatestReleaseLookup = LatestRelease | LatestReleaseFailed
+
+
+@dataclass(frozen=True, slots=True)
+class ProjectStatus:
+    """The PEP 792 status PyPI's index states for a whole project.
+
+    ``status`` is one of ``active``, ``archived``, ``deprecated`` and ``quarantined``; an
+    index that states none means ``active``. ``reason`` is the maintainers' own words,
+    verbatim, when the index carries them. ``url`` is the page the status was read from.
+    """
+
+    status: str
+    reason: str | None
+    url: str
+    retrieved_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class ProjectStatusFailed:
+    """The project status could not be read. ``detail`` is a stable code."""
+
+    detail: str
+
+
+type ProjectStatusLookup = ProjectStatus | ProjectStatusFailed
 
 
 class RegistryAdapter(Protocol):
