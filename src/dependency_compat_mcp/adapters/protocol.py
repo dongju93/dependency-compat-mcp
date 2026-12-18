@@ -26,10 +26,16 @@ from dependency_compat_mcp.domain.claims import (
     SourceId,
     YankedInfo,
 )
-from dependency_compat_mcp.domain.targets import Namespace, Target, TargetId
+from dependency_compat_mcp.domain.targets import (
+    CanonicalName,
+    Namespace,
+    Target,
+    TargetId,
+)
 from dependency_compat_mcp.domain.wheels import WheelTag
 
 __all__ = [
+    "AliasedDependency",
     "LatestRelease",
     "LatestReleaseFailed",
     "LatestReleaseLookup",
@@ -42,6 +48,20 @@ __all__ = [
     "evidence_index",
     "select_claims",
 ]
+
+
+@dataclass(frozen=True, slots=True)
+class AliasedDependency:
+    """An npm dependency that installs ``package`` under the folder name ``alias``.
+
+    The package's code reaches that copy as ``alias``, so the range says nothing about which
+    ``package`` release satisfies an import of ``package`` itself.
+    """
+
+    alias: str
+    package: CanonicalName
+    expression: str
+    evidence: Evidence
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,6 +95,10 @@ class ReleaseDocument:
     # that fits the interpreter is yanked - which is the question this service answers.
     yanked_wheel_tags: tuple[WheelTag, ...] = ()
     has_yanked_sdist: bool = False
+    # npm only: dependencies installed under another name (`"string-width-cjs":
+    # "npm:string-width@^4.2.0"`). They are not gates on the package's own name, so they
+    # carry no claim; the evidence travels with them and is cited only when reported.
+    aliases: tuple[AliasedDependency, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

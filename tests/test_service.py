@@ -642,6 +642,84 @@ def test_a_peer_declared_only_by_the_counterpart_is_pointed_at() -> None:
     assert "swap the two arguments" in result["summary"]
 
 
+_CLIUI_DEPENDENCIES: Final = {
+    "string-width": "^5.1.2",
+    "string-width-cjs": "npm:string-width@^4.2.0",
+    "strip-ansi-cjs": "npm:strip-ansi@^6.0.1",
+}
+
+
+def test_an_aliased_copy_of_the_counterpart_is_noticed_beside_the_gate() -> None:
+    """@isaacs/cliui requires string-width ^5 and installs 4.x as string-width-cjs."""
+    fetcher = FakeFetcher(
+        payloads={
+            npm_url("@isaacs/cliui", "8.0.2"): npm_manifest(
+                "@isaacs/cliui", "8.0.2", dependencies=_CLIUI_DEPENDENCIES
+            ),
+            npm_url("string-width", "4.2.3"): npm_manifest("string-width", "4.2.3"),
+        }
+    )
+    result = _check(
+        build_service(fetcher),
+        ("npm", "@isaacs/cliui", "8.0.2"),
+        ("npm", "string-width", "4.2.3"),
+    )
+
+    assert result["verdict"] == "unsupported"
+    (notice,) = result["notices"]
+    assert notice["code"] == "counterpart_installed_under_alias"
+    (aliased,) = [e for e in result["evidence"] if e["id"] in notice["evidence_ids"]]
+    assert 'dependencies["string-width-cjs"]' in aliased["substantiates"]
+    assert len(result["evidence"]) == 2
+    assert result["summary"].endswith(
+        " npm:@isaacs/cliui 8.0.2 also installs a separate copy of string-width under an "
+        "alias; the package reaches that copy only by the alias, so it does not answer "
+        "this check."
+    )
+
+
+def test_an_alias_alone_is_still_no_declared_relationship() -> None:
+    fetcher = FakeFetcher(
+        payloads={
+            npm_url("@isaacs/cliui", "8.0.2"): npm_manifest(
+                "@isaacs/cliui", "8.0.2", dependencies=_CLIUI_DEPENDENCIES
+            ),
+            npm_url("strip-ansi", "6.0.1"): npm_manifest("strip-ansi", "6.0.1"),
+        }
+    )
+    result = _check(
+        build_service(fetcher),
+        ("npm", "@isaacs/cliui", "8.0.2"),
+        ("npm", "strip-ansi", "6.0.1"),
+    )
+
+    assert result["reason"] == "no_declared_relationship"
+    assert [n["code"] for n in result["notices"]] == [
+        "counterpart_installed_under_alias"
+    ]
+    (evidence,) = result["evidence"]
+    assert 'installing strip-ansi "^6.0.1"' in evidence["substantiates"]
+
+
+def test_an_alias_of_another_package_is_not_mentioned() -> None:
+    fetcher = FakeFetcher(
+        payloads={
+            npm_url("@isaacs/cliui", "8.0.2"): npm_manifest(
+                "@isaacs/cliui", "8.0.2", dependencies=_CLIUI_DEPENDENCIES
+            ),
+            npm_url("wrap-ansi", "8.1.0"): npm_manifest("wrap-ansi", "8.1.0"),
+        }
+    )
+    result = _check(
+        build_service(fetcher),
+        ("npm", "@isaacs/cliui", "8.0.2"),
+        ("npm", "wrap-ansi", "8.1.0"),
+    )
+
+    assert result["notices"] == []
+    assert "alias" not in result["summary"]
+
+
 def test_no_pointer_when_neither_side_declares_the_other() -> None:
     fetcher = FakeFetcher(
         payloads={

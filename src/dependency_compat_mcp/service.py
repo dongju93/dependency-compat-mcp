@@ -367,6 +367,7 @@ class CompatibilityService:
         verdict, wheel_evidence = _note_wheel_coverage(
             verdict, relation, declaring_side
         )
+        verdict, alias_evidence = _note_aliased_copy(verdict, relation, declaring_side)
         return self._check_result(
             relation,
             declaring_side,
@@ -374,7 +375,7 @@ class CompatibilityService:
             verdict,
             latest,
             no_newer,
-            (*reverse_evidence, *wheel_evidence),
+            (*reverse_evidence, *wheel_evidence, *alias_evidence),
         )
 
     def _evaluate(
@@ -1175,6 +1176,44 @@ def _note_wheel_coverage(
     )
     notice = Notice(code=code, evidence_ids=(evidence.id,))
     return replace(verdict, notices=sorted_notices((*verdict.notices, notice))), (
+        evidence,
+    )
+
+
+def _note_aliased_copy(
+    verdict: Verdict, relation: ResolvedRelation, declaring_side: _Collected
+) -> tuple[Verdict, tuple[Evidence, ...]]:
+    """Say so when the subject also installs the counterpart under another name.
+
+    @isaacs/cliui 8.0.2 requires ``string-width`` ``^5.1.2`` and also declares
+    ``"string-width-cjs": "npm:string-width@^4.2.0"``. Asked about string-width 4.2.3, the
+    gate on the name ``string-width`` decides, so the verdict stays ``unsupported``; the
+    aliased copy lives in its own folder and the package reaches it only by the alias. It is
+    reported with its evidence so the caller sees why 4.x still ends up installed, and is
+    never evaluated: no import of ``string-width`` resolves to it.
+    """
+    document = declaring_side.document
+    if (
+        document is None
+        or not isinstance(relation.declaring, NpmTarget)
+        or not isinstance(relation.declared_about, NpmTarget)
+    ):
+        return verdict, ()
+    taken = {item.id for item in document.evidence}
+    evidence = tuple(
+        alias.evidence
+        for alias in document.aliases
+        if alias.package == relation.declared_about.name
+        and alias.evidence.id not in taken
+    )
+    if not evidence:
+        return verdict, ()
+    notice = Notice(
+        code="counterpart_installed_under_alias",
+        evidence_ids=tuple(item.id for item in evidence),
+    )
+    return (
+        replace(verdict, notices=sorted_notices((*verdict.notices, notice))),
         evidence,
     )
 

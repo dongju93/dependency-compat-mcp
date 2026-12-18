@@ -182,7 +182,9 @@ PyPI가 해당 릴리스의 의존성 목록을 기록하지 않은 경우(`requ
 
 `npm:node`나 `pypi:python`처럼 런타임 이름을 패키지로 넘긴 경우도 있습니다. npm의 `node`는 Node.js 바이너리를 배포하는 별도 패키지이고 PyPI에는 `python` 프로젝트가 없어서, engines.node나 requires_python은 평가되지 않습니다. 판정이 `unknown`이면 `notices`에 `runtime_named_as_package`를 붙이고 요약 끝에 `runtime` 네임스페이스를 쓰라고 안내합니다. 실제로 `npm:node` 패키지를 의존성으로 선언한 경우처럼 판정이 나오면 붙이지 않습니다.
 
-PyPI 패키지 × Python 런타임에서는 `requires_python`이 그 버전을 받아들여도, 릴리스가 올린 wheel 중 그 CPython 버전에 맞는 것이 없을 수 있습니다. 예를 들어 numpy 1.26.4는 `>=3.9`를 선언하지만 CPython 3.13용 wheel이 없습니다. 이때는 판정을 바꾸지 않고 `notices`에 `no_wheel_for_runtime`(소스 배포판으로 빌드해야 함) 또는 `no_distribution_for_runtime`(소스 배포판도 없어 설치할 파일이 없음)을 붙이고, 요약 끝에 그 사실을 적습니다. wheel의 인터프리터·ABI 태그만 보고 플랫폼 태그는 보지 않으며, yank된 파일은 빼고 셉니다. wheel 없이 소스 배포판만 올리는 패키지는 모든 버전에서 똑같이 빌드하므로 알리지 않습니다.
+PyPI 패키지 × Python 런타임에서는 `requires_python`이 그 버전을 받아들여도, 릴리스가 올린 wheel 중 그 CPython 버전에 맞는 것이 없을 수 있습니다. 예를 들어 numpy 1.26.4는 `>=3.9`를 선언하지만 CPython 3.13용 wheel이 없습니다. 이때는 판정을 바꾸지 않고 `notices`에 `no_wheel_for_runtime`(소스 배포판으로 빌드해야 함) 또는 `no_distribution_for_runtime`(소스 배포판도 없어 설치할 파일이 없음)을 붙이고, 요약 끝에 그 사실을 적습니다. wheel의 인터프리터·ABI 태그만 보고 플랫폼 태그는 보지 않습니다. 디버그(`cp313d`)·free-threaded(`cp313t`) ABI는 기본 빌드에 맞지 않는 것으로 봅니다. yank된 파일은 pip처럼, 그 버전에 맞는 파일이 모두 yank됐을 때만 정확한 버전 지정 설치에 쓰인다고 봅니다. wheel 없이 소스 배포판만 올리는 패키지는 모든 버전에서 똑같이 빌드하므로 알리지 않습니다.
+
+npm 패키지가 상대 패키지를 별칭으로도 설치하면(`"string-width-cjs": "npm:string-width@^4.2.0"`처럼) 판정은 상대 패키지 자신의 이름에 대한 선언으로만 내리고, `notices`에 `counterpart_installed_under_alias`와 그 선언을 근거로 붙입니다. 별칭으로 받은 사본은 별도 폴더에 설치되어 그 별칭으로만 쓰이므로, 상대 이름에 대한 요구를 대신하지 않습니다. 예를 들어 @isaacs/cliui 8.0.2 × string-width 4.2.3은 `string-width`에 대한 `^5.1.2` 때문에 `unsupported`이고, 4.x가 별칭으로 함께 설치된다는 사실을 요약 끝에 적습니다.
 
 **3. 프로젝트 전체의 설치 가능성을 계산하는 의존성 해결 도구(resolver)를 대체하지 않습니다.** 서버는 첫 번째 입력인 `subject`가 두 번째 입력에 대해 선언한 **직접 버전 제약**만 확인합니다. 서버는 하위 의존성을 따라가거나, 버전 범위에서 설치할 버전을 고르거나, 여러 패키지의 버전 충돌을 해결하지 않습니다. **이 서버의 역할은 의존성 해결이 아니라 선언된 조건과 근거를 설명하는 것입니다.**
 
