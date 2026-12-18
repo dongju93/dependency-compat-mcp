@@ -843,6 +843,69 @@ def test_an_optional_peer_without_a_range_is_noticed_on_no_relationship() -> Non
     )
 
 
+def test_a_dev_dependency_is_noticed_on_no_relationship() -> None:
+    """express 4.21.0 lists mocha only in devDependencies."""
+    fetcher = FakeFetcher(
+        payloads={
+            npm_url("express", "4.21.0"): npm_manifest(
+                "express",
+                "4.21.0",
+                dependencies={"debug": "2.6.9"},
+                dev_dependencies={"mocha": "10.2.0"},
+            ),
+            npm_url("mocha", "10.7.3"): npm_manifest("mocha", "10.7.3"),
+        }
+    )
+    result = _check(
+        build_service(fetcher),
+        ("npm", "express", "4.21.0"),
+        ("npm", "mocha", "10.7.3"),
+    )
+
+    assert result["verdict"] == "unknown"
+    assert result["reason"] == "no_declared_relationship"
+    (notice,) = result["notices"]
+    assert notice["code"] == "counterpart_dev_dependency"
+    assert notice["detail"] == "10.2.0"
+    (evidence,) = result["evidence"]
+    assert notice["evidence_ids"] == [evidence["id"]]
+    assert evidence["substantiates"].endswith(
+        'lists "mocha" in devDependencies as "10.2.0".'
+    )
+    assert result["summary"].endswith(
+        " npm:express 4.21.0 lists mocha in devDependencies, which npm installs only "
+        "when npm:express 4.21.0 itself is the project being installed, never for a "
+        "project that depends on it, so its range there is not a requirement."
+    )
+
+
+def test_a_peer_with_a_dev_copy_is_judged_on_the_peer_alone() -> None:
+    """eslint-plugin-react lists eslint as a peer and a dev dependency; the peer decides."""
+    fetcher = FakeFetcher(
+        payloads={
+            npm_url("eslint-plugin-react", "7.37.2"): npm_manifest(
+                "eslint-plugin-react",
+                "7.37.2",
+                peer_dependencies={"eslint": "^8 || ^9.7"},
+                dev_dependencies={"eslint": "^8.57.0"},
+            ),
+            npm_url("eslint", "9.17.0"): npm_manifest("eslint", "9.17.0"),
+        }
+    )
+    result = _check(
+        build_service(fetcher),
+        ("npm", "eslint-plugin-react", "7.37.2"),
+        ("npm", "eslint", "9.17.0"),
+    )
+
+    assert result["verdict"] == "supported"
+    assert result["notices"] == []
+    assert "devDependencies" not in result["summary"]
+    assert all(
+        "devDependencies" not in item["substantiates"] for item in result["evidence"]
+    )
+
+
 def test_a_ranged_declaration_leaves_no_optional_peer_notice() -> None:
     """A real gate decides; the meta-only mention adds nothing to a decided verdict."""
     fetcher = FakeFetcher(

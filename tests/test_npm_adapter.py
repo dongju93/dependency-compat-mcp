@@ -304,6 +304,37 @@ def test_bundled_dependencies_are_read_under_either_spelling() -> None:
     assert semver.substantiates.endswith('lists "semver" in bundleDependencies.')
 
 
+def test_dev_dependencies_are_kept_apart_from_the_claims() -> None:
+    """devDependencies gate nothing a dependent installs, so they are no claims."""
+    payload = load("npm_sample_package.json")["versions"]["4.19.2"]
+    payload["dependencies"] = {"ms": "^2.1.0"}
+    payload["devDependencies"] = {
+        "typescript": "^5.6.0",
+        "mocha-cjs": "npm:mocha@^10.0.0",
+        "debug": "npm:debug@^4.3.0",
+        "chai": 5,
+        "Bad Name": "^1.0.0",
+    }
+    document = parse_manifest(npm_target(), payload, retrieved_at=RETRIEVED_AT)
+    assert isinstance(document, ReleaseDocument)
+
+    assert [
+        (item.package.value, item.expression) for item in document.dev_dependencies
+    ] == [
+        ("debug", "^4.3.0"),
+        ("typescript", "^5.6.0"),
+    ]
+    typescript = document.dev_dependencies[1].evidence
+    assert typescript.id == "npm:devDependencies:typescript"
+    assert typescript.substantiates.endswith(
+        'lists "typescript" in devDependencies as "^5.6.0".'
+    )
+    assert not any(
+        claim_evidence_id(claim).endswith(":typescript") for claim in document.claims
+    )
+    assert typescript not in document.evidence
+
+
 def test_bundle_dependencies_true_bundles_every_dependency() -> None:
     payload = load("npm_sample_package.json")["versions"]["4.19.2"]
     payload["dependencies"] = {"semver": "^7.6.3", "chalk": "^5.3.0"}

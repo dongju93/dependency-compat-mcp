@@ -424,6 +424,7 @@ class CompatibilityService:
         verdict, peer_evidence = _note_unranged_optional_peer(
             verdict, relation, declaring_side
         )
+        verdict, dev_evidence = _note_dev_dependency(verdict, relation, declaring_side)
         verdict, bundled_evidence = _note_bundled_copy(
             verdict, relation, declaring_side
         )
@@ -442,6 +443,7 @@ class CompatibilityService:
                 *wheel_evidence,
                 *alias_evidence,
                 *peer_evidence,
+                *dev_evidence,
                 *bundled_evidence,
                 *platform_evidence,
             ),
@@ -1807,6 +1809,49 @@ def _note_unranged_optional_peer(
     return (
         replace(verdict, notices=sorted_notices((*verdict.notices, notice))),
         evidence,
+    )
+
+
+def _note_dev_dependency(
+    verdict: Verdict,
+    relation: ResolvedRelation,
+    declaring_side: _Collected,
+) -> tuple[Verdict, tuple[Evidence, ...]]:
+    """Say so when the subject names the counterpart in ``devDependencies``.
+
+    A library that builds with typescript lists it there and nowhere else, so asking it
+    about typescript stays ``no_declared_relationship``: npm installs development
+    dependencies only for the package's own checkout, never for a project that depends on
+    it. The notice carries the range as written, which tells the caller what the publisher
+    developed against without passing it off as a requirement. Only that answer gets it;
+    any other verdict already rests on a real declaration.
+    """
+    document = declaring_side.document
+    if (
+        document is None
+        or not isinstance(verdict, Unknown)
+        or verdict.reason != "no_declared_relationship"
+        or not isinstance(relation.declared_about, NpmTarget)
+    ):
+        return verdict, ()
+    entry = next(
+        (
+            item
+            for item in document.dev_dependencies
+            if item.package == relation.declared_about.name
+        ),
+        None,
+    )
+    if entry is None:
+        return verdict, ()
+    notice = Notice(
+        code="counterpart_dev_dependency",
+        evidence_ids=(entry.evidence.id,),
+        detail=entry.expression,
+    )
+    return (
+        replace(verdict, notices=sorted_notices((*verdict.notices, notice))),
+        (entry.evidence,),
     )
 
 

@@ -43,6 +43,7 @@ from typing import Final, assert_never
 from dependency_compat_mcp.adapters.protocol import (
     AliasedDependency,
     BundledDependency,
+    DevDependency,
     LookupFailed,
     PlatformRestriction,
     ReleaseDocument,
@@ -315,6 +316,7 @@ def parse_manifest(
         aliases=_aliases(payload, context),
         unranged_optional_peers=_unranged_optional_peers(payload, context),
         bundled=_bundled(payload, context),
+        dev_dependencies=_dev_dependencies(payload, context),
         platform=_platform(payload, context),
     )
 
@@ -576,6 +578,53 @@ def _bundled(
                         f"{context.target.name} {context.target.version} "
                         + (how or f'lists "{raw_name}" in bundleDependencies')
                         + "."
+                    ),
+                    provenance=context.provenance,
+                ),
+            )
+        )
+    return tuple(found)
+
+
+def _dev_dependencies(
+    manifest: Mapping[str, object], context: _Context
+) -> tuple[DevDependency, ...]:
+    """``devDependencies`` entries, kept apart from the claims.
+
+    npm installs them only for the package's own development, so they constrain nothing a
+    dependent project installs. An entry that installs another package under its key
+    (``"x": "npm:y@^1"``) is left out, as it is no statement about a package named ``x``.
+    """
+    entries = manifest.get("devDependencies")
+    if not isinstance(entries, dict):
+        return ()
+    found: list[DevDependency] = []
+    for raw_name in sorted(name for name in entries if isinstance(name, str)):
+        expression = entries[raw_name]
+        if not isinstance(expression, str):
+            continue
+        try:
+            package = parse_npm_name(raw_name)
+        except InputError:
+            continue
+        if expression.strip().startswith(_ALIAS_PREFIX):
+            aliased = _parse_alias(expression.strip())
+            if aliased is None or aliased[0] != package:
+                continue
+            expression = aliased[1]
+        found.append(
+            DevDependency(
+                package=package,
+                expression=expression,
+                evidence=NarrativeEvidence(
+                    id=f"npm:devDependencies:{package}",
+                    tier="A",
+                    source_type="registry_metadata",
+                    title=context.title,
+                    url=context.url,
+                    substantiates=(
+                        f"{context.target.name} {context.target.version} lists "
+                        f'"{raw_name}" in devDependencies as "{expression}".'
                     ),
                     provenance=context.provenance,
                 ),

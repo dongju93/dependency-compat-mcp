@@ -118,6 +118,9 @@ EXPECTED_TEMPLATES: tuple[str, ...] = (
     "package reaches that copy only by the alias, so it does not answer this check.",
     " {declaring} marks {package} as an optional peer in peerDependenciesMeta but gives "
     "it no range in peerDependencies, so npm checks no version of it.",
+    " {declaring} lists {package} in devDependencies, which npm installs only when "
+    "{declaring} itself is the project being installed, never for a project that "
+    "depends on it, so its range there is not a requirement.",
     " {declaring} ships its own copy of {package} (bundleDependencies), so npm uses that "
     "copy rather than installing a {package} release from the registry.",
     " {declared_about} installs only on {platforms}; npm refuses it on other platforms, "
