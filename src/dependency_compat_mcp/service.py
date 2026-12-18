@@ -1606,9 +1606,7 @@ def _note_wheel_coverage(
         "no_wheel_for_runtime" if builds_from_source else "no_distribution_for_runtime"
     )
     notice = Notice(code=code, evidence_ids=(evidence.id,))
-    return replace(verdict, notices=sorted_notices((*verdict.notices, notice))), (
-        evidence,
-    )
+    return _with_notice(verdict, notice), (evidence,)
 
 
 def _note_aliased_copy(
@@ -1652,7 +1650,7 @@ def _note_aliased_copy(
         evidence_ids=tuple(item.id for item in evidence),
     )
     return (
-        replace(verdict, notices=sorted_notices((*verdict.notices, notice))),
+        _with_notice(verdict, notice),
         evidence,
     )
 
@@ -1687,7 +1685,7 @@ def _note_bundled_copy(
         code="counterpart_bundled", evidence_ids=tuple(item.id for item in evidence)
     )
     return (
-        replace(verdict, notices=sorted_notices((*verdict.notices, notice))),
+        _with_notice(verdict, notice),
         evidence,
     )
 
@@ -1712,7 +1710,7 @@ def _note_platform_restriction(
         detail=platform.render(),
     )
     return (
-        replace(verdict, notices=sorted_notices((*verdict.notices, notice))),
+        _with_notice(verdict, notice),
         (platform.evidence,),
     )
 
@@ -1747,7 +1745,7 @@ def _note_prerelease_exclusion(
         code="counterpart_prerelease_excluded",
         evidence_ids=verdict.verdict_evidence_ids,
     )
-    return replace(verdict, notices=sorted_notices((*verdict.notices, notice)))
+    return _with_notice(verdict, notice)
 
 
 _NODE_RUNTIME: Final = TargetId(namespace="runtime", name=CanonicalName("node"))
@@ -1792,7 +1790,7 @@ def _note_engines_node_mismatch(
     if not outside:
         return verdict
     notice = Notice(code="engines_node_mismatch", evidence_ids=outside)
-    return replace(verdict, notices=sorted_notices((*verdict.notices, notice)))
+    return _with_notice(verdict, notice)
 
 
 def _note_engines_node_undeclared(
@@ -1824,7 +1822,7 @@ def _note_engines_node_undeclared(
     ):
         return verdict
     notice = Notice(code="engines_node_undeclared")
-    return replace(verdict, notices=sorted_notices((*verdict.notices, notice)))
+    return _with_notice(verdict, notice)
 
 
 def _statement_explanation(statement: CompatibilityStatement) -> str:
@@ -1845,6 +1843,29 @@ def _statement_explanation(statement: CompatibilityStatement) -> str:
 _COPY_NOTICES: Final = frozenset(
     {"counterpart_bundled", "counterpart_installed_under_alias"}
 )
+
+
+def _with_notice[V: Verdict](verdict: V, notice: Notice) -> V:
+    """``verdict`` with ``notice`` added, keeping the notices in their canonical order."""
+    return replace(verdict, notices=sorted_notices((*verdict.notices, notice)))
+
+
+def _cited_gates(
+    verdict: Unsupported, document: ReleaseDocument
+) -> tuple[InstallationGate, ...]:
+    """The installation gates an ``unsupported`` verdict rests on.
+
+    Empty when the verdict cites anything that is not one of ``document``'s gates, so a
+    note that describes how an installer treats those gates is never attached to an
+    exclusion that came from somewhere else.
+    """
+    gates = {
+        claim.evidence_id: claim
+        for claim in document.claims
+        if isinstance(claim, InstallationGate)
+    }
+    cited = tuple(gates.get(identifier) for identifier in verdict.verdict_evidence_ids)
+    return tuple(gate for gate in cited if gate is not None) if all(cited) else ()
 
 
 def _note_nested_copy(
@@ -1873,20 +1894,13 @@ def _note_nested_copy(
         or any(notice.code in _COPY_NOTICES for notice in verdict.notices)
     ):
         return verdict
-    gates = {
-        claim.evidence_id: claim
-        for claim in document.claims
-        if isinstance(claim, InstallationGate)
-    }
-    cited = [gates.get(identifier) for identifier in verdict.verdict_evidence_ids]
-    if not cited or not all(
-        gate is not None and not gate.peer and not gate.not_a_range for gate in cited
-    ):
+    cited = _cited_gates(verdict, document)
+    if not cited or not all(not gate.peer and not gate.not_a_range for gate in cited):
         return verdict
     notice = Notice(
         code="counterpart_nested_copy", evidence_ids=verdict.verdict_evidence_ids
     )
-    return replace(verdict, notices=sorted_notices((*verdict.notices, notice)))
+    return _with_notice(verdict, notice)
 
 
 def _note_peer_conflict(
@@ -1914,20 +1928,13 @@ def _note_peer_conflict(
         or any(notice.code in _COPY_NOTICES for notice in verdict.notices)
     ):
         return verdict
-    gates = {
-        claim.evidence_id: claim
-        for claim in document.claims
-        if isinstance(claim, InstallationGate)
-    }
-    cited = [gates.get(identifier) for identifier in verdict.verdict_evidence_ids]
-    if not cited or not all(
-        gate is not None and gate.peer and not gate.not_a_range for gate in cited
-    ):
+    cited = _cited_gates(verdict, document)
+    if not cited or not all(gate.peer and not gate.not_a_range for gate in cited):
         return verdict
     notice = Notice(
         code="counterpart_peer_conflict", evidence_ids=verdict.verdict_evidence_ids
     )
-    return replace(verdict, notices=sorted_notices((*verdict.notices, notice)))
+    return _with_notice(verdict, notice)
 
 
 def _note_resolution_conflict(
@@ -1952,16 +1959,14 @@ def _note_resolution_conflict(
         or not isinstance(relation.declared_about, PyPITarget)
     ):
         return verdict
-    gates = {
-        claim.evidence_id
-        for claim in document.claims
-        if isinstance(claim, InstallationGate) and not claim.not_a_range
-    }
-    cited = verdict.verdict_evidence_ids
-    if not cited or not all(identifier in gates for identifier in cited):
+    cited = _cited_gates(verdict, document)
+    if not cited or any(gate.not_a_range for gate in cited):
         return verdict
-    notice = Notice(code="counterpart_resolution_conflict", evidence_ids=cited)
-    return replace(verdict, notices=sorted_notices((*verdict.notices, notice)))
+    notice = Notice(
+        code="counterpart_resolution_conflict",
+        evidence_ids=verdict.verdict_evidence_ids,
+    )
+    return _with_notice(verdict, notice)
 
 
 def _note_pip_skip(
@@ -1975,9 +1980,9 @@ def _note_pip_skip(
     ``unsupported``. pip enforces that field before it looks at any file: a pinned
     install finds no matching distribution, and an unpinned one picks the newest release
     whose Requires-Python admits the interpreter *and* that has a file pip can install
-    there; a wheel-only release built for other CPythons is skipped as well. Both are what a caller asking
-    "can I use this release" next needs to know. Added only when every range the verdict
-    cites is the subject's own Requires-Python gate.
+    there; a wheel-only release built for other CPythons is skipped as well. Both are
+    what a caller asking "can I use this release" next needs to know. Added only when
+    every range the verdict cites is the subject's own Requires-Python gate.
     """
     document = declaring_side.document
     if (
@@ -1987,16 +1992,10 @@ def _note_pip_skip(
         or not isinstance(relation.declared_about, PythonRuntimeTarget)
     ):
         return verdict
-    gates = {
-        claim.evidence_id
-        for claim in document.claims
-        if isinstance(claim, InstallationGate)
-    }
-    cited = verdict.verdict_evidence_ids
-    if not cited or not all(identifier in gates for identifier in cited):
+    if not _cited_gates(verdict, document):
         return verdict
-    notice = Notice(code="pip_skips_release", evidence_ids=cited)
-    return replace(verdict, notices=sorted_notices((*verdict.notices, notice)))
+    notice = Notice(code="pip_skips_release", evidence_ids=verdict.verdict_evidence_ids)
+    return _with_notice(verdict, notice)
 
 
 def _note_unranged_optional_peer(
@@ -2030,7 +2029,7 @@ def _note_unranged_optional_peer(
         evidence_ids=tuple(item.id for item in evidence),
     )
     return (
-        replace(verdict, notices=sorted_notices((*verdict.notices, notice))),
+        _with_notice(verdict, notice),
         evidence,
     )
 
@@ -2073,7 +2072,7 @@ def _note_dev_dependency(
         detail=entry.expression,
     )
     return (
-        replace(verdict, notices=sorted_notices((*verdict.notices, notice))),
+        _with_notice(verdict, notice),
         (entry.evidence,),
     )
 
@@ -2130,7 +2129,7 @@ def _note_reverse_declaration(
         evidence_ids=tuple(item.id for item in evidence),
     )
     return (
-        replace(verdict, notices=sorted_notices((*verdict.notices, notice))),
+        _with_notice(verdict, notice),
         evidence,
     )
 
