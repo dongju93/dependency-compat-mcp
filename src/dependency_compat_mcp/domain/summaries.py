@@ -299,6 +299,17 @@ _SAME_PACKAGE: Final = (
 _RUNTIME_REQUIREMENT_CHANGED: Final = (
     " The two releases state different {runtime} requirements: {ranges}."
 )
+# Follows `_SAME_PACKAGE` when the two releases' default dependencies differ; a long list
+# is left to the notice rather than read out in full.
+_DEPENDENCIES_CHANGED: Final = (
+    " Their default dependencies differ, older to newer: {changes}."
+)
+# Characters of change list a summary reads out; beyond it the notice carries the list.
+_DEPENDENCY_CHANGES_READ_OUT: Final = 200
+_DEPENDENCIES_CHANGED_AT_LENGTH: Final = (
+    " Their default dependencies differ too; the same_package_dependencies_changed "
+    "notice lists each change."
+)
 # Appended when the subject also depends on the counterpart under an npm alias: the verdict
 # is about the counterpart's own name, and without this the aliased copy looks forgotten.
 _INSTALLED_UNDER_ALIAS: Final = (
@@ -613,6 +624,8 @@ TEMPLATES: Final[tuple[str, ...]] = (
     _RUNTIME_LOOKALIKE,
     _SAME_PACKAGE,
     _RUNTIME_REQUIREMENT_CHANGED,
+    _DEPENDENCIES_CHANGED,
+    _DEPENDENCIES_CHANGED_AT_LENGTH,
     _NO_WHEEL_FOR_RUNTIME,
     _NO_DISTRIBUTION_FOR_RUNTIME,
     _INSTALLED_UNDER_ALIAS,
@@ -1330,6 +1343,13 @@ def _resolved_summary(
                         else "Node.js"
                     ),
                     ranges=notice.detail,
+                )
+        for notice in verdict.notices:
+            if notice.code == "same_package_dependencies_changed" and notice.detail:
+                summary += (
+                    _DEPENDENCIES_CHANGED.format(changes=notice.detail)
+                    if len(notice.detail) <= _DEPENDENCY_CHANGES_READ_OUT
+                    else _DEPENDENCIES_CHANGED_AT_LENGTH
                 )
     if relation.direction == "reversed":
         # Without this the caller cannot tell that the server answered by reading the other

@@ -133,6 +133,9 @@ EXPECTED_TEMPLATES: tuple[str, ...] = (
     "its own package, and whether moving between two releases breaks anything is not "
     "something this check can answer.",
     " The two releases state different {runtime} requirements: {ranges}.",
+    " Their default dependencies differ, older to newer: {changes}.",
+    " Their default dependencies differ too; the same_package_dependencies_changed "
+    "notice lists each change.",
     " None of {declaring}'s wheels is built for {declared_about}{platform}, so pip would "
     "build it from the source distribution.",
     " None of {declaring}'s wheels is built for {declared_about}{platform}, and no "
@@ -1114,6 +1117,7 @@ def _template_skeletons() -> set[str]:
                 newest="5.2",
                 index="python.org",
                 ranges="Requires-Python >=3.7 in 2.31.0, >=3.8 in 2.32.3",
+                changes="dropped chardet",
             )
         )
         for template in TEMPLATES

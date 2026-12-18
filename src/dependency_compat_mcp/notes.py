@@ -188,6 +188,80 @@ def _note_runtime_requirement_change(
     )
 
 
+def _note_dependency_change(
+    verdict: Verdict,
+    relation: ResolvedRelation,
+    declaring: ReleaseDocument | None,
+    declared: ReleaseDocument | None,
+) -> Verdict:
+    """Name how two releases of one package differ in what every install pulls in.
+
+    Beside the runtime range, the other fact on hand for a caller moving between two
+    releases is their dependency list: pydantic 2 adds pydantic-core, express 5 drops a
+    dozen packages. Only declarations every default install applies are compared - no
+    marker, no extra, no optional npm peer or optional dependency - since whether a
+    guarded one applies depends on an environment the pair does not name. Ranges are
+    quoted as each release states them, older release first, and a release whose list
+    PyPI did not record is never read as having none.
+    """
+    if (
+        declaring is None
+        or declared is None
+        or not declaring.dependencies_recorded
+        or not declared.dependencies_recorded
+        or not any(notice.code == "same_package" for notice in verdict.notices)
+        or not isinstance(relation.declaring, PyPITarget | NpmTarget)
+    ):
+        return verdict
+
+    def required(document: ReleaseDocument) -> dict[str, str]:
+        ranges: dict[str, dict[str, None]] = {}
+        for claim in document.claims:
+            if (
+                isinstance(claim, InstallationGate)
+                and claim.declared_about.namespace != "runtime"
+                and not claim.optional_peer
+                and not claim.optional_dependency
+                and (
+                    claim.condition is None
+                    or claim.condition.decidability == "always_true"
+                )
+            ):
+                ranges.setdefault(str(claim.declared_about.name), {})[
+                    claim.expression or "any version"
+                ] = None
+        return {name: " and ".join(found) for name, found in ranges.items()}
+
+    older_doc, newer_doc = (
+        (declared, declaring)
+        if versions.precedes(
+            relation.declared_about.version, relation.declaring.version
+        )
+        else (declaring, declared)
+    )
+    before, after = required(older_doc), required(newer_doc)
+    # One self-labelled item per package, joined by `; `: a PEP 440 range carries
+    # commas of its own, so a comma could not tell two items apart.
+    parts = [
+        *(
+            f"added {name} {after[name]}"
+            for name in sorted(after.keys() - before.keys())
+        ),
+        *(f"dropped {name}" for name in sorted(before.keys() - after.keys())),
+        *(
+            f"changed {name} {before[name]} to {after[name]}"
+            for name in sorted(before.keys() & after.keys())
+            if before[name] != after[name]
+        ),
+    ]
+    if not parts:
+        return verdict
+    return _with_notice(
+        verdict,
+        Notice(code="same_package_dependencies_changed", detail="; ".join(parts)),
+    )
+
+
 def _wheels_evidence(
     document: ReleaseDocument, target: PyPITarget, substantiates: str
 ) -> NarrativeEvidence | None:
@@ -1403,6 +1477,7 @@ def annotate(
     verdict = _note_runtime_lookalike(verdict, relation)
     verdict = _note_same_package(verdict, relation)
     verdict = _note_runtime_requirement_change(verdict, relation, declaring, declared)
+    verdict = _note_dependency_change(verdict, relation, declaring, declared)
     verdict = _note_engines_node_mismatch(verdict, relation, declaring)
     verdict = _note_engines_node_undeclared(verdict, relation, declaring)
     verdict, wheel_evidence = _note_wheel_coverage(verdict, relation, declaring)
