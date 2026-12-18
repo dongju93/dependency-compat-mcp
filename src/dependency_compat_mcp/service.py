@@ -88,6 +88,7 @@ from dependency_compat_mcp.domain.claims import (
     ReleaseFacts,
     SourceCheck,
     SourceId,
+    VersionConstraintEvidence,
     YankedInfo,
     claim_evidence_id,
 )
@@ -109,6 +110,7 @@ from dependency_compat_mcp.domain.evaluate import (
     EvaluationInput,
     Supported,
     Unknown,
+    Unsupported,
     Verdict,
     evaluate,
     release_state_notices,
@@ -389,6 +391,7 @@ class CompatibilityService:
         verdict, bundled_evidence = _note_bundled_copy(
             verdict, relation, declaring_side
         )
+        verdict = _note_prerelease_exclusion(verdict, relation, declaring_side)
         return self._check_result(
             relation,
             declaring_side,
@@ -1413,6 +1416,39 @@ def _note_bundled_copy(
         replace(verdict, notices=sorted_notices((*verdict.notices, notice))),
         evidence,
     )
+
+
+def _note_prerelease_exclusion(
+    verdict: Verdict,
+    relation: ResolvedRelation,
+    declaring_side: _Collected,
+) -> Verdict:
+    """Say so when npm's pre-release rule is the only thing that rejects the counterpart.
+
+    ``>=1.0.0`` rejects ``2.0.0-beta.1``: npm matches a pre-release only against a range
+    naming a pre-release of the same ``[major, minor, patch]``. The verdict stays
+    ``unsupported``, because that is what npm does, but without the notice the answer
+    reads as if the version number itself were out of range. The notice is added only
+    when every range the verdict cites would admit the release once pre-releases are
+    included; a range that rejects the number as well needs no such explanation.
+    """
+    document = declaring_side.document
+    if document is None or not isinstance(verdict, Unsupported):
+        return verdict
+    by_id = {item.id: item for item in document.evidence}
+    cited = [by_id.get(identifier) for identifier in verdict.verdict_evidence_ids]
+    version = relation.declared_about.version
+    if not all(
+        isinstance(item, VersionConstraintEvidence)
+        and versions.excluded_only_as_prerelease(item.expression, item.scheme, version)
+        for item in cited
+    ):
+        return verdict
+    notice = Notice(
+        code="counterpart_prerelease_excluded",
+        evidence_ids=verdict.verdict_evidence_ids,
+    )
+    return replace(verdict, notices=sorted_notices((*verdict.notices, notice)))
 
 
 def _note_unranged_optional_peer(

@@ -28,6 +28,7 @@ from dependency_compat_mcp.domain.versions import (
     admitted_under_ceiling,
     any_newer_semver,
     bounded_above,
+    excluded_only_as_prerelease,
     lower_bound,
     position_outside,
 )
@@ -413,3 +414,38 @@ def test_position_outside_names_the_side_a_release_misses_on(
 def test_position_outside_is_none_when_it_cannot_be_read() -> None:
     assert position_outside("not a range", "semver", _sem("1.0.0")) is None
     assert position_outside(">=3.10", "pep440", _pep("3.9")) is None
+
+
+@pytest.mark.parametrize(
+    ("expression", "version", "expected"),
+    [
+        # Inside by number, out only by npm's pre-release tag rule.
+        (">=1.0.0", "2.0.0-beta.1", True),
+        ("^18.0.0", "18.3.0-rc.1", True),
+        ("", "2.0.0-beta.1", True),
+        # Below the range by number too, so the tag rule is not the whole reason.
+        ("^19.0.0", "19.0.0-rc.1", False),
+        (">=6.0.0", "6.0.0-beta.10", False),
+        # Outside by number as well.
+        ("^18.0.0", "19.0.0-rc.1", False),
+        # Admitted outright: the range names a pre-release of the same tuple.
+        (">=2.0.0-beta.0", "2.0.0-beta.1", False),
+        # npm's own opt-in widens these bounds to `-0`; this answer does not.
+        ("^1.0.0", "2.0.0-rc.1", False),
+        ("<2.0.0", "2.0.0-rc.1", False),
+        # Inside one branch of a union.
+        ("^16.0.0 || ^18.0.0", "18.2.0-next.1", True),
+        # A release, not a pre-release.
+        ("^18.0.0", "17.0.0", False),
+        # Unreadable.
+        ("not a range", "2.0.0-beta.1", False),
+    ],
+)
+def test_excluded_only_as_prerelease_isolates_the_tag_rule(
+    expression: str, version: str, expected: bool
+) -> None:
+    assert excluded_only_as_prerelease(expression, "semver", _sem(version)) is expected
+
+
+def test_excluded_only_as_prerelease_never_holds_for_pep440() -> None:
+    assert excluded_only_as_prerelease(">=3.0", "pep440", _pep("4.0b1")) is False

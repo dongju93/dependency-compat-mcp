@@ -753,10 +753,59 @@ def test_an_empty_npm_range_that_rejects_a_prerelease_is_not_called_any_version(
     )
 
     assert result["verdict"] == "unsupported"
-    assert result["summary"].endswith(
+    assert (
         " Declared range: none; the requirement names no version specifier."
+        in result["summary"]
     )
     assert "any version" not in result["summary"]
+
+
+def _prerelease_check(range_: str, version: str) -> dict[str, Any]:
+    fetcher = FakeFetcher(
+        payloads={
+            npm_url("app", "1.0.0"): npm_manifest(
+                "app", "1.0.0", dependencies={"lib": range_}
+            ),
+            npm_url("lib", version): npm_manifest("lib", version),
+        }
+    )
+    return _check(
+        build_service(fetcher), ("npm", "app", "1.0.0"), ("npm", "lib", version)
+    )
+
+
+def test_a_prerelease_rejected_only_by_npms_tag_rule_is_explained() -> None:
+    """`>=1.0.0` holds 2.0.0-beta.1 by number; npm still skips it as a pre-release."""
+    result = _prerelease_check(">=1.0.0", "2.0.0-beta.1")
+
+    assert result["verdict"] == "unsupported"
+    (notice,) = result["notices"]
+    assert notice["code"] == "counterpart_prerelease_excluded"
+    assert notice["evidence_ids"] == result["verdict_evidence_ids"]
+    assert result["summary"].endswith(
+        " Declared range: >=1.0.0. npm:lib 2.0.0-beta.1 is a pre-release; its version "
+        "number is within the range, but npm matches a pre-release only against a range "
+        "that names a pre-release of the same major.minor.patch."
+    )
+
+
+@pytest.mark.parametrize(
+    ("range_", "version"),
+    [
+        # Before the range starts: 19.0.0-rc.1 precedes 19.0.0.
+        ("^19.0.0", "19.0.0-rc.1"),
+        # Past the range by number as well.
+        ("^1.0.0", "2.0.0-rc.1"),
+    ],
+)
+def test_a_prerelease_outside_the_range_by_number_gets_no_tag_rule_notice(
+    range_: str, version: str
+) -> None:
+    result = _prerelease_check(range_, version)
+
+    assert result["verdict"] == "unsupported"
+    assert result["notices"] == []
+    assert "pre-release" not in result["summary"]
 
 
 def test_a_bundled_counterpart_is_noticed_beside_the_verdict() -> None:
