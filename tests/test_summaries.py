@@ -156,6 +156,8 @@ EXPECTED_TEMPLATES: tuple[str, ...] = (
     " It requires {runtime} {expression}.",
     " It states support for {runtime} {expression}.",
     " It excludes {runtime} {expression}.",
+    " Conditional on an extra or environment marker: {conditional_count} of them.",
+    " Optional, so npm can leave them uninstalled: {optional_count} of them.",
     "No release was found for {target}, so no compatibility context was collected.",
     "A required source for {target} could not be read, "
     "so no compatibility context was collected.",
@@ -666,7 +668,39 @@ def test_an_available_context_names_only_unconditional_runtime_ranges() -> None:
     assert summary == (
         "pypi:example-framework 5.2: 6 declared constraint(s) from registry metadata. "
         "It requires runtime:python >=3.10. "
-        "It states support for runtime:node ^18.18.0 || >=20.9.0."
+        "It states support for runtime:node ^18.18.0 || >=20.9.0. "
+        "Conditional on an extra or environment marker: 1 of them."
+    )
+
+
+def test_an_available_context_counts_conditional_and_optional_constraints() -> None:
+    """vite 6.0.0 declares 16 constraints, most of them optional peers."""
+    extra = replace(
+        _constraint(),
+        counterpart=TargetId.of(parse_target("pypi", "h2", "4.1.0")),
+        condition=MarkerCondition(
+            expression='extra == "http2"', decidability="extra_guarded"
+        ),
+    )
+    optional = replace(
+        _constraint(),
+        counterpart=TargetId.of(parse_target("pypi", "brotli", "1.1.0")),
+        optional=True,
+    )
+    summary = summarise_context(
+        ContextAvailable(
+            constraints=(_constraint(), extra, extra, optional),
+            lifecycle=None,
+            notices=(),
+            limitations=(),
+        ),
+        FRAMEWORK,
+    )
+    assert summary == (
+        "pypi:example-framework 5.2: 4 declared constraint(s) from registry metadata. "
+        "It requires runtime:python >=3.10. "
+        "Conditional on an extra or environment marker: 2 of them. "
+        "Optional, so npm can leave them uninstalled: 1 of them."
     )
 
 
@@ -888,6 +922,8 @@ def _template_skeletons() -> set[str]:
                 eol_at="2029-10-31",
                 evidence_count=0,
                 constraint_count=0,
+                conditional_count=0,
+                optional_count=0,
                 change_count=0,
                 additional_count=0,
                 expression='sys_platform == "win32"',

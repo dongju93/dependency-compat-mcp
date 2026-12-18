@@ -1874,6 +1874,7 @@ def _claim_to_constraint(
                     condition=condition,
                     explanation=explanation,
                     evidence_ids=(claim.evidence_id,),
+                    optional=claim.optional_peer or claim.optional_dependency,
                 ),
                 (marker_guarded, extra_guarded),
             )
