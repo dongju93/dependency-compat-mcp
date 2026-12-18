@@ -1154,6 +1154,44 @@ def test_a_pypi_context_404_remains_release_not_found() -> None:
     assert result["evidence"] == []
 
 
+def test_context_for_a_missing_release_points_at_the_latest_one() -> None:
+    fetcher = FakeFetcher(
+        payloads={pypi_project_url("django"): pypi_project("django", "5.1.4")}
+    )
+    result = _context(build_service(fetcher), ("pypi", "django", "5.1.99"))
+
+    assert result["reason"] == "release_not_found"
+    assert result["notices"] == [
+        {"code": "subject_version_not_found", "evidence_ids": [], "detail": "5.1.4"}
+    ]
+    assert result["summary"].endswith(
+        " The pypi registry lists 5.1.4 as the latest release of django."
+    )
+    assert _outcome(result, "pypi_latest") == "ok"
+    assert result["limitations"] == []
+
+
+def test_context_for_a_missing_npm_package_says_the_name_is_unknown() -> None:
+    result = _context(build_service(FakeFetcher()), ("npm", "no-such-pkg", "1.0.0"))
+
+    assert result["reason"] == "release_not_found"
+    assert [n["code"] for n in result["notices"]] == ["subject_package_not_found"]
+    assert result["summary"].endswith(
+        " The npm registry has no package named no-such-pkg."
+    )
+    assert _outcome(result, "npm_latest") == "not_found"
+
+
+def test_context_that_failed_to_read_the_release_looks_nothing_else_up() -> None:
+    """`lookup_failed` says nothing about existence, so there is nothing to point at."""
+    fetcher = FakeFetcher(failures={pypi_url("django", "5.1.99"): "status_503"})
+    result = _context(build_service(fetcher), ("pypi", "django", "5.1.99"))
+
+    assert result["reason"] == "lookup_failed"
+    assert result["notices"] == []
+    assert pypi_project_url("django") not in fetcher.calls
+
+
 def test_the_call_level_budget_cancels_owned_lookups_and_returns_unknown() -> None:
     fetcher = SlowFetcher()
     result = _check(
