@@ -101,6 +101,7 @@ PyPI 대상에는 선택 필드 `extras`로 설치할 때 고르는 extra를 적
 - 이름 자리에 버전이나 조건을 붙인 값(`Django==5.1.4`, `Django[argon2]`, `react@19.0.0`). 오류 메시지가 그 안의 패키지 이름만 `name`에, 정확한 버전은 `version`에, extra는 `extras`에 넘기라고 안내합니다.
 - PyPI가 아닌 대상의 `extras`(`extras_not_applicable`), 런타임 대상의 `environment`(`environment_not_applicable`), PEP 508에 없는 `environment` 키(`environment_variable_not_registered`, `extra`는 `extras`로 넘기라고 안내). npm 대상의 `environment`는 `os`·`cpu`·`libc` 외의 키(`environment_variable_not_registered`)와 Node가 보고하지 않는 값(`environment_value_not_registered`, `windows`·`x86_64`처럼 흔한 다른 표기에는 `win32`·`x64` 같은 Node 이름을 안내)을 거부합니다.
 - `pypi` × `runtime:python`에서 PyPI 대상의 `environment`가 런타임과 다른 Python(`python_version`·`python_full_version`)이나 CPython이 아닌 구현(`implementation_name`·`platform_python_implementation`)을 적은 경우(`environment_inconsistent`). 런타임이 곧 인터프리터이므로 둘 중 하나를 버리고 답하지 않습니다.
+- PyPI 대상의 로컬 버전 레이블(`2.5.1+cu121`, `version_local`). PyPI는 로컬 버전을 받지 않으므로(PEP 440) 그런 빌드는 다른 인덱스에서 온 것입니다. 오류 메시지가 공개 버전(`2.5.1`)을 넘기라고 안내합니다.
 - 태그나 릴리스 채널(`latest`, `next`, `lts/iron`). 서버는 태그를 해석하지 않으므로, 오류 메시지가 그 태그가 가리키는 정확한 버전을 넘기라고 안내합니다. npm 와일드카드 `x`는 범위 오류로 답합니다.
 - 저장소 경로, 소스 코드, 패키지 설정 파일(manifest), 설치 버전을 고정한 파일(lockfile), 임의 URL
 - 지원 대상 종류로 등록되지 않은 `namespace`(`maven`, `runtime:ruby` 등). `runtime:nodejs`, `runtime:Python`, `runtime:cpython`처럼 등록된 런타임을 다르게 적은 이름은 받아 주지 않되, 오류 메시지가 `node`나 `python`을 넘기라고 안내합니다.
