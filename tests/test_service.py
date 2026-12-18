@@ -974,14 +974,19 @@ def test_a_prerelease_rejected_only_by_npms_tag_rule_is_explained() -> None:
     result = _prerelease_check(">=1.0.0", "2.0.0-beta.1")
 
     assert result["verdict"] == "unsupported"
-    (notice,) = result["notices"]
-    assert notice["code"] == "counterpart_prerelease_excluded"
+    notices = {notice["code"]: notice for notice in result["notices"]}
+    # A peer, so npm stops on the conflict as well: both notices stand.
+    assert set(notices) == {
+        "counterpart_prerelease_excluded",
+        "counterpart_peer_conflict",
+    }
+    notice = notices["counterpart_prerelease_excluded"]
     assert notice["evidence_ids"] == result["verdict_evidence_ids"]
-    assert result["summary"].endswith(
+    assert (
         " Declared range: >=1.0.0. npm:lib 2.0.0-beta.1 is a pre-release; its version "
         "number is within the range, but npm matches a pre-release only against a range "
         "that names a pre-release of the same major.minor.patch."
-    )
+    ) in result["summary"]
 
 
 @pytest.mark.parametrize(
@@ -999,7 +1004,9 @@ def test_a_prerelease_outside_the_range_by_number_gets_no_tag_rule_notice(
     result = _prerelease_check(range_, version)
 
     assert result["verdict"] == "unsupported"
-    assert result["notices"] == []
+    assert [notice["code"] for notice in result["notices"]] == [
+        "counterpart_peer_conflict"
+    ]
     assert "pre-release" not in result["summary"]
 
 
@@ -1068,13 +1075,50 @@ def test_an_excluded_plain_dependency_notes_that_npm_nests_its_own_copy(
     )
 
 
-def test_an_excluded_peer_gets_no_nested_copy_notice() -> None:
-    """A peer is shared with the project, so the conflict is one npm refuses."""
+def test_an_excluded_peer_is_a_conflict_npm_refuses() -> None:
+    """A peer is shared with the project, so npm cannot nest a second copy."""
     result = _nested_copy_check("peer_dependencies", "2.6.9", "4.3.4")
 
     assert result["verdict"] == "unsupported"
-    assert result["notices"] == []
+    (notice,) = result["notices"]
+    assert notice["code"] == "counterpart_peer_conflict"
+    assert notice["evidence_ids"] == result["verdict_evidence_ids"]
     assert "nested" not in result["summary"]
+    assert result["summary"].endswith(
+        " Declared range: 2.6.9. npm:express 4.21.0 lists debug as a peer, so it uses "
+        "the project's own debug; npm 7 and later stop the install with ERESOLVE when "
+        "the project depends on npm:debug 4.3.4 directly, unless --legacy-peer-deps or "
+        "--force is set."
+    )
+
+
+def test_a_satisfied_peer_gets_no_conflict_notice() -> None:
+    result = _nested_copy_check("peer_dependencies", "2.6.9", "2.6.9")
+
+    assert result["verdict"] == "supported"
+    assert result["notices"] == []
+
+
+def test_an_excluded_optional_peer_is_a_conflict_too() -> None:
+    """npm checks an optional peer that is present, so the conflict is the same."""
+    manifest = {
+        **npm_manifest("app", "1.0.0", peer_dependencies={"lib": "^1.0.0"}),
+        "peerDependenciesMeta": {"lib": {"optional": True}},
+    }
+    fetcher = FakeFetcher(
+        payloads={
+            npm_url("app", "1.0.0"): manifest,
+            npm_url("lib", "2.0.0"): npm_manifest("lib", "2.0.0"),
+        }
+    )
+    result = _check(
+        build_service(fetcher), ("npm", "app", "1.0.0"), ("npm", "lib", "2.0.0")
+    )
+
+    assert result["verdict"] == "unsupported"
+    assert [notice["code"] for notice in result["notices"]] == [
+        "counterpart_peer_conflict"
+    ]
 
 
 def test_a_satisfied_plain_dependency_gets_no_nested_copy_notice() -> None:

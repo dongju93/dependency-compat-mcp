@@ -322,6 +322,13 @@ _NESTED_COPY: Final = (
     "installs a {package} release within that range for {declaring} alone, nested "
     "beside a different {package} the project uses; the two do not share one copy."
 )
+# Appended to `unsupported` when every cited range is an npm peer: the project's own copy
+# must fit it, so the exclusion is a conflict npm stops on.
+_PEER_CONFLICT: Final = (
+    " {declaring} lists {package} as a peer, so it uses the project's own {package}; "
+    "npm 7 and later stop the install with ERESOLVE when the project depends on "
+    "{declared_about} directly, unless --legacy-peer-deps or --force is set."
+)
 # Appended to `no_declared_relationship` when the subject names the counterpart only in
 # `peerDependenciesMeta`: "no relationship" alone would hide that the publisher mentions it.
 _OPTIONAL_PEER_WITHOUT_RANGE: Final = (
@@ -441,6 +448,7 @@ TEMPLATES: Final[tuple[str, ...]] = (
     _REJECTING_CLAUSES,
     _PRERELEASE_EXCLUDED,
     _NESTED_COPY,
+    _PEER_CONFLICT,
     _RELEASE_NOT_FOUND,
     _DECLARING_NOT_FOUND,
     _DECLARED_ABOUT_NOT_FOUND,
@@ -924,6 +932,12 @@ def _resolved_summary(
     if any(notice.code == "counterpart_nested_copy" for notice in verdict.notices):
         summary += _NESTED_COPY.format(
             declaring=declaring, package=name_of(relation.declared_about)
+        )
+    if any(notice.code == "counterpart_peer_conflict" for notice in verdict.notices):
+        summary += _PEER_CONFLICT.format(
+            declaring=declaring,
+            package=name_of(relation.declared_about),
+            declared_about=declared_about,
         )
     if isinstance(verdict, Unknown) and verdict.reason == "lookup_failed":
         summary += _failed_source_sentences(sources)
