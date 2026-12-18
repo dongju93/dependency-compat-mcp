@@ -335,17 +335,19 @@ def _add_requires_dist(
             # An entry that does not parse cannot become a trustworthy claim, and a
             # guessed one would be indistinguishable from a declared one downstream.
             continue
-        if requirement.url is not None:
-            # A direct reference identifies one artifact by URL, not a release range in
-            # PyPI.  Its empty ``specifier`` must therefore not become an unconstrained
-            # gate about every version of the named PyPI project.
-            continue
         try:
             dependency = parse_pypi_name(requirement.name)
         except InputError:
             continue
 
-        expression = str(requirement.specifier)
+        # A direct reference identifies one artifact by URL, not a release range in PyPI.
+        # Its empty ``specifier`` must not become an unconstrained gate about every
+        # version of the named project, so the URL itself is the expression: it parses
+        # as no range, and the gate decides nothing while still recording the dependency.
+        direct_url = requirement.url
+        expression = (
+            direct_url if direct_url is not None else str(requirement.specifier)
+        )
         identifier = _unique_id(f"pypi:requires_dist:{dependency}", used)
         marker = str(requirement.marker) if requirement.marker is not None else None
         claims.append(
@@ -359,6 +361,7 @@ def _add_requires_dist(
                 lower_bound=versions.lower_bound(expression, "pep440"),
                 condition=analyse_marker(marker) if marker is not None else None,
                 evidence_id=identifier,
+                not_a_range=direct_url is not None,
             )
         )
         evidence.append(

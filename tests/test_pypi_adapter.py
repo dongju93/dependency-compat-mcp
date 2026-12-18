@@ -194,15 +194,21 @@ def test_an_empty_specifier_is_a_gate_that_admits_everything() -> None:
     assert gate.lower_bound is None
 
 
-def test_a_direct_reference_does_not_become_a_pypi_version_gate() -> None:
+def test_a_direct_reference_is_recorded_without_a_range() -> None:
+    """Its empty specifier must not read as "every version"; the URL is kept instead."""
     payload = load("pypi_sample_project_5.2.1.json")
     payload["info"]["requires_dist"] = [
-        "direct-dep @ https://example.invalid/direct-dep-1.0.whl"
+        "direct-dep @ https://example.invalid/direct-dep-1.0.whl ; python_version >= '3'"
     ]
 
     document = parse_release(pypi_target(), payload, retrieved_at=RETRIEVED_AT)
     assert isinstance(document, ReleaseDocument)
-    assert select_claims(document, TargetId("pypi", CanonicalName("direct-dep"))) == ()
+    (claim,) = select_claims(document, TargetId("pypi", CanonicalName("direct-dep")))
+    assert isinstance(claim, InstallationGate)
+    assert claim.not_a_range
+    assert claim.expression == "https://example.invalid/direct-dep-1.0.whl"
+    assert claim.condition is not None
+    assert not claim.bounded_above
 
 
 def test_a_marker_is_preserved_as_a_condition_rather_than_assumed_true() -> None:

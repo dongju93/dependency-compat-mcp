@@ -346,15 +346,31 @@ def test_a_scoped_dependency_name_survives_intact() -> None:
     )
 
 
-def test_specifiers_that_do_not_name_a_registry_range_are_skipped() -> None:
-    """A ``file:``, ``git+``, alias, shorthand or dist-tag specifier cannot be compared
-    against an exact version, so no claim is made about it at all."""
-    names = {
-        claim.declared_about.name.value
+def test_specifiers_that_do_not_name_a_registry_range_are_recorded_as_such() -> None:
+    """A ``file:``, ``git+``, shorthand or dist-tag specifier still declares the
+    dependency, so it is kept as a gate that names no range. An alias of another
+    package, or a non-string value, is not a claim about this name at all."""
+    gates = {
+        claim.declared_about.name.value: claim
         for claim in sample_document().claims
         if isinstance(claim, InstallationGate)
     }
-    assert names == {"sample-util", "@example-scope/sample-helper", "sample-framework"}
+    assert set(gates) == {
+        "sample-util",
+        "@example-scope/sample-helper",
+        "sample-framework",
+        "vendored-fork",
+        "patched-lib",
+        "shorthand-lib",
+        "tagged-lib",
+    }
+    unranged = {name for name, gate in gates.items() if gate.not_a_range}
+    assert unranged == {"vendored-fork", "patched-lib", "shorthand-lib", "tagged-lib"}
+    assert gates["patched-lib"].expression == (
+        "git+https://example.invalid/patched-lib.git#v1.2.3"
+    )
+    assert not gates["patched-lib"].bounded_above
+    assert gates["patched-lib"].lower_bound is None
 
 
 def test_dev_dependencies_are_not_claims() -> None:

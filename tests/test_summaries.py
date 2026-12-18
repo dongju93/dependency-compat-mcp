@@ -115,6 +115,8 @@ EXPECTED_TEMPLATES: tuple[str, ...] = (
     "so it neither includes nor excludes it.",
     "{declaring}'s declared expression could not be compared with {declared_about} "
     "under a single version scheme.",
+    "{declaring} declares {declared_about}'s package by a URL, path, repository or tag "
+    "rather than a version range, so that declaration neither admits nor excludes it.",
     " {declaring} is the latest release its registry lists, so no newer release states it.",
     " {additional_count} further cause(s) are listed in decision_causes.",
     " The arguments were read in reverse: the declaration comes from {declaring}.",

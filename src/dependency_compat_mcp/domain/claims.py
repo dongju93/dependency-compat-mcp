@@ -433,6 +433,11 @@ class InstallationGate:
     # `fsevents` off macOS), but any copy it does install satisfies the range, so it gates
     # a pair like a plain dependency. The flag only changes how the response describes it.
     optional_dependency: bool = False
+    # Declared by a URL, path, git repository or npm dist-tag (`latest`) rather than a
+    # version range. The declaration is real, so the pair is not "unrelated", but what it
+    # installs is not chosen from registry releases by any range: it admits and excludes
+    # none of them, which is reported as its own cause rather than as no declaration.
+    not_a_range: bool = False
 
 
 @dataclass(frozen=True, slots=True)

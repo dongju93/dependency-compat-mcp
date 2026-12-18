@@ -265,6 +265,7 @@ async def test_check_output_schema_is_the_three_variant_sum_type(
     ]
     assert sorted(schema["$defs"]["OtherUnprovenKind"]["enum"]) == [
         "claim_outside_range",
+        "declared_without_range",
         "lifecycle_unavailable",
         "release_order_unavailable",
         "stale_lower_bound",
