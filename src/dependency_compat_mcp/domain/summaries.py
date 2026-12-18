@@ -107,6 +107,8 @@ _DECLARED_NO_RANGE: Final = (
 # `python_version`: one sentence, in evidence order, instead of a run of repeated labels.
 # A bare requirement among them reads as `none`.
 _DECLARED_RANGES: Final = " Declared ranges: {expressions}."
+# One entry of `_DECLARED_RANGES` for a range that a single environment marker guards.
+_GUARDED_RANGE: Final = "{range} where {marker}"
 _RELEASE_NOT_FOUND: Final = (
     "No release was found for {declaring} or {declared_about}, "
     "so the pair was not evaluated."
@@ -366,6 +368,7 @@ TEMPLATES: Final[tuple[str, ...]] = (
     _DECLARED_RANGE,
     _DECLARED_NO_RANGE,
     _DECLARED_RANGES,
+    _GUARDED_RANGE,
     _PRERELEASE_EXCLUDED,
     _NESTED_COPY,
     _RELEASE_NOT_FOUND,
@@ -606,26 +609,40 @@ _FAILURE_PHRASES: Final[dict[str, str]] = {
 def _declared_range_sentences(
     verdict_ids: Iterable[str], evidence: Iterable[Evidence]
 ) -> str:
-    """The distinct ranges among the evidence a verdict rests on, quoted verbatim."""
+    """The distinct ranges among the evidence a verdict rests on, quoted verbatim.
+
+    When several ranges are listed, each one that a single PEP 508 marker guards is
+    followed by that marker, so pandas 2.2.3's three numpy ranges say which Python each
+    is for. A range written unguarded, or under more than one marker, is listed bare.
+    """
     by_id = {item.id: item for item in evidence}
-    ranges: list[str] = []
+    markers: dict[str, set[str | None]] = {}
     for identifier in verdict_ids:
         item = by_id.get(identifier)
-        if (
-            isinstance(item, VersionConstraintEvidence)
-            and item.expression not in ranges
-        ):
-            ranges.append(item.expression)
-    if not ranges:
+        if isinstance(item, VersionConstraintEvidence):
+            markers.setdefault(item.expression, set()).add(item.marker)
+    if not markers:
         return ""
-    if len(ranges) > 1:
+    if len(markers) > 1:
         return _DECLARED_RANGES.format(
-            expressions="; ".join(r if r.strip() else "none" for r in ranges)
+            expressions="; ".join(
+                _listed_range(expression, guards)
+                for expression, guards in markers.items()
+            )
         )
-    (only,) = ranges
+    (only,) = markers
     return (
         _DECLARED_RANGE.format(expression=only) if only.strip() else _DECLARED_NO_RANGE
     )
+
+
+def _listed_range(expression: str, markers: set[str | None]) -> str:
+    shown = expression if expression.strip() else "none"
+    match tuple(markers):
+        case (str(marker),):
+            return _GUARDED_RANGE.format(range=shown, marker=marker)
+        case _:
+            return shown
 
 
 def _failure_phrase(detail: str | None) -> str:

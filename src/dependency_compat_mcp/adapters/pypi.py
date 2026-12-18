@@ -380,6 +380,7 @@ def _add_requires_dist(
                 expression=expression,
                 scheme="pep440",
                 provenance=context.provenance,
+                marker=marker,
             )
         )
 

@@ -372,6 +372,10 @@ class VersionConstraintEvidence:
     expression: str
     scheme: VersionScheme
     provenance: Fetched
+    # The PEP 508 marker guarding the declaration, verbatim, when it has one. It is
+    # already part of ``substantiates``; kept apart so a summary that lists several ranges
+    # can say which environment each one is for without parsing that sentence.
+    marker: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

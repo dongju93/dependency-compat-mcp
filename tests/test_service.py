@@ -1579,6 +1579,33 @@ def test_the_call_level_budget_cancels_owned_lookups_and_returns_unknown() -> No
     assert fetcher.cancelled == 2
 
 
+def test_ranges_split_by_python_version_name_their_markers() -> None:
+    """pandas 2.2.3 writes one numpy range per span of Python versions."""
+    fetcher = FakeFetcher(
+        payloads={
+            pypi_url("pandas", "2.2.3"): pypi_release(
+                "pandas",
+                "2.2.3",
+                requires_dist=[
+                    'numpy>=1.22.4; python_version < "3.11"',
+                    'numpy>=1.23.2; python_version == "3.11"',
+                    'numpy>=1.26.0; python_version >= "3.12"',
+                ],
+            ),
+            pypi_url("numpy", "1.26.4"): pypi_release("numpy", "1.26.4"),
+        }
+    )
+    result = _check(
+        build_service(fetcher), ("pypi", "pandas", "2.2.3"), ("pypi", "numpy", "1.26.4")
+    )
+
+    assert result["verdict"] == "supported"
+    assert result["summary"].endswith(
+        ' Declared ranges: >=1.22.4 where python_version < "3.11"; >=1.23.2 where '
+        'python_version == "3.11"; >=1.26.0 where python_version >= "3.12".'
+    )
+
+
 def test_a_marker_guarded_dependency_stays_undecided() -> None:
     """The server is never given the environment, so it does not assume one."""
     fetcher = FakeFetcher(
