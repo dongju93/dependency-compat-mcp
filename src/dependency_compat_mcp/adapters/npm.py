@@ -318,7 +318,16 @@ def parse_manifest(
         bundled=_bundled(payload, context),
         dev_dependencies=_dev_dependencies(payload, context),
         platform=_platform(payload, context),
+        declares_nothing=_declares_nothing(payload),
     )
+
+
+def _declares_nothing(manifest: Mapping[str, object]) -> bool:
+    """No entry in any dependency section and no ``engines.node``, read from the fields."""
+    if any(manifest.get(section) for section in _DEPENDENCY_SECTIONS):
+        return False
+    engines = manifest.get("engines")
+    return not (isinstance(engines, dict) and "node" in engines)
 
 
 def _deprecated_info(manifest: Mapping[str, object]) -> DeprecatedInfo | None:

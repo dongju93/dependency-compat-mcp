@@ -286,6 +286,18 @@ def parse_release(
         yanked_wheel_tags=_wheel_tags(files, yanked=True),
         has_yanked_sdist=_has_sdist(files, yanked=True),
         files_retrieved_at=retrieved_at,
+        declares_nothing=_declares_nothing(info),
+    )
+
+
+def _declares_nothing(info: dict[str, object]) -> bool:
+    """A recorded, empty ``requires_dist`` and no ``requires_python``.
+
+    ``requires_dist: null`` is "not recorded", never "empty", so it does not count.
+    """
+    requires_python = info.get("requires_python")
+    return info.get("requires_dist") == [] and not (
+        isinstance(requires_python, str) and requires_python.strip()
     )
 
 

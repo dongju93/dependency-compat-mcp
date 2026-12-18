@@ -1810,6 +1810,23 @@ def test_an_unrecorded_dependency_list_is_not_called_empty_in_context() -> None:
     assert "records no dependency list" in context["summary"]
 
 
+def test_an_npm_release_with_only_an_alias_is_not_called_empty_in_context() -> None:
+    """An alias of another package carries no constraint but is still a dependency."""
+    fetcher = FakeFetcher(
+        payloads={
+            npm_url("app", "1.0.0"): npm_manifest(
+                "app", "1.0.0", dependencies={"other-cjs": "npm:other@^1.0.0"}
+            )
+        }
+    )
+    context = _context(build_service(fetcher), ("npm", "app", "1.0.0"))
+
+    assert context["reason"] == "evidence_not_found"
+    assert context["summary"] == (
+        "No compatibility context was found for npm:app 1.0.0."
+    )
+
+
 def test_a_recorded_dependency_list_adds_no_limitation_to_context() -> None:
     fetcher = FakeFetcher(
         payloads={

@@ -1218,14 +1218,22 @@ def _runtime_range_sentences(constraints: Iterable[ContextConstraint]) -> str:
 
 
 def summarise_context(
-    outcome: ContextOutcome, target: Target, *, sources: Iterable[SourceCheck] = ()
+    outcome: ContextOutcome,
+    target: Target,
+    *,
+    sources: Iterable[SourceCheck] = (),
+    declares_nothing: bool = False,
 ) -> str:
     """Render the one-line summary for a ``get_compatibility_context`` result.
 
     ``sources`` matter only under ``lookup_failed``, where each required lookup that
-    failed gets a sentence naming the source and why.
+    failed gets a sentence naming the source and why. ``declares_nothing`` is the
+    registry document's own word that every field read for constraints was empty; under
+    ``evidence_not_found`` it names those fields, so "nothing found" is not "nothing read".
     """
-    summary = _context_summary(outcome, target, sources=sources)
+    summary = _context_summary(
+        outcome, target, sources=sources, declares_nothing=declares_nothing
+    )
     if any(
         limitation.code == "dependency_metadata_unrecorded"
         for limitation in outcome.limitations
@@ -1307,16 +1315,14 @@ def _render_cpython_versions(detail: str) -> str:
     return f"{listed}, plus {open_ended}" if listed else open_ended
 
 
-def _declares_nothing_sentence(outcome: ContextOutcome, target: Target) -> str:
+def _declares_nothing_sentence(target: Target, *, declares_nothing: bool) -> str:
     """Name the fields that came back empty, so "nothing found" is not "nothing read".
 
-    Left out where PyPI recorded no dependency list: that limitation's own sentence says
-    the requirements are missing, which is the opposite of "it declares none".
+    Only on the document's own word: an npm alias of another package carries no
+    constraint yet is a dependency, and an unrecorded PyPI dependency list is "missing",
+    not "empty".
     """
-    if any(
-        limitation.code == "dependency_metadata_unrecorded"
-        for limitation in outcome.limitations
-    ):
+    if not declares_nothing:
         return ""
     match namespace_of(target):
         case "npm":
@@ -1328,7 +1334,11 @@ def _declares_nothing_sentence(outcome: ContextOutcome, target: Target) -> str:
 
 
 def _context_summary(
-    outcome: ContextOutcome, target: Target, *, sources: Iterable[SourceCheck]
+    outcome: ContextOutcome,
+    target: Target,
+    *,
+    sources: Iterable[SourceCheck],
+    declares_nothing: bool,
 ) -> str:
     rendered = render_target(target)
     match outcome:
@@ -1363,7 +1373,9 @@ def _context_summary(
                 case "evidence_not_found":
                     return _CONTEXT_EVIDENCE_NOT_FOUND.format(
                         target=rendered
-                    ) + _declares_nothing_sentence(outcome, target)
+                    ) + _declares_nothing_sentence(
+                        target, declares_nothing=declares_nothing
+                    )
                 case never:
                     assert_never(never)
         case _:

@@ -1045,7 +1045,14 @@ class CompatibilityService:
         return build_context_result(
             target=target,
             outcome=outcome,
-            summary=summarise_context(target=target, outcome=outcome, sources=checks),
+            summary=summarise_context(
+                target=target,
+                outcome=outcome,
+                sources=checks,
+                declares_nothing=(
+                    side.document is not None and side.document.declares_nothing
+                ),
+            ),
             evidence=evidence,
             sources=checks,
         )
