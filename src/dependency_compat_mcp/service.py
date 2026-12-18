@@ -274,6 +274,10 @@ class CompatibilityService:
             declared_about_yanked=declared_side.yanked,
             declaring_deprecated=declaring_side.deprecated,
             declared_about_deprecated=declared_side.deprecated,
+            declaring_dependencies_recorded=(
+                declaring_side.document is None
+                or declaring_side.document.dependencies_recorded
+            ),
         )
         verdict = evaluate(
             EvaluationInput(
@@ -342,6 +346,9 @@ class CompatibilityService:
                 extra_guarded=extra_guarded,
                 notices=tuple(
                     release_state_notices("subject", side.yanked, side.deprecated)
+                ),
+                dependencies_recorded=(
+                    side.document is None or side.document.dependencies_recorded
                 ),
             )
         )

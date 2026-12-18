@@ -168,6 +168,9 @@ def parse_release(
         yanked=_yanked_info(info, files),
         claims=tuple(claims),
         evidence=tuple(evidence),
+        # `null` is ambiguous on PyPI - no dependencies, or none recorded - so only a list
+        # counts as a record. Reading `null` as "no dependencies" is what would be wrong.
+        dependencies_recorded=isinstance(info.get("requires_dist"), list),
     )
 
 

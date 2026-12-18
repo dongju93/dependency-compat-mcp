@@ -270,7 +270,11 @@ def test_a_directional_rule_is_never_flipped() -> None:
             pypi_url("app", "1.0"): pypi_release(
                 "app", "1.0", requires_dist=["library>=2.0"]
             ),
-            pypi_url("library", "2.5"): pypi_release("library", "2.5"),
+            # An empty list, not `null`: only a recorded dependency list can show that
+            # `library` declares nothing about `app`.
+            pypi_url("library", "2.5"): pypi_release(
+                "library", "2.5", requires_dist=[]
+            ),
         }
     )
     service = build_service(fetcher)
@@ -287,6 +291,54 @@ def test_a_directional_rule_is_never_flipped() -> None:
     assert backward["verdict"] == "unknown"
     # "these two are unrelated" is a different answer from "we found nothing".
     assert backward["reason"] == "no_declared_relationship"
+
+
+def test_an_unrecorded_dependency_list_is_not_read_as_no_relationship() -> None:
+    """PyPI's `requires_dist: null` means "not recorded", not "no dependencies".
+
+    pandas 0.20.0 needs numpy, yet PyPI's JSON for it has `requires_dist: null` because
+    the metadata came from a file that did not carry it. Answering "declares no
+    relationship" there would state as fact something the server never saw.
+    """
+    fetcher = FakeFetcher(
+        payloads={
+            pypi_url("app", "1.0"): pypi_release("app", "1.0", requires_dist=None),
+            pypi_url("library", "2.5"): pypi_release("library", "2.5"),
+        }
+    )
+    result = _check(
+        build_service(fetcher), ("pypi", "app", "1.0"), ("pypi", "library", "2.5")
+    )
+
+    assert result["verdict"] == "unknown"
+    assert result["reason"] == "evidence_not_found"
+    assert result["limitations"] == [{"code": "dependency_metadata_unrecorded"}]
+
+
+def test_context_says_when_the_dependency_list_was_not_recorded() -> None:
+    fetcher = FakeFetcher(
+        payloads={
+            pypi_url("app", "1.0"): pypi_release(
+                "app", "1.0", requires_python=">=3.10", requires_dist=None
+            )
+        }
+    )
+    context = _context(build_service(fetcher), ("pypi", "app", "1.0"))
+
+    assert {"code": "dependency_metadata_unrecorded"} in context["limitations"]
+
+
+def test_a_recorded_dependency_list_adds_no_limitation_to_context() -> None:
+    fetcher = FakeFetcher(
+        payloads={
+            pypi_url("app", "1.0"): pypi_release(
+                "app", "1.0", requires_python=">=3.10", requires_dist=[]
+            )
+        }
+    )
+    context = _context(build_service(fetcher), ("pypi", "app", "1.0"))
+
+    assert context["limitations"] == []
 
 
 def test_an_unsupported_relation_costs_no_lookup() -> None:

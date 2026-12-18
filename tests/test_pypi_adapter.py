@@ -284,6 +284,23 @@ def test_metadata_that_declares_nothing_produces_no_claims() -> None:
     assert document.yanked is None
 
 
+@pytest.mark.parametrize(
+    ("requires_dist", "recorded"),
+    [(None, False), ([], True), (["library>=1"], True), ("library>=1", False)],
+)
+def test_only_a_listed_requires_dist_counts_as_a_recorded_dependency_list(
+    requires_dist: object, recorded: bool
+) -> None:
+    """`null` on PyPI is "not recorded" as often as "none", so it proves neither."""
+    payload = load("pypi_bare_metadata_1.0.json")
+    payload["info"]["requires_dist"] = requires_dist
+    document = parse_release(
+        pypi_target("bare-metadata", "1.0"), payload, retrieved_at=RETRIEVED_AT
+    )
+    assert isinstance(document, ReleaseDocument)
+    assert document.dependencies_recorded is recorded
+
+
 def test_a_yanked_release_is_still_parsed_and_carries_its_reason() -> None:
     document = parse_release(
         pypi_target("yanked-release", "2.0.0"),

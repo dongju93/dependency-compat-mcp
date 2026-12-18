@@ -134,6 +134,9 @@ class ContextInput:
     # The release's own distribution state - a yank or a deprecation. Neither changes the
     # material, but both are what an installer would tell the caller about this release.
     notices: tuple[Notice, ...] = ()
+    # False when the registry document does not record the dependency list at all, so the
+    # constraints below may be missing the release's dependencies.
+    dependencies_recorded: bool = True
 
     def __post_init__(self) -> None:
         known = {_evidence_id(item) for item in self.evidence}
@@ -213,6 +216,8 @@ def _limitations(context: ContextInput) -> list[Limitation]:
         limitations.append(Limitation("marker_guarded_claim"))
     if context.extra_guarded:
         limitations.append(Limitation("extra_guarded_claim"))
+    if not context.dependencies_recorded:
+        limitations.append(Limitation("dependency_metadata_unrecorded"))
     return limitations
 
 

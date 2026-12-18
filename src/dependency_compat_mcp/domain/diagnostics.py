@@ -58,10 +58,14 @@ __all__ = [
 # `source_unavailable` is the same shape for an *optional* lookup: the runtime lifecycle
 # source is optional, so a response can be decided without it while still saying it was
 # not read.
+# `dependency_metadata_unrecorded` is coverage too: the registry document was read, but it
+# does not record the release's dependency list at all, so the absence of a dependency on
+# the counterpart is not something the server saw.
 type LimitationCode = Literal[
     "marker_guarded_claim",
     "extra_guarded_claim",
     "source_unavailable",
+    "dependency_metadata_unrecorded",
 ]
 
 type NoticeCode = Literal[
@@ -76,6 +80,7 @@ LIMITATION_CODES: Final[tuple[LimitationCode, ...]] = (
     "marker_guarded_claim",
     "extra_guarded_claim",
     "source_unavailable",
+    "dependency_metadata_unrecorded",
 )
 
 NOTICE_CODES: Final[tuple[NoticeCode, ...]] = (
