@@ -580,3 +580,69 @@ def test_malformed_extras_are_input_errors(extras: list[str], code: str) -> None
 
     assert caught.value.code == code
     assert caught.value.field == "extras"
+
+
+def test_an_environment_is_kept_sorted_and_fills_python_version() -> None:
+    target = parse_target(
+        "pypi",
+        "pandas",
+        "2.2.3",
+        environment={"sys_platform": "linux", "python_full_version": "3.12.4"},
+    )
+
+    assert isinstance(target, PyPITarget)
+    assert target.environment == (
+        ("python_full_version", "3.12.4"),
+        ("python_version", "3.12"),
+        ("sys_platform", "linux"),
+    )
+
+
+def test_unstated_and_empty_environments_stay_distinct() -> None:
+    unstated = parse_target("pypi", "pandas", "2.2.3")
+    empty = parse_target("pypi", "pandas", "2.2.3", environment={})
+
+    assert isinstance(unstated, PyPITarget)
+    assert isinstance(empty, PyPITarget)
+    assert unstated.environment is None
+    assert empty.environment == ()
+
+
+@pytest.mark.parametrize(
+    ("environment", "code", "fragment"),
+    [
+        ({"platform": "linux"}, "environment_variable_not_registered", "Accepted:"),
+        ({"extra": "socks"}, "environment_variable_not_registered", "extras instead"),
+        ({"python_version": "3.12.4"}, "version_syntax", "major.minor"),
+        ({"python_full_version": "three"}, "version_syntax", "not a Python release"),
+        (
+            {"python_version": "3.11", "python_full_version": "3.12.4"},
+            "environment_inconsistent",
+            "different Python lines",
+        ),
+        ({"sys_platform": " linux"}, "surrounding_whitespace", ""),
+    ],
+)
+def test_malformed_environments_are_input_errors(
+    environment: dict[str, str], code: str, fragment: str
+) -> None:
+    with pytest.raises(InputError) as caught:
+        parse_target("pypi", "pandas", "2.2.3", environment=environment)
+
+    assert caught.value.code == code
+    assert caught.value.field == "environment"
+    assert fragment in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    ("namespace", "name", "version"),
+    [("npm", "react", "19.0.0"), ("runtime", "python", "3.13.0")],
+)
+def test_an_environment_outside_pypi_is_refused(
+    namespace: str, name: str, version: str
+) -> None:
+    with pytest.raises(InputError) as caught:
+        parse_target(namespace, name, version, environment={})
+
+    assert caught.value.code == "environment_not_applicable"
+    assert caught.value.field == "environment"

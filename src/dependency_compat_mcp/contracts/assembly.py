@@ -126,6 +126,11 @@ def target_out(target: Target) -> TargetOut:
             if isinstance(target, PyPITarget) and target.extras is not None
             else None
         ),
+        environment=(
+            dict(target.environment)
+            if isinstance(target, PyPITarget) and target.environment is not None
+            else None
+        ),
     )
 
 

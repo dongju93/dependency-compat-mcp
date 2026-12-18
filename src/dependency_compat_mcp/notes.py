@@ -28,6 +28,7 @@ from dependency_compat_mcp.domain.claims import (
     NarrativeEvidence,
     VersionConstraintEvidence,
     analyse_marker,
+    settle_marker,
 )
 from dependency_compat_mcp.domain.diagnostics import (
     Notice,
@@ -675,14 +676,15 @@ def _note_dev_dependency(
 def _note_unselected_extra(
     verdict: Verdict, relation: ResolvedRelation, document: ReleaseDocument | None
 ) -> Verdict:
-    """Say so when the stated extras are what removed the subject's requirement.
+    """Say so when what the caller stated about the install removed the requirement.
 
     requests 2.32.3 requires ``PySocks!=1.5.7,>=1.5.6; extra == "socks"``. Asked with
     ``extras: []``, that requirement does not apply, so the answer is
     ``no_declared_relationship`` - true of that install, but it hides that the ``socks``
-    extra brings PySocks in. The notice carries the marker as written. Only a requirement
-    that was guarded by an extra and is now settled false qualifies; one whose marker
-    was always false says nothing about the extras.
+    extra brings PySocks in. The same holds for a stated ``python_version`` that a
+    ``python_version < "3.11"`` marker excludes. The notice carries the marker as written
+    and says which of the two removed it. Only a requirement whose marker was undecided
+    before the statement qualifies; one that was always false says nothing about it.
     """
     declaring = relation.declaring
     if (
@@ -690,7 +692,7 @@ def _note_unselected_extra(
         or not isinstance(verdict, Unknown)
         or verdict.reason != "no_declared_relationship"
         or not isinstance(declaring, PyPITarget)
-        or declaring.extras is None
+        or (declaring.extras is None and declaring.environment is None)
     ):
         return verdict
     gate = next(
@@ -701,16 +703,28 @@ def _note_unselected_extra(
             and claim.condition is not None
             and claim.condition.decidability == "always_false"
             and analyse_marker(claim.condition.expression).decidability
-            == "extra_guarded"
+            in ("extra_guarded", "environment_dependent")
         ),
         None,
     )
     if gate is None or gate.condition is None:
         return verdict
+    by_extras_alone = declaring.extras is not None and (
+        settle_marker(
+            analyse_marker(gate.condition.expression),
+            extras=frozenset(str(extra) for extra in declaring.extras),
+            environment={},
+        ).decidability
+        == "always_false"
+    )
     return _with_notice(
         verdict,
         Notice(
-            code="counterpart_extra_not_selected",
+            code=(
+                "counterpart_extra_not_selected"
+                if by_extras_alone
+                else "counterpart_environment_excluded"
+            ),
             evidence_ids=(gate.evidence_id,),
             detail=gate.condition.expression,
         ),

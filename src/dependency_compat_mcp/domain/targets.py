@@ -16,7 +16,7 @@ Two rules drive every parser here:
 """
 
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import ClassVar, Final, Literal, Self, assert_never
 
@@ -29,6 +29,7 @@ from packaging.version import InvalidVersion, Version
 from dependency_compat_mcp.domain.errors import InputError
 
 __all__ = [
+    "ENVIRONMENT_VARIABLES",
     "MAX_EXTRAS",
     "MAX_NAMESPACE_LENGTH",
     "MAX_NAME_LENGTH",
@@ -54,6 +55,7 @@ __all__ = [
     "classify",
     "name_of",
     "namespace_of",
+    "parse_environment",
     "parse_extras",
     "parse_namespace",
     "parse_npm_name",
@@ -75,6 +77,21 @@ MAX_NAMESPACE_LENGTH: Final = 32
 MAX_NAME_LENGTH: Final = 200
 MAX_VERSION_LENGTH: Final = 100
 MAX_EXTRAS: Final = 16
+# Every PEP 508 environment variable except `extra`, which `extras` states instead.
+ENVIRONMENT_VARIABLES: Final[tuple[str, ...]] = (
+    "implementation_name",
+    "implementation_version",
+    "os_name",
+    "platform_machine",
+    "platform_python_implementation",
+    "platform_release",
+    "platform_system",
+    "platform_version",
+    "python_full_version",
+    "python_version",
+    "sys_platform",
+)
+_PYTHON_VERSION_RE: Final = re.compile(r"^[0-9]+\.[0-9]+$")
 NAMESPACE_PATTERN: Final = r"^[a-z][a-z0-9_-]{0,31}$"
 
 type Namespace = Literal["pypi", "npm", "runtime"]
@@ -191,6 +208,9 @@ class PyPITarget:
     # extra-guarded requirement open; an empty set means a plain install, which settles
     # them all as not applying. Only the declaring side's selection is ever read.
     extras: frozenset[CanonicalName] | None = None
+    # The PEP 508 environment values the caller stated (`python_version`, `sys_platform`
+    # ...), sorted by name. Markers on these are settled; any other marker stays open.
+    environment: tuple[tuple[str, str], ...] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -665,19 +685,76 @@ def parse_extras(raw: Sequence[str]) -> frozenset[CanonicalName]:
     return frozenset(extras)
 
 
+def parse_environment(raw: Mapping[str, str]) -> tuple[tuple[str, str], ...]:
+    """Check the PEP 508 values an install states, and fill ``python_version`` from
+    ``python_full_version`` when only the latter is given, as the interpreter would.
+    """
+    values: dict[str, str] = {}
+    for key, value in raw.items():
+        if key not in ENVIRONMENT_VARIABLES:
+            hint = " State extras in extras instead." if key == "extra" else ""
+            raise InputError(
+                "environment_variable_not_registered",
+                f"{key!r} is not a PEP 508 environment variable.{hint} Accepted: "
+                f"{', '.join(ENVIRONMENT_VARIABLES)}.",
+                field="environment",
+            )
+        _reject_untrimmed("environment", value, maximum=MAX_VERSION_LENGTH)
+        values[key] = value
+    python_version = values.get("python_version")
+    if python_version is not None and not _PYTHON_VERSION_RE.match(python_version):
+        raise InputError(
+            "version_syntax",
+            f"python_version is {python_version!r}; PEP 508 spells it as major.minor, "
+            "for example '3.12'. Put a full release in python_full_version.",
+            field="environment",
+        )
+    full = values.get("python_full_version")
+    if full is not None:
+        try:
+            release = Version(full).release
+        except InvalidVersion:
+            raise InputError(
+                "version_syntax",
+                f"python_full_version is {full!r}, which is not a Python release.",
+                field="environment",
+            ) from None
+        line = ".".join(str(part) for part in (*release, 0)[:2])
+        if python_version is None:
+            values["python_version"] = line
+        elif python_version != line:
+            raise InputError(
+                "environment_inconsistent",
+                f"python_version {python_version!r} and python_full_version {full!r} "
+                "name different Python lines.",
+                field="environment",
+            )
+    return tuple(sorted(values.items()))
+
+
 def parse_target(
     namespace: str,
     name: str,
     version: str,
     extras: Sequence[str] | None = None,
+    environment: Mapping[str, str] | None = None,
 ) -> Target:
     """Parse one ``TargetInput`` into the domain sum type.
 
     The fields are checked in the 02 order (namespace grammar and registration, then the
-    namespace's name parser, then its exact-version parser, then the extras) so the
-    reported error names the first field that actually failed.
+    namespace's name parser, then its exact-version parser) so the reported error names
+    the first field that actually failed. ``extras`` and ``environment`` describe a PyPI
+    install, so on any other namespace they are refused as soon as the namespace is
+    known; on PyPI they are checked last.
     """
     parsed_namespace = parse_namespace(namespace)
+    if environment is not None and parsed_namespace != "pypi":
+        raise InputError(
+            "environment_not_applicable",
+            "environment settles environment markers in a PyPI release's requirements; "
+            f"a {parsed_namespace} target has none. Leave environment out.",
+            field="environment",
+        )
     if extras is not None and parsed_namespace != "pypi":
         raise InputError(
             "extras_not_applicable",
@@ -691,6 +768,9 @@ def parse_target(
                 name=parse_pypi_name(name),
                 version=parse_pep440_version(version),
                 extras=None if extras is None else parse_extras(extras),
+                environment=(
+                    None if environment is None else parse_environment(environment)
+                ),
             )
         case "npm":
             return NpmTarget(
