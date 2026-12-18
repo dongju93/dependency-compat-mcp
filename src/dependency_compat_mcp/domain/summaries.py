@@ -262,12 +262,12 @@ _NO_DECLARED_RELATIONSHIP: Final = (
 # Appended after a verdict on `requires_python` when no published wheel fits the runtime:
 # the declaration may admit it, but installing it there is not what `supported` suggests.
 _NO_WHEEL_FOR_RUNTIME: Final = (
-    " None of {declaring}'s wheels is built for {declared_about}, so pip would build it "
-    "from the source distribution."
+    " None of {declaring}'s wheels is built for {declared_about}{platform}, so pip would "
+    "build it from the source distribution."
 )
 _NO_DISTRIBUTION_FOR_RUNTIME: Final = (
-    " None of {declaring}'s wheels is built for {declared_about}, and no source "
-    "distribution is published, so pip cannot install it there."
+    " None of {declaring}'s wheels is built for {declared_about}{platform}, and no "
+    "source distribution is published, so pip cannot install it there."
 )
 # Appended to any open answer that names `npm:node` or `pypi:python`: the caller almost
 # always meant the runtime, and nothing else in the result says that namespace exists.
@@ -1043,11 +1043,15 @@ def _resolved_summary(
     )
     if "no_wheel_for_runtime" in codes:
         summary += _NO_WHEEL_FOR_RUNTIME.format(
-            declaring=declaring, declared_about=declared_about
+            declaring=declaring,
+            declared_about=declared_about,
+            platform=_stated_platform(relation.declaring),
         )
     elif "no_distribution_for_runtime" in codes:
         summary += _NO_DISTRIBUTION_FOR_RUNTIME.format(
-            declaring=declaring, declared_about=declared_about
+            declaring=declaring,
+            declared_about=declared_about,
+            platform=_stated_platform(relation.declaring),
         )
     if "counterpart_installed_under_alias" in codes:
         summary += _INSTALLED_UNDER_ALIAS.format(

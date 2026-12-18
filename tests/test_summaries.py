@@ -127,10 +127,10 @@ EXPECTED_TEMPLATES: tuple[str, ...] = (
     " Both arguments name {package}; a release declares nothing about other releases of "
     "its own package, and whether moving between two releases breaks anything is not "
     "something this check can answer.",
-    " None of {declaring}'s wheels is built for {declared_about}, so pip would build it "
-    "from the source distribution.",
-    " None of {declaring}'s wheels is built for {declared_about}, and no source "
-    "distribution is published, so pip cannot install it there.",
+    " None of {declaring}'s wheels is built for {declared_about}{platform}, so pip would "
+    "build it from the source distribution.",
+    " None of {declaring}'s wheels is built for {declared_about}{platform}, and no "
+    "source distribution is published, so pip cannot install it there.",
     " {declaring} also installs a separate copy of {package} under an alias; the "
     "package reaches that copy only by the alias, so it does not answer this check.",
     " {declaring} marks {package} as an optional peer in peerDependenciesMeta but gives "

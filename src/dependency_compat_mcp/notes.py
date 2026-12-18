@@ -405,7 +405,9 @@ def _note_wheel_coverage(
     only to an answer that weighed the declaration: an exclusion makes the wheels moot, and
     a missing or unreadable release leaves nothing to add them to. A
     release that ships no wheel at all (a pure source release) is left alone: building
-    from source is then its only path on every version, not a gap at this one.
+    from source is then its only path on every version, not a gap at this one. When the
+    PyPI side's environment names a platform, only wheels for that platform count, as in
+    the PyPI pair's environment notice.
 
     Yanked files follow pip's rule for an exact pin: they are skipped while any file that
     fits the interpreter is not yanked, and used when every such file is. So a live source
@@ -431,10 +433,11 @@ def _note_wheel_coverage(
     if len(release) < 2:
         return verdict, ()
     major, minor = release[0], release[1]
-    builds_from_source = _wheel_gap(document, major, minor)
+    declaring = relation.declaring
+    platform = stated_platform(dict(declaring.environment or ()))
+    builds_from_source = _wheel_gap(document, major, minor, platform)
     if builds_from_source is None:
         return verdict, ()
-    declaring = relation.declaring
     fallback = (
         "pip would have to build it from the source distribution."
         if builds_from_source
@@ -444,7 +447,8 @@ def _note_wheel_coverage(
         document,
         declaring,
         f"None of the wheels {declaring.name} {declaring.version} publishes is built "
-        f"for CPython {major}.{minor}; {fallback}",
+        f"for CPython {major}.{minor}"
+        f"{'' if platform is None else f' on {platform.render()}'}; {fallback}",
     )
     if evidence is None or any(item.id == evidence.id for item in document.evidence):
         return verdict, ()
