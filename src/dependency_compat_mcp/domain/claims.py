@@ -438,6 +438,9 @@ class ReleaseFacts:
     declared_about_yanked: YankedInfo | None
     declaring_deprecated: DeprecatedInfo | None = None
     declared_about_deprecated: DeprecatedInfo | None = None
+    # Whether the declaring release's document records its dependency list at all. Only
+    # a recorded list can show that no dependency on the counterpart was declared.
+    declaring_dependencies_recorded: bool = True
 
 
 @dataclass(frozen=True, slots=True)

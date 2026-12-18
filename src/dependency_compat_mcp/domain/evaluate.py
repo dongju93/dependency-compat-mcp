@@ -829,9 +829,10 @@ def _step_six(
         # "insufficient_evidence" the caller cannot act on.
         return _unknown("insufficient_evidence", notices, limitations, buckets.causes)
 
-    if relation.rule.declares_dependency:
+    if relation.rule.declares_dependency and facts.declaring_dependencies_recorded:
         # "These two packages are unrelated" is a different answer than "nothing was
-        # found", and 04 keeps them apart because they lead to opposite user advice.
+        # found", and 04 keeps them apart because they lead to opposite user advice. Only
+        # a recorded dependency list can show the first; an unrecorded one is the second.
         return _unknown("no_declared_relationship", notices, limitations)
 
     return _unknown("evidence_not_found", notices, limitations)
@@ -888,6 +889,8 @@ def evaluate(evaluation: EvaluationInput) -> Verdict:
     # Step 1.
     buckets = _classify_all(evaluation.claims, version_of(relation.declared_about))
     limitations.extend(Limitation(code) for code in buckets.limitations)
+    if relation.rule.declares_dependency and not facts.declaring_dependencies_recorded:
+        limitations.append(Limitation("dependency_metadata_unrecorded"))
 
     # Step 2. A violated gate is a mechanical fact, not an opinion, so it outranks any
     # statement to the contrary - which is preserved in a notice rather than suppressed.

@@ -57,6 +57,12 @@ class ReleaseDocument:
     evidence: tuple[Evidence, ...]
     # npm only. PyPI has no deprecation field; its withdrawal state is `yanked`.
     deprecated: DeprecatedInfo | None = None
+    # False when the document does not record the release's dependency list at all, as
+    # opposed to recording an empty one. PyPI's JSON gives `requires_dist: null` for many
+    # older releases that do have dependencies (pandas 0.20.0 needs numpy), because it
+    # reads metadata from whichever file was uploaded first. Without this flag such a
+    # release would be reported as declaring no relationship to its own dependencies.
+    dependencies_recorded: bool = True
 
 
 @dataclass(frozen=True, slots=True)

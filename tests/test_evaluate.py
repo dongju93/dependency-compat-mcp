@@ -119,6 +119,7 @@ def facts(
     declared_about_yanked: YankedInfo | None = None,
     declaring_deprecated: DeprecatedInfo | None = None,
     declared_about_deprecated: DeprecatedInfo | None = None,
+    declaring_dependencies_recorded: bool = True,
 ) -> ReleaseFacts:
     return ReleaseFacts(
         declaring_released_at=declaring_released_at,
@@ -128,6 +129,7 @@ def facts(
         declared_about_yanked=declared_about_yanked,
         declaring_deprecated=declaring_deprecated,
         declared_about_deprecated=declared_about_deprecated,
+        declaring_dependencies_recorded=declaring_dependencies_recorded,
     )
 
 
@@ -728,6 +730,27 @@ def test_no_claims_on_a_dependency_rule_is_no_declared_relationship() -> None:
     verdict = evaluate(evaluation(relation=DIST_RELATION))
     assert isinstance(verdict, Unknown)
     assert verdict.reason == "no_declared_relationship"
+
+
+def test_an_unrecorded_dependency_list_is_evidence_not_found() -> None:
+    """Without a recorded list, the missing dependency is not something the server saw."""
+    verdict = evaluate(
+        evaluation(
+            relation=DIST_RELATION,
+            release_facts=facts(declaring_dependencies_recorded=False),
+        )
+    )
+    assert isinstance(verdict, Unknown)
+    assert verdict.reason == "evidence_not_found"
+    assert codes(verdict) == ("dependency_metadata_unrecorded",)
+
+
+def test_an_unrecorded_dependency_list_does_not_touch_a_runtime_rule() -> None:
+    verdict = evaluate(
+        evaluation(release_facts=facts(declaring_dependencies_recorded=False))
+    )
+    assert isinstance(verdict, Unknown)
+    assert codes(verdict) == ()
 
 
 def test_no_claims_on_a_non_dependency_rule_is_evidence_not_found() -> None:
