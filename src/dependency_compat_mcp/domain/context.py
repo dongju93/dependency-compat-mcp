@@ -82,6 +82,9 @@ class ContextConstraint:
     condition: MarkerCondition | None
     explanation: str
     evidence_ids: tuple[EvidenceId, ...]
+    # An npm optional peer or `optionalDependencies` entry: npm can leave it uninstalled.
+    # Already said in ``explanation``; kept as a flag so the summary can count them.
+    optional: bool = False
 
     def __post_init__(self) -> None:
         if not self.evidence_ids:

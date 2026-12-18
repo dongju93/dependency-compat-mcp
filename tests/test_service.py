@@ -2094,6 +2094,9 @@ def test_an_optional_peer_is_explained_as_optional_and_still_decides_a_pair() ->
     }
     assert explanations["terser"].startswith("Declared as an optional peer")
     assert explanations["lightningcss"].startswith("Declared as a peer")
+    assert context["summary"].endswith(
+        " Optional, so npm can leave them uninstalled: 1 of them."
+    )
 
     # An installed copy outside the range is still a conflict npm reports.
     result = _check(service, ("npm", "vite", "5.4.0"), ("npm", "terser", "4.8.1"))

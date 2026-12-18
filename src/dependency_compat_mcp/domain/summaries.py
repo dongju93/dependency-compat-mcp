@@ -325,6 +325,15 @@ _CONTEXT_AVAILABLE: Final = (
 _CONTEXT_RUNTIME_REQUIRES: Final = " It requires {runtime} {expression}."
 _CONTEXT_RUNTIME_SUPPORTS: Final = " It states support for {runtime} {expression}."
 _CONTEXT_RUNTIME_EXCLUDES: Final = " It excludes {runtime} {expression}."
+# Appended to an available context so the count above is not read as all hard
+# requirements: httpx 0.27.0 declares 13 constraints, 7 of them behind an extra, and vite
+# 6.0.0 declares 16, 12 of them optional.
+_CONTEXT_CONDITIONAL: Final = (
+    " Conditional on an extra or environment marker: {conditional_count} of them."
+)
+_CONTEXT_OPTIONAL: Final = (
+    " Optional, so npm can leave them uninstalled: {optional_count} of them."
+)
 _CONTEXT_RELEASE_NOT_FOUND: Final = (
     "No release was found for {target}, so no compatibility context was collected."
 )
@@ -420,6 +429,8 @@ TEMPLATES: Final[tuple[str, ...]] = (
     _CONTEXT_RUNTIME_REQUIRES,
     _CONTEXT_RUNTIME_SUPPORTS,
     _CONTEXT_RUNTIME_EXCLUDES,
+    _CONTEXT_CONDITIONAL,
+    _CONTEXT_OPTIONAL,
     _CONTEXT_RELEASE_NOT_FOUND,
     _CONTEXT_LOOKUP_FAILED,
     _CONTEXT_EVIDENCE_NOT_FOUND,
@@ -917,6 +928,26 @@ _RUNTIME_RANGE_TEMPLATES: Final[dict[str, str]] = {
 }
 
 
+def _constraint_kind_sentences(constraints: Iterable[ContextConstraint]) -> str:
+    """How many of the counted constraints bind only conditionally or not at all."""
+    listed = tuple(constraints)
+    # A marker that every environment satisfies (or none does) guards nothing a caller
+    # has to decide, so only the two that depend on the caller's setup are counted.
+    conditional = sum(
+        1
+        for item in listed
+        if item.condition is not None
+        and item.condition.decidability in ("environment_dependent", "extra_guarded")
+    )
+    optional = sum(1 for item in listed if item.optional)
+    summary = ""
+    if conditional:
+        summary += _CONTEXT_CONDITIONAL.format(conditional_count=conditional)
+    if optional:
+        summary += _CONTEXT_OPTIONAL.format(optional_count=optional)
+    return summary
+
+
 def _runtime_range_sentences(constraints: Iterable[ContextConstraint]) -> str:
     """One sentence per distinct unconditional range a release declares on a runtime.
 
@@ -977,9 +1008,13 @@ def _context_summary(
             # branch. Ordering rather than an either/or check, because the sum type is
             # what makes the pair exclusive and this function does not re-litigate it.
             if constraints:
-                return _CONTEXT_AVAILABLE.format(
-                    target=rendered, constraint_count=len(constraints)
-                ) + _runtime_range_sentences(constraints)
+                return (
+                    _CONTEXT_AVAILABLE.format(
+                        target=rendered, constraint_count=len(constraints)
+                    )
+                    + _runtime_range_sentences(constraints)
+                    + _constraint_kind_sentences(constraints)
+                )
             if lifecycle is None:  # pragma: no cover - forbidden by ContextAvailable
                 raise InvariantViolation(
                     "an available context must carry a constraint or a lifecycle"
