@@ -736,6 +736,29 @@ def test_a_ranged_declaration_leaves_no_optional_peer_notice() -> None:
     assert result["notices"] == []
 
 
+def test_an_empty_npm_range_that_rejects_a_prerelease_is_not_called_any_version() -> (
+    None
+):
+    """npm's `""` still passes over a prerelease, so the summary must not say otherwise."""
+    fetcher = FakeFetcher(
+        payloads={
+            npm_url("app", "1.0.0"): npm_manifest(
+                "app", "1.0.0", dependencies={"lib": ""}
+            ),
+            npm_url("lib", "2.0.0-beta.1"): npm_manifest("lib", "2.0.0-beta.1"),
+        }
+    )
+    result = _check(
+        build_service(fetcher), ("npm", "app", "1.0.0"), ("npm", "lib", "2.0.0-beta.1")
+    )
+
+    assert result["verdict"] == "unsupported"
+    assert result["summary"].endswith(
+        " Declared range: none; the requirement names no version specifier."
+    )
+    assert "any version" not in result["summary"]
+
+
 def test_an_alias_alone_is_still_no_declared_relationship() -> None:
     fetcher = FakeFetcher(
         payloads={

@@ -95,6 +95,13 @@ _UNSUPPORTED: Final = (
 # the sentence can never say more than the evidence: a caller sees *why* 2.0.36 is out
 # (`<2.0,>=1.4.36`) without opening the evidence list.
 _DECLARED_RANGE: Final = " Declared range: {expression}."
+# A bare requirement (`Requires-Dist: setuptools`, npm `""`) names the package with no
+# specifier. Quoting it as above would print "Declared range: ." and read as a glitch.
+# It must not claim every version qualifies: pip and npm still pass over a prerelease, so
+# an empty range can be the reason for `unsupported`.
+_DECLARED_NO_RANGE: Final = (
+    " Declared range: none; the requirement names no version specifier."
+)
 _RELEASE_NOT_FOUND: Final = (
     "No release was found for {declaring} or {declared_about}, "
     "so the pair was not evaluated."
@@ -303,6 +310,7 @@ TEMPLATES: Final[tuple[str, ...]] = (
     _SUPPORTED,
     _UNSUPPORTED,
     _DECLARED_RANGE,
+    _DECLARED_NO_RANGE,
     _RELEASE_NOT_FOUND,
     _DECLARING_NOT_FOUND,
     _DECLARED_ABOUT_NOT_FOUND,
@@ -524,7 +532,10 @@ def _declared_range_sentences(
             and item.expression not in ranges
         ):
             ranges.append(item.expression)
-    return "".join(_DECLARED_RANGE.format(expression=r) for r in ranges)
+    return "".join(
+        _DECLARED_RANGE.format(expression=r) if r.strip() else _DECLARED_NO_RANGE
+        for r in ranges
+    )
 
 
 def _failure_phrase(detail: str | None) -> str:
@@ -731,7 +742,11 @@ def _runtime_range_sentences(constraints: Iterable[ContextConstraint]) -> str:
     sentences = ""
     for constraint in constraints:
         counterpart = constraint.counterpart
-        if counterpart.namespace != "runtime" or constraint.condition is not None:
+        if (
+            counterpart.namespace != "runtime"
+            or constraint.condition is not None
+            or not constraint.version_expression.strip()
+        ):
             continue
         key = (
             constraint.relation,
