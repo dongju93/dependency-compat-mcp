@@ -429,6 +429,10 @@ class InstallationGate:
     # range, so the gate decides a pair exactly as any other peer does. The flag only keeps
     # the response from calling it something the package needs.
     optional_peer: bool = False
+    # An npm `optionalDependencies` entry. npm skips it where it cannot be installed (an
+    # `fsevents` off macOS), but any copy it does install satisfies the range, so it gates
+    # a pair like a plain dependency. The flag only changes how the response describes it.
+    optional_dependency: bool = False
 
 
 @dataclass(frozen=True, slots=True)

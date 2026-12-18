@@ -194,6 +194,7 @@ def npm_manifest(
     dependencies: dict[str, str] | None = None,
     peer_dependencies: dict[str, str] | None = None,
     optional_peers: tuple[str, ...] = (),
+    optional_dependencies: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """The shape of ``https://registry.npmjs.org/{name}/{version}`` we read."""
     entry: dict[str, Any] = {"name": name, "version": version}
@@ -203,6 +204,8 @@ def npm_manifest(
         entry["dependencies"] = dependencies
     if peer_dependencies is not None:
         entry["peerDependencies"] = peer_dependencies
+    if optional_dependencies is not None:
+        entry["optionalDependencies"] = optional_dependencies
     if optional_peers:
         entry["peerDependenciesMeta"] = {
             peer: {"optional": True} for peer in optional_peers

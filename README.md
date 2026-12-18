@@ -84,7 +84,7 @@ docker run --rm -p 8080:8080 dependency-compat-mcp \
 | `pypi` × `runtime:python` | PyPI 패키지가 지원하는 Python 범위인 `requires_python`                         | 두 대상을 바꿔 입력해도 같은 질문  |
 | `npm` × `runtime:node`    | npm 패키지가 지원한다고 밝힌 Node.js 범위인 `engines.node`                     | 두 대상을 바꿔 입력해도 같은 질문  |
 | `pypi` × `pypi`           | 첫 번째 패키지(`subject`)가 요구하는 두 번째 패키지 범위인 `requires_dist`     | **입력 순서에 따라 질문이 달라짐** |
-| `npm` × `npm`             | 첫 번째 패키지(`subject`)의 `dependencies` 또는 `peerDependencies`에 적힌 범위 | **입력 순서에 따라 질문이 달라짐** |
+| `npm` × `npm`             | 첫 번째 패키지(`subject`)의 `dependencies`·`optionalDependencies`·`peerDependencies`에 적힌 범위 | **입력 순서에 따라 질문이 달라짐** |
 
 패키지끼리는 `A → B`와 `B → A`가 서로 다른 질문이므로, 서버가 임의로 순서를 바꾸지 않습니다.
 
@@ -150,12 +150,13 @@ MCP 클라이언트는 `tools/list` 응답에 포함된 JSON 스키마에서 전
 
 | 등급  | 포함되는 근거                                                                                       | 판정에서 하는 역할                                       |
 | ----- | --------------------------------------------------------------------------------------------------- | -------------------------------------------------------- |
-| **A** | 설치에 필요한 버전 조건인 `requires_python`, `requires_dist`, npm `dependencies`·`peerDependencies` | 조건을 만족하면 지원, 위반하면 비지원으로 판정할 수 있음 |
+| **A** | 설치에 필요한 버전 조건인 `requires_python`, `requires_dist`, npm `dependencies`·`optionalDependencies`·`peerDependencies` | 조건을 만족하면 지원, 위반하면 비지원으로 판정할 수 있음 |
 | **B** | npm 게시자가 적은 `engines.node`                                                                    | 게시자가 밝힌 지원 또는 비지원 범위로 사용               |
 | **C** | PyPI 페이지에서 지원 Python 버전을 표시하는 `Programming Language :: Python` 분류 항목(classifier)  | 다른 근거를 보강할 수 있지만 단독 판정에는 사용하지 않음 |
 
 - **A 등급의 필수 설치 조건을 위반하면 항상 `unsupported`입니다.** 게시자가 밝힌 지원 범위에 반대 내용이 있어도 필수 설치 조건을 우선하며, 서로 다른 내용이 발견됐다는 사실은 응답의 `notices` 필드에 남깁니다.
 - `peerDependenciesMeta`에서 `optional: true`로 표시한 npm 피어 의존성도 A 등급 설치 조건으로 판정합니다. npm은 이 피어를 함께 설치하지 않지만, 이미 설치된 복사본이 범위를 벗어나면 충돌로 보고하기 때문입니다. `get_compatibility_context`의 `explanation`과 근거 설명에는 선택적 피어라는 사실을 따로 적습니다.
+- npm `optionalDependencies`도 A 등급 설치 조건으로 판정합니다. npm은 설치할 수 없는 환경(예: macOS가 아닌 곳의 `fsevents`)에서는 건너뛰지만, 설치할 때는 범위를 벗어난 버전을 설치하지 않기 때문입니다. 같은 이름이 `dependencies`에도 있으면 npm처럼 `optionalDependencies` 쪽을 읽습니다. `get_compatibility_context`의 `explanation`에는 선택적 의존성이라는 사실을 따로 적습니다.
 - npm의 `engines.node` 불일치는 npm 설정 `engine-strict`를 켠 경우에만 설치를 막습니다. 서버는 `engines.node`를 필수 설치 조건이 아니라 게시자가 밝힌 지원 범위로 취급합니다.
 - **최대 버전을 적지 않은 제약을 "앞으로 나올 모든 릴리스를 지원한다"로 넓혀 읽지 않습니다.** 패키지가 배포될 때 이미 지원이 끝난 런타임도 설치 조건만으로 공식 지원한다고 판단하지 않고 추가 근거를 요구합니다. npm의 정확 버전 고정(예: `2.1.0` 또는 `=2.1.0`)은 허용 범위의 하한과 상한이 모두 정해진 조건이므로 상한 없는 제약으로 취급하지 않습니다. 이 규칙은 설치 조건(A 등급)뿐 아니라 게시자가 밝힌 지원 범위(B 등급, npm `engines.node`)에도 똑같이 적용됩니다. 예를 들어 `engines.node: ">=0.10.0"`은 그 뒤에 나온 Node.js 22를 지원한다는 진술로 읽지 않습니다. npm의 `||`로 묶인 범위는 묶인 범위별로 판단하므로, `^18.0.0 || >=20.0.0`에서 18.x는 상한이 정해진 `^18.0.0`이 허용하는 버전으로 보고, 22.x는 상한 없는 `>=20.0.0`만 허용하는 버전으로 봅니다.
 - **지원 종료일을 확인하지 못한 채로 지원한다고 판단하지 않습니다.** 최대 버전이 없는 제약을 판정할 때는 상대 런타임이 이미 지원 종료됐는지 확인해야 합니다. 공식 지원 일정 자료를 읽지 못했다면 그 사실을 `decision_causes`의 `lifecycle_unavailable`로 알리고 `unknown`을 반환합니다. **공식 출처가 지원 종료일을 아직 발표하지 않은 경우와 조회에 실패한 경우는 서로 다르게 처리합니다.**

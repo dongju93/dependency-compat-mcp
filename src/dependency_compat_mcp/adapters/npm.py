@@ -19,7 +19,9 @@ order unavailable.
 
 The tier split here is the one 03 argues for explicitly:
 
-* ``dependencies`` and ``peerDependencies`` are tier A. A resolver enforces them.
+* ``dependencies``, ``optionalDependencies`` and ``peerDependencies`` are tier A. A
+  resolver enforces them; an optional dependency may be skipped, but never installed
+  outside its range.
 * ``engines.node`` is tier **B**, not A. npm only *warns* on a mismatch unless
   ``engine-strict`` is set, and 02 decided the server is never told the caller's npm
   configuration. Calling it a gate would let the server assert an install failure it
@@ -88,7 +90,11 @@ NPM_REGISTRY_HOST: Final = "registry.npmjs.org"
 _NODE_RUNTIME: Final = TargetId(namespace="runtime", name=CanonicalName("node"))
 
 # Dependency sections that describe a registry package, in the order they are parsed.
-_DEPENDENCY_SECTIONS: Final[tuple[str, ...]] = ("dependencies", "peerDependencies")
+_DEPENDENCY_SECTIONS: Final[tuple[str, ...]] = (
+    "dependencies",
+    "optionalDependencies",
+    "peerDependencies",
+)
 
 # Specifier prefixes that name something other than a registry range. node-semver rejects
 # most of them anyway, but naming them documents the intent: this adapter only reasons
@@ -383,10 +389,17 @@ def _add_dependencies(
     optional = (
         _optional_peers(manifest) if section == "peerDependencies" else frozenset()
     )
+    # npm lets an `optionalDependencies` entry override one of the same name in
+    # `dependencies`, so that name is read once, from the optional section.
+    overridden = (
+        frozenset(_section_names(manifest, "optionalDependencies"))
+        if section == "dependencies"
+        else frozenset()
+    )
     # Sorted so the output does not depend on the registry's key order.
     for raw_name in sorted(key for key in entries if isinstance(key, str)):
         raw_range = entries[raw_name]
-        if not isinstance(raw_range, str):
+        if not isinstance(raw_range, str) or raw_name in overridden:
             continue
         spec = raw_range
         try:
@@ -419,6 +432,7 @@ def _add_dependencies(
                 condition=None,
                 evidence_id=identifier,
                 optional_peer=optional_peer,
+                optional_dependency=section == "optionalDependencies",
             )
         )
         evidence.append(
@@ -515,6 +529,13 @@ def _parse_alias(spec: str) -> tuple[CanonicalName, str] | None:
         return parse_npm_name(raw_package), expression or "*"
     except InputError:
         return None
+
+
+def _section_names(manifest: Mapping[str, object], section: str) -> list[str]:
+    entries = manifest.get(section)
+    if not isinstance(entries, dict):
+        return []
+    return [name for name in entries if isinstance(name, str)]
 
 
 def _optional_peers(manifest: Mapping[str, object]) -> frozenset[str]:

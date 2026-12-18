@@ -1399,6 +1399,65 @@ def test_a_release_declaring_constraints_has_an_available_context() -> None:
         assert constraint["evidence_ids"]
 
 
+def test_an_optional_dependency_gates_a_pair_and_is_explained_as_optional() -> None:
+    """chokidar 3.6.0 lists fsevents only in optionalDependencies."""
+    fetcher = FakeFetcher(
+        payloads={
+            npm_url("chokidar", "3.6.0"): npm_manifest(
+                "chokidar",
+                "3.6.0",
+                dependencies={"anymatch": "~3.1.2"},
+                optional_dependencies={"fsevents": "~2.3.2"},
+            ),
+            npm_url("fsevents", "2.3.3"): npm_manifest("fsevents", "2.3.3"),
+            npm_url("fsevents", "1.2.13"): npm_manifest("fsevents", "1.2.13"),
+        }
+    )
+    service = build_service(fetcher)
+
+    supported = _check(
+        service, ("npm", "chokidar", "3.6.0"), ("npm", "fsevents", "2.3.3")
+    )
+    assert supported["verdict"] == "supported"
+    (evidence,) = supported["evidence"]
+    assert 'optionalDependencies["fsevents"] = "~2.3.2"' in evidence["substantiates"]
+    excluded = _check(
+        service, ("npm", "chokidar", "3.6.0"), ("npm", "fsevents", "1.2.13")
+    )
+    assert excluded["verdict"] == "unsupported"
+
+    context = _context(service, ("npm", "chokidar", "3.6.0"))
+    explanations = {
+        c["counterpart"]["name"]: c["explanation"] for c in context["constraints"]
+    }
+    assert explanations["fsevents"].startswith("Declared as an optional dependency")
+    assert explanations["anymatch"].startswith("Declared as a required constraint")
+
+
+def test_an_optional_dependency_overrides_the_same_name_in_dependencies() -> None:
+    """npm reads the optional entry when a name appears in both sections."""
+    fetcher = FakeFetcher(
+        payloads={
+            npm_url("pkg", "1.0.0"): npm_manifest(
+                "pkg",
+                "1.0.0",
+                dependencies={"dep": "^1.0.0"},
+                optional_dependencies={"dep": "^2.0.0"},
+            ),
+            npm_url("dep", "2.1.0"): npm_manifest("dep", "2.1.0"),
+        }
+    )
+    result = _check(
+        build_service(fetcher), ("npm", "pkg", "1.0.0"), ("npm", "dep", "2.1.0")
+    )
+
+    assert result["verdict"] == "supported"
+    (evidence,) = result["evidence"]
+    assert evidence["substantiates"].startswith(
+        'pkg 1.0.0 declares optionalDependencies["dep"]'
+    )
+
+
 def test_an_optional_peer_is_explained_as_optional_and_still_decides_a_pair() -> None:
     fetcher = FakeFetcher(
         payloads={
