@@ -646,6 +646,80 @@ def test_a_rejected_npm_peer_names_the_newest_release_from_the_packument() -> No
     ).items()
 
 
+def test_a_suggested_release_satisfies_every_range_not_only_the_broken_one() -> None:
+    """1.0 breaks only `>=2`; 3.0 would still break `<3`, which 1.0 satisfies."""
+    fetcher = FakeFetcher(
+        payloads={
+            pypi_url("app", "1.0"): pypi_release(
+                "app", "1.0", requires_dist=["child>=2", "child<3"]
+            ),
+            pypi_url("child", "1.0"): pypi_release("child", "1.0"),
+            _status_url("child"): {
+                "name": "child",
+                "versions": ["1.0", "2.0", "2.9", "3.0"],
+            },
+        }
+    )
+    result = _check(
+        build_service(fetcher), ("pypi", "app", "1.0"), ("pypi", "child", "1.0")
+    )
+
+    assert result["verdict"] == "unsupported"
+    notice = next(n for n in result["notices"] if n["code"] == "newest_admitted")
+    assert notice["detail"] == "2.9"
+    assert len(notice["evidence_ids"]) == 2
+
+
+def test_an_open_npm_range_counts_releases_out_before_the_declaring_one() -> None:
+    fetcher = FakeFetcher(
+        payloads={
+            npm_url("app", "1.0.0"): npm_manifest(
+                "app", "1.0.0", dependencies={"child": ">=2.0.0"}
+            ),
+            npm_url("child", "1.0.0"): npm_manifest("child", "1.0.0"),
+            npm_packument_url("app"): npm_packument(
+                "app", {"1.0.0": "2023-01-01T00:00:00.000Z"}
+            ),
+            npm_packument_url("child"): npm_packument(
+                "child",
+                {
+                    "1.0.0": "2020-01-01T00:00:00.000Z",
+                    "2.1.0": "2022-01-01T00:00:00.000Z",
+                    "3.0.0": "2024-01-01T00:00:00.000Z",
+                },
+            ),
+        }
+    )
+    result = _check(
+        build_service(fetcher), ("npm", "app", "1.0.0"), ("npm", "child", "1.0.0")
+    )
+
+    assert result["verdict"] == "unsupported"
+    assert ("newest_admitted", "2.1.0") in [
+        (n["code"], n["detail"]) for n in result["notices"]
+    ]
+    assert {
+        (row["source"], row["role"])
+        for row in result["sources_checked"]
+        if not row["required"]
+    } >= {("npm_publish_time", "declaring"), ("npm_publish_time", "declared_about")}
+
+
+def test_an_open_runtime_range_names_no_release() -> None:
+    """Whether a runtime release is supported also turns on its lifecycle."""
+    fetcher = FakeFetcher(
+        payloads={
+            pypi_url("app", "1.0"): pypi_release("app", "1.0", requires_python=">=3.11")
+        }
+    )
+    result = _check(
+        build_service(fetcher), ("pypi", "app", "1.0"), ("runtime", "python", "3.8.0")
+    )
+
+    assert result["verdict"] == "unsupported"
+    assert all(n["code"] != "newest_admitted" for n in result["notices"])
+
+
 def test_a_violated_installation_gate_is_unsupported() -> None:
     fetcher = FakeFetcher(
         payloads={

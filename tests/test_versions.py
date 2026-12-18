@@ -607,3 +607,10 @@ def test_newest_admitted_needs_a_date_before_an_open_range_covers_a_release() ->
 def test_newest_admitted_names_nothing_on_a_range_it_cannot_read() -> None:
     assert newest_admitted(("1.0",), _pep("0.9"), (("not a range", "pep440"),)) is None
     assert newest_admitted(("1.0",), _pep("0.9"), ()) is None
+
+
+def test_newest_admitted_looks_across_epochs() -> None:
+    assert (
+        newest_admitted(("1.0", "1!1.0"), _pep("0.5"), ((">=1,<2!0", "pep440"),))
+        == "1!1.0"
+    )
