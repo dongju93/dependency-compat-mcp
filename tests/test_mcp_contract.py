@@ -20,6 +20,7 @@ from dependency_compat_mcp.descriptions import (
     GET_COMPATIBILITY_CONTEXT_DESCRIPTION,
     REQUIRED_ELEMENTS,
 )
+from dependency_compat_mcp.domain.diagnostics import NOTICE_DETAILS
 from dependency_compat_mcp.domain.errors import InvariantViolation
 from dependency_compat_mcp.server import PROTOCOL_VERSION, build_server
 from tests.conftest import FakeFetcher, build_service, pypi_release, pypi_url
@@ -216,6 +217,25 @@ async def test_every_argument_describes_itself_without_ref_resolution(
         assert subject["description"] != counterpart["description"]
         # Inlined copies, not one shared node: editing one must not edit the other.
         assert subject["properties"] is not counterpart["properties"]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "tool_name", ["check_compatibility", "get_compatibility_context"]
+)
+async def test_a_notice_detail_is_described_for_every_code_that_sets_one(
+    server: MCPServer, tool_name: str
+) -> None:
+    """`detail` means something different per code, and the schema is where a client
+    learns which: a wheel list, a platform field, a verbatim range, a publisher's text."""
+    async with Client(server) as client:
+        schema = _tool((await client.list_tools()).tools, tool_name).output_schema
+
+    assert schema is not None
+    description = schema["$defs"]["NoticeOut"]["properties"]["detail"]["description"]
+    for code, meaning in NOTICE_DETAILS.items():
+        line = next(line for line in description.splitlines() if code in line)
+        assert line.endswith(f": {meaning}.")
 
 
 @pytest.mark.anyio

@@ -27,6 +27,7 @@ __all__ = [
     "CAUSE_KINDS",
     "LIMITATION_CODES",
     "NOTICE_CODES",
+    "NOTICE_DETAILS",
     "CauseKind",
     "ClaimGuard",
     "ConditionalClaim",
@@ -145,14 +146,60 @@ class Limitation:
 class Notice:
     """A confirmed fact that does not move the verdict, with the sources it rests on.
 
-    ``detail`` is the publisher's own words where the fact comes with some - a PEP 592
-    yank reason, an npm deprecation message - passed through verbatim because it is what
-    an installer would print, and usually the only place the replacement release is named.
+    ``detail`` is set only on the codes :data:`NOTICE_DETAILS` lists, and means what that
+    entry says. Where it is the publisher's own words - a PEP 592 yank reason, an npm
+    deprecation message - it is passed through verbatim, because it is what an installer
+    would print and usually the only place the replacement release is named.
     """
 
     code: NoticeCode
     evidence_ids: tuple[EvidenceId, ...] = field(default=())
     detail: str | None = None
+
+    def __post_init__(self) -> None:
+        # The published schema documents `detail` from NOTICE_DETAILS, so a code that
+        # starts carrying one without an entry there would ship an undocumented field.
+        if self.detail is not None and self.code not in NOTICE_DETAILS:
+            raise InvariantViolation(
+                f"notice {self.code!r} carries a detail that NOTICE_DETAILS does not "
+                "describe"
+            )
+
+
+_YANK_REASON: Final = "the publisher's PEP 592 yank reason, verbatim"
+_DEPRECATION: Final = "the npm deprecation message, verbatim"
+_LATEST: Final = "the release the registry lists as latest"
+_LOWERCASE: Final = (
+    "for an npm name with capitals, the lowercase spelling the registry does have"
+)
+_WHEEL_COVERAGE: Final = (
+    "the CPython versions the release's wheels are built for, as '3.9, 3.10, 3.12+' "
+    "(a trailing '+' covers that version and every later one)"
+)
+_PLATFORM: Final = (
+    "the npm os, cpu and libc fields that restrict the release, as 'os: darwin; cpu: "
+    "x64, arm64'"
+)
+
+# What `detail` holds, per code that sets it. Every other code leaves it null. The output
+# schema's description of `detail` is rendered from this table.
+NOTICE_DETAILS: Final[dict[NoticeCode, str]] = {
+    "subject_yanked": _YANK_REASON,
+    "counterpart_yanked": _YANK_REASON,
+    "subject_deprecated": _DEPRECATION,
+    "counterpart_deprecated": _DEPRECATION,
+    "wheels_built_for_cpython": _WHEEL_COVERAGE,
+    "wheels_built_for_cpython_only": _WHEEL_COVERAGE,
+    "platform_restricted": _PLATFORM,
+    "counterpart_platform_restricted": _PLATFORM,
+    "counterpart_dev_dependency": (
+        "the range the declaring release gives the other one in devDependencies, verbatim"
+    ),
+    "subject_package_not_found": _LOWERCASE,
+    "counterpart_package_not_found": _LOWERCASE,
+    "subject_version_not_found": _LATEST,
+    "counterpart_version_not_found": _LATEST,
+}
 
 
 def sorted_limitations(limitations: Iterable[Limitation]) -> tuple[Limitation, ...]:

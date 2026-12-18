@@ -1635,3 +1635,11 @@ def test_missing_release_dates_outrank_an_unreadable_lifecycle() -> None:
         UnprovenClaim(kind="release_order_unavailable", evidence_ids=("ev-gate",)),
     )
     assert codes(verdict) == ("source_unavailable",)
+
+
+def test_a_notice_detail_on_an_undocumented_code_is_refused() -> None:
+    """The schema documents `detail` per code; a new one must be described there first."""
+    with pytest.raises(InvariantViolation):
+        Notice("same_package", detail="anything")
+    assert Notice("same_package").detail is None
+    assert Notice("subject_yanked", detail="broken wheel").detail == "broken wheel"
