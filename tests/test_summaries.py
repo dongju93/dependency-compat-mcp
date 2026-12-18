@@ -111,6 +111,7 @@ EXPECTED_TEMPLATES: tuple[str, ...] = (
     " The {registry} registry has no package named {package}.",
     " npm package names are case-sensitive, and a package named {suggestion} exists.",
     " The {registry} registry lists {latest} as the latest release of {package}.",
+    " Its newest release in the {line} line is {newest}.",
     "A required source could not be read, so {declaring} and {declared_about} "
     "were not evaluated.",
     "No relation rule is registered for {subject} and {counterpart} "
@@ -1107,6 +1108,8 @@ def _template_skeletons() -> set[str]:
                 that="that extra",
                 stated="os linux and cpu x64",
                 project="example-library",
+                line="5.2.x",
+                newest="5.2",
             )
         )
         for template in TEMPLATES

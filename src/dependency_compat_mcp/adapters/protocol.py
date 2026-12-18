@@ -300,6 +300,9 @@ class ProjectStatus:
     reason: str | None
     url: str
     retrieved_at: datetime
+    # The page's PEP 700 ``versions`` list, every version with a file on the index. None
+    # when the page carries no well-formed list, which says nothing about the status.
+    versions: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True, slots=True)

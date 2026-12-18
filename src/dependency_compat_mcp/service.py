@@ -24,7 +24,7 @@ the MCP layer:
 import asyncio
 import logging
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Final, Literal, assert_never
@@ -745,11 +745,10 @@ class CompatibilityService:
             "declared_about": declared_side,
         }
         notices: list[Notice] = []
-        for (role, _, side), (checks, notice) in zip(missing, pointers, strict=True):
+        for (role, _, side), (checks, pointed) in zip(missing, pointers, strict=True):
             if checks:
                 updated[role] = replace(side, checks=(*side.checks, *checks))
-            if notice is not None:
-                notices.append(notice)
+            notices.extend(pointed)
         return updated["declaring"], updated["declared_about"], tuple(notices)
 
     async def _missing_release_pointer(
@@ -759,7 +758,7 @@ class CompatibilityService:
         role: LookupRole,
         argument: Literal["subject", "counterpart"],
         deadline: float,
-    ) -> tuple[tuple[SourceCheck, ...], Notice | None]:
+    ) -> tuple[tuple[SourceCheck, ...], tuple[Notice, ...]]:
         """Read the registry's latest release for a package whose release was not found.
 
         A 404 there means the registry has no package by that name at all; an answer means
@@ -772,9 +771,16 @@ class CompatibilityService:
         so ``React`` is a different, unregistered name from ``react``. When an npm name
         with capitals is unknown, the lowercase spelling is looked up the same way and,
         if the registry has it, named in the notice's ``detail``.
+
+        When the package exists, the newest final release in the requested version's
+        line (``5.1.x``, else ``5.x``) is named too, unless it is the latest release
+        already named: a caller who mistyped a patch number wants the release beside it,
+        not the next major. It comes from the version list the registry already serves
+        for this package - the npm packument's ``time`` map, PyPI's simple-index page -
+        and is left out whenever that list cannot be read.
         """
         if not isinstance(target, PyPITarget | NpmTarget):
-            return (), None
+            return (), ()
         try:
             async with asyncio.timeout_at(deadline):
                 lookup = await self._latest_lookup(target)
@@ -795,13 +801,26 @@ class CompatibilityService:
                     required=False,
                 )
                 if version == target.version:
-                    return (check,), None
+                    return (check,), ()
                 code: NoticeCode = (
                     "subject_version_not_found"
                     if argument == "subject"
                     else "counterpart_version_not_found"
                 )
-                return (check,), Notice(code=code, detail=version)
+                notices = [Notice(code=code, detail=version)]
+                line = await self._newest_in_line(target, deadline)
+                if line is not None and line != version:
+                    notices.append(
+                        Notice(
+                            code=(
+                                "subject_newest_in_line"
+                                if argument == "subject"
+                                else "counterpart_newest_in_line"
+                            ),
+                            detail=line,
+                        )
+                    )
+                return (check,), tuple(notices)
             case LatestReleaseFailed(detail="not_found"):
                 check = SourceCheck(
                     source=source,
@@ -820,7 +839,7 @@ class CompatibilityService:
                 )
                 return (
                     (check, *spelling_check),
-                    Notice(code=code, detail=spelling),
+                    (Notice(code=code, detail=spelling),),
                 )
             case LatestReleaseFailed(detail=detail):
                 return (
@@ -832,9 +851,33 @@ class CompatibilityService:
                         required=False,
                         detail=detail,
                     ),
-                ), None
+                ), ()
             case _:
                 assert_never(lookup)
+
+    async def _newest_in_line(
+        self, target: PyPITarget | NpmTarget, deadline: float
+    ) -> str | None:
+        """The newest final release in ``target``'s release line, read without a new row.
+
+        Both lists are ones this call reads anyway and caches - the packument behind the
+        npm latest pointer, the index page behind the PyPI project status - so the row
+        each already adds says what was read; this only looks at the versions it lists.
+        """
+        if isinstance(target, NpmTarget):
+            try:
+                async with asyncio.timeout_at(deadline):
+                    times = await self._publish_times(target)
+            except TimeoutError:
+                return None
+            published: Iterable[str] = (
+                times.by_version if isinstance(times, PublishTimes) else ()
+            )
+        else:
+            status, _ = await self._project_status(target, "declaring", deadline)
+            published = status.versions or () if status is not None else ()
+        line = versions.newest_in_line(published, target.version)
+        return None if line is None else line[1]
 
     async def _lowercase_spelling(
         self, target: Target, *, role: LookupRole, deadline: float
@@ -1113,13 +1156,12 @@ class CompatibilityService:
         ):
             # Same pointer as the verdict path: say whether the version or the name is
             # the thing to correct.
-            pointer_checks, notice = await self._missing_release_pointer(
+            pointer_checks, pointed = await self._missing_release_pointer(
                 target, role="declaring", argument="subject", deadline=deadline
             )
             if pointer_checks:
                 side = replace(side, checks=(*side.checks, *pointer_checks))
-            if notice is not None:
-                state_notices.append(notice)
+            state_notices.extend(pointed)
         status, status_row = await status_lookup
         if status_row is not None:
             side = replace(side, checks=(*side.checks, status_row))

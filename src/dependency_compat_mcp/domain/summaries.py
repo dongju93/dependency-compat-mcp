@@ -148,6 +148,9 @@ _LOWERCASE_SPELLING: Final = (
 _LATEST_RELEASE: Final = (
     " The {registry} registry lists {latest} as the latest release of {package}."
 )
+# Follows `_LATEST_RELEASE` when the requested version's own line has a newer release
+# than nothing at all: the release beside a mistyped patch number, not the next major.
+_NEWEST_IN_LINE: Final = " Its newest release in the {line} line is {newest}."
 _LOOKUP_FAILED: Final = (
     "A required source could not be read, so {declaring} and {declared_about} "
     "were not evaluated."
@@ -584,6 +587,7 @@ TEMPLATES: Final[tuple[str, ...]] = (
     _PACKAGE_NOT_FOUND,
     _LOWERCASE_SPELLING,
     _LATEST_RELEASE,
+    _NEWEST_IN_LINE,
     _LOOKUP_FAILED,
     _RELATION_NOT_SUPPORTED,
     _COMPARABLE_WITH,
@@ -934,7 +938,30 @@ def _missing_release_sentences(
                 sentences += _LOWERCASE_SPELLING.format(suggestion=notice.detail)
         elif notice.detail:
             sentences += _LATEST_RELEASE.format(latest=notice.detail, **names)
+            sentences += _newest_in_line_sentence(notices, side=side, target=target)
     return sentences
+
+
+_NEWEST_IN_LINE_CODES: Final[dict[Literal["subject", "counterpart"], NoticeCode]] = {
+    "subject": "subject_newest_in_line",
+    "counterpart": "counterpart_newest_in_line",
+}
+
+
+def _newest_in_line_sentence(
+    notices: Iterable[Notice],
+    *,
+    side: Literal["subject", "counterpart"],
+    target: Target,
+) -> str:
+    """The sentence naming the newest release in the missing version's own line."""
+    for notice in notices:
+        if notice.code != _NEWEST_IN_LINE_CODES[side] or not notice.detail:
+            continue
+        line = versions.newest_in_line((notice.detail,), target.version)
+        if line is not None:
+            return _NEWEST_IN_LINE.format(line=line[0], newest=line[1])
+    return ""
 
 
 # What each stable failure code means, in words a caller can act on. The codes are the

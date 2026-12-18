@@ -572,6 +572,29 @@ def test_the_latest_release_is_read_from_the_trimmed_project_document() -> None:
 
 
 @pytest.mark.parametrize(
+    ("listed", "versions"),
+    [
+        pytest.param(["5.1", "5.1.15"], ("5.1", "5.1.15"), id="listed"),
+        pytest.param(None, None, id="absent"),
+        pytest.param("5.1", None, id="not-a-list"),
+        pytest.param(["5.1", 5], None, id="not-strings"),
+    ],
+)
+def test_the_simple_index_version_list_rides_along_with_the_status(
+    listed: object, versions: tuple[str, ...] | None
+) -> None:
+    payload: dict[str, object] = {"project-status": {"status": "archived"}}
+    if listed is not None:
+        payload["versions"] = listed
+    parsed = parse_project_status(payload, url=STATUS_URL, retrieved_at=RETRIEVED_AT)
+
+    # A malformed list leaves the versions out; it never fails the status beside it.
+    assert isinstance(parsed, ProjectStatus)
+    assert parsed.status == "archived"
+    assert parsed.versions == versions
+
+
+@pytest.mark.parametrize(
     "payload",
     [
         pytest.param([], id="not-an-object"),
@@ -626,7 +649,7 @@ def test_the_project_status_is_read_from_the_trimmed_simple_index_page() -> None
         status="archived", reason=None, url=STATUS_URL, retrieved_at=RETRIEVED_AT
     )
     assert fetcher.requested == [STATUS_URL]
-    assert fetcher.kept == [frozenset({"project-status", "name"})]
+    assert fetcher.kept == [frozenset({"project-status", "name", "versions"})]
 
 
 @pytest.mark.parametrize(

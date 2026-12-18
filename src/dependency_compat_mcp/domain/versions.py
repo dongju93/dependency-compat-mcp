@@ -35,6 +35,7 @@ __all__ = [
     "excluded_only_as_prerelease",
     "excludes_stated_python",
     "lower_bound",
+    "newest_in_line",
     "parse_expression",
     "parse_semver_range",
     "parse_specifier_set",
@@ -384,6 +385,64 @@ def any_newer_semver(candidates: Iterable[str], version: SemverVersion) -> bool:
         except ValueError, TypeError:
             continue
     return False
+
+
+def newest_in_line(
+    candidates: Iterable[str], version: ExactVersion
+) -> tuple[str, str] | None:
+    """The newest final release sharing ``version``'s release line, and that line's label.
+
+    The line is the major and minor numbers first (``5.1.x``) and, when no final release
+    has them, the major number alone (``5.x``). Pre-releases, dev releases and the
+    version itself are never offered: the point is a release a caller can pin instead
+    of one that does not exist. A candidate that does not parse under ``version``'s
+    scheme is skipped rather than guessed at, and ``None`` means no line has a release.
+    """
+    # (release numbers, sort key, spelling as published) per final release.
+    finals: list[tuple[tuple[int, ...], Version | tuple[int, ...], str]] = []
+    match version:
+        case Pep440Version(parsed=parsed):
+            wanted = _padded(parsed.release)
+            prefix = "" if parsed.epoch == 0 else f"{parsed.epoch}!"
+            for candidate in candidates:
+                try:
+                    pep440 = Version(candidate)
+                except InvalidVersion:
+                    continue
+                if (
+                    pep440.is_prerelease
+                    or pep440.is_devrelease
+                    or pep440.epoch != parsed.epoch
+                    or pep440 == parsed
+                ):
+                    continue
+                finals.append((_padded(pep440.release), pep440, candidate))
+        case SemverVersion(parsed=parsed):
+            wanted = (parsed.major, parsed.minor, parsed.patch)
+            prefix = ""
+            for candidate in candidates:
+                try:
+                    semver = nodesemver.make_semver(candidate, loose=False)
+                except ValueError, TypeError:
+                    continue
+                if semver.prerelease or candidate == version.raw:
+                    continue
+                release = (semver.major, semver.minor, semver.patch)
+                finals.append((release, release, candidate))
+        case _:
+            assert_never(version)
+    for width in (2, 1):
+        line = [final for final in finals if final[0][:width] == wanted[:width]]
+        if line:
+            newest = max(line, key=lambda final: final[1])
+            label = prefix + ".".join(str(part) for part in wanted[:width]) + ".x"
+            return label, newest[2]
+    return None
+
+
+def _padded(release: tuple[int, ...]) -> tuple[int, ...]:
+    """A PEP 440 release padded to three numbers, so ``5.1`` and ``5.1.0`` share a line."""
+    return (*release, 0, 0)[: max(3, len(release))]
 
 
 def release_tuple(version: ExactVersion) -> tuple[int, ...]:
