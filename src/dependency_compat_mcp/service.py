@@ -37,6 +37,10 @@ from dependency_compat_mcp.adapters.npm import (
 )
 from dependency_compat_mcp.adapters.protocol import (
     BundledDependency,
+    CoreMetadata,
+    CoreMetadataFailed,
+    CoreMetadataLookup,
+    CoreMetadataRef,
     LatestRelease,
     LatestReleaseFailed,
     LatestReleaseLookup,
@@ -46,7 +50,11 @@ from dependency_compat_mcp.adapters.protocol import (
     ReleaseNotFound,
     select_claims,
 )
-from dependency_compat_mcp.adapters.pypi import PyPIAdapter, project_page_url
+from dependency_compat_mcp.adapters.pypi import (
+    PyPIAdapter,
+    project_page_url,
+    with_core_metadata,
+)
 from dependency_compat_mcp.adapters.runtimes import (
     RuntimeIndexLookup,
     RuntimeLifecycleLookup,
@@ -251,6 +259,11 @@ class CompatibilityService:
     _pypi_latest_flights: SingleFlight[str, LatestReleaseLookup] = field(
         init=False, repr=False
     )
+    # Wheel core metadata, keyed by file URL. A published file never changes.
+    _core_metadata_cache: TtlCache[str, CoreMetadata] = field(init=False, repr=False)
+    _core_metadata_flights: SingleFlight[str, CoreMetadataLookup] = field(
+        init=False, repr=False
+    )
     # Documents re-read because they lacked a release, keyed like their own caches.
     _rechecked: TtlCache[str, bool] = field(init=False, repr=False)
 
@@ -279,6 +292,10 @@ class CompatibilityService:
             ttl_seconds=self.cache_ttl_seconds, clock=self.clock
         )
         self._pypi_latest_flights = SingleFlight()
+        self._core_metadata_cache = TtlCache(
+            ttl_seconds=self.cache_ttl_seconds, clock=self.clock
+        )
+        self._core_metadata_flights = SingleFlight()
         self._rechecked = TtlCache(ttl_seconds=self._absence_ttl(), clock=self.clock)
 
     def _absence_ttl(self) -> float:
@@ -343,6 +360,11 @@ class CompatibilityService:
         declaring_side, declared_side = await self._collect_both(
             relation.declaring, relation.declared_about
         )
+        if isinstance(relation.declared_about, PyPITarget):
+            # Only a requirement on another project reads the dependency list.
+            declaring_side = await self._with_core_metadata(
+                declaring_side, relation.declaring, "declaring", deadline
+            )
         verdict = self._evaluate(relation, declaring_side, declared_side)
         if _waits_on_release_order(verdict):
             # Only now is the packument worth its size: the verdict is decided except for
@@ -376,6 +398,12 @@ class CompatibilityService:
             verdict = self._evaluate(relation, declaring_side, declared_side)
             verdict = replace(
                 verdict, notices=sorted_notices((*verdict.notices, *missing))
+            )
+        if _looks_for_reverse_declaration(verdict):
+            # The counterpart's list is where a reverse declaration is looked for, so it
+            # is worth completing only when the subject's own list settled nothing.
+            declared_side = await self._with_core_metadata(
+                declared_side, relation.declared_about, "declared_about", deadline
             )
         verdict, reverse_evidence = _note_reverse_declaration(
             verdict, relation, declaring_side, declared_side
@@ -788,6 +816,76 @@ class CompatibilityService:
         ]
         return settled[0], settled[1]
 
+    async def _with_core_metadata(
+        self, side: _Collected, target: Target, role: LookupRole, deadline: float
+    ) -> _Collected:
+        """``side`` with the dependency list its wheel's core metadata records.
+
+        The lookup is optional: it only replaces "no list recorded" with a list, so a file
+        that cannot be read - a failure, a digest that does not match, the budget spent -
+        leaves the side as it was and adds a non-required row, never ``lookup_failed``.
+        """
+        document = side.document
+        if (
+            not isinstance(target, PyPITarget)
+            or not self.pypi.reads_core_metadata
+            or document is None
+            or document.core_metadata is None
+        ):
+            return side
+        lookup: CoreMetadataLookup
+        try:
+            async with asyncio.timeout_at(deadline):
+                lookup = await self._core_metadata(document.core_metadata)
+        except TimeoutError:
+            lookup = CoreMetadataFailed(detail="timeout")
+        match lookup:
+            case CoreMetadata():
+                return replace(
+                    side,
+                    document=with_core_metadata(document, lookup),
+                    checks=(
+                        *side.checks,
+                        SourceCheck(
+                            source=self.pypi.core_metadata_source_id,
+                            target=target,
+                            role=role,
+                            outcome="ok",
+                            required=False,
+                        ),
+                    ),
+                )
+            case CoreMetadataFailed(detail=detail):
+                return replace(
+                    side,
+                    checks=(
+                        *side.checks,
+                        SourceCheck(
+                            source=self.pypi.core_metadata_source_id,
+                            target=target,
+                            role=role,
+                            outcome="failed",
+                            required=False,
+                            detail=detail,
+                        ),
+                    ),
+                )
+            case _:
+                assert_never(lookup)
+
+    async def _core_metadata(self, ref: CoreMetadataRef) -> CoreMetadataLookup:
+        cached = self._core_metadata_cache.get(ref.url)
+        if cached is not None:
+            return cached
+
+        async def fetch_and_store() -> CoreMetadataLookup:
+            fetched = await self.pypi.fetch_core_metadata(ref)
+            if isinstance(fetched, CoreMetadata):
+                self._core_metadata_cache.set(ref.url, fetched)
+            return fetched
+
+        return await self._core_metadata_flights.run(ref.url, fetch_and_store)
+
     async def _publish_times(self, target: NpmTarget) -> PublishTimesLookup:
         name = str(target.name)
         cached = self._publish_time_cache.get(name)
@@ -864,6 +962,7 @@ class CompatibilityService:
         side = await self._collect_one_with_budget(
             target, role="declaring", with_lifecycle=True
         )
+        side = await self._with_core_metadata(side, target, "declaring", deadline)
         state_notices = release_state_notices("subject", side.yanked, side.deprecated)
         if not side.found and not any(
             check.required and check.outcome == "failed" for check in side.checks
@@ -1708,6 +1807,13 @@ def _note_unranged_optional_peer(
     )
 
 
+def _looks_for_reverse_declaration(verdict: Verdict) -> bool:
+    return isinstance(verdict, Unknown) and verdict.reason in (
+        "no_declared_relationship",
+        "evidence_not_found",
+    )
+
+
 def _note_reverse_declaration(
     verdict: Verdict,
     relation: ResolvedRelation,
@@ -1725,10 +1831,7 @@ def _note_reverse_declaration(
     when the subject's dependency list was never recorded (numpy 2.1.0 on PyPI): nothing
     was seen on its side, and pandas's requirement on numpy is still the other question.
     """
-    if not (
-        isinstance(verdict, Unknown)
-        and verdict.reason in ("no_declared_relationship", "evidence_not_found")
-    ):
+    if not _looks_for_reverse_declaration(verdict):
         return verdict, ()
     document = declared_side.document
     if document is None:

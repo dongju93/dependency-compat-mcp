@@ -7,6 +7,7 @@ caller-visible outcome - verdict, reason, direction, limitations - not as an int
 """
 
 import asyncio
+import hashlib
 from collections.abc import Mapping
 from typing import Any, Final, override
 
@@ -1308,6 +1309,246 @@ def test_an_unrecorded_subject_still_points_at_the_counterparts_requirement() ->
         " PyPI's metadata for pypi:numpy 2.1.0 records no dependency list, so a "
         "requirement on pypi:pandas 2.2.3 is not ruled out."
     )
+
+
+def _with_wheel_metadata(
+    release: dict[str, Any], body: bytes, *, sha256: str | None = None
+) -> tuple[dict[str, Any], str]:
+    """Add one wheel whose core metadata pypi.org lists, and return the metadata URL."""
+    info = release["info"]
+    wheel = f"{info['name']}-{info['version']}-py3-none-any.whl"
+    url = f"https://files.pythonhosted.org/packages/ab/cd/ef01/{wheel}"
+    release["urls"] = [
+        *release["urls"],
+        {
+            "filename": wheel,
+            "packagetype": "bdist_wheel",
+            "url": url,
+            "core-metadata": {"sha256": sha256 or hashlib.sha256(body).hexdigest()},
+            "upload_time_iso_8601": "2024-04-08T00:00:00.000000Z",
+            "yanked": False,
+        },
+    ]
+    return release, f"{url}.metadata"
+
+
+def _metadata(name: str, version: str, *requires: str) -> bytes:
+    lines = ["Metadata-Version: 2.1", f"Name: {name}", f"Version: {version}"]
+    lines.extend(f"Requires-Dist: {entry}" for entry in requires)
+    return ("\n".join(lines) + "\n").encode()
+
+
+def _core_rows(result: Mapping[str, Any]) -> list[tuple[str, str, bool, Any]]:
+    return [
+        (row["role"], row["outcome"], row["required"], row["detail"])
+        for row in result["sources_checked"]
+        if row["source"] == "pypi_core_metadata"
+    ]
+
+
+def test_a_wheels_core_metadata_supplies_an_unrecorded_dependency_list() -> None:
+    """boto3 1.9.0's JSON has `requires_dist: null`; its wheel's METADATA names botocore."""
+    body = _metadata("app", "1.0", "library>=2,<3")
+    release, metadata_url = _with_wheel_metadata(
+        pypi_release("app", "1.0", requires_dist=None), body
+    )
+    fetcher = FakeFetcher(
+        payloads={
+            pypi_url("app", "1.0"): release,
+            pypi_url("library", "2.5"): pypi_release("library", "2.5"),
+        },
+        files={metadata_url: body},
+    )
+    result = _check(
+        build_service(fetcher), ("pypi", "app", "1.0"), ("pypi", "library", "2.5")
+    )
+
+    assert result["verdict"] == "supported"
+    assert result["limitations"] == []
+    assert _core_rows(result) == [("declaring", "ok", False, None)]
+    [evidence] = result["evidence"]
+    assert evidence["url"] == metadata_url
+    assert evidence["title"] == "Core metadata of app-1.0-py3-none-any.whl"
+    assert evidence["substantiates"] == "app 1.0 declares Requires-Dist: library>=2,<3."
+
+
+def test_a_core_metadata_requirement_can_exclude_the_counterpart() -> None:
+    body = _metadata("app", "1.0", "library (<2)")
+    release, metadata_url = _with_wheel_metadata(
+        pypi_release("app", "1.0", requires_dist=None), body
+    )
+    fetcher = FakeFetcher(
+        payloads={
+            pypi_url("app", "1.0"): release,
+            pypi_url("library", "2.5"): pypi_release("library", "2.5"),
+        },
+        files={metadata_url: body},
+    )
+    result = _check(
+        build_service(fetcher), ("pypi", "app", "1.0"), ("pypi", "library", "2.5")
+    )
+
+    assert result["verdict"] == "unsupported"
+    assert result["summary"].endswith("Declared range: <2.")
+
+
+def test_core_metadata_with_no_requirement_is_no_relationship() -> None:
+    body = _metadata("numpy", "2.2.0")
+    release, metadata_url = _with_wheel_metadata(
+        pypi_release("numpy", "2.2.0", requires_dist=None), body
+    )
+    fetcher = FakeFetcher(
+        payloads={
+            pypi_url("numpy", "2.2.0"): release,
+            pypi_url("six", "1.16.0"): pypi_release("six", "1.16.0"),
+        },
+        files={metadata_url: body},
+    )
+    result = _check(
+        build_service(fetcher), ("pypi", "numpy", "2.2.0"), ("pypi", "six", "1.16.0")
+    )
+
+    assert result["reason"] == "no_declared_relationship"
+    assert result["limitations"] == []
+    assert result["summary"] == (
+        "pypi:numpy 2.2.0 declares no relationship to pypi:six 1.16.0."
+    )
+
+
+@pytest.mark.parametrize(
+    ("files", "failure", "sha256", "detail"),
+    [
+        ({}, None, None, "not_found"),
+        ({}, "timeout", None, "timeout"),
+        (None, None, "0" * 64, "digest_mismatch"),
+    ],
+    ids=["missing", "failed", "digest"],
+)
+def test_unread_core_metadata_leaves_the_list_unrecorded(
+    files: dict[str, bytes] | None,
+    failure: str | None,
+    sha256: str | None,
+    detail: str,
+) -> None:
+    body = _metadata("app", "1.0", "library>=2")
+    release, metadata_url = _with_wheel_metadata(
+        pypi_release("app", "1.0", requires_dist=None), body, sha256=sha256
+    )
+    fetcher = FakeFetcher(
+        payloads={
+            pypi_url("app", "1.0"): release,
+            pypi_url("library", "2.5"): pypi_release("library", "2.5"),
+        },
+        files={metadata_url: body} if files is None else files,
+        failures={} if failure is None else {metadata_url: failure},
+    )
+    result = _check(
+        build_service(fetcher), ("pypi", "app", "1.0"), ("pypi", "library", "2.5")
+    )
+
+    assert result["verdict"] == "unknown"
+    assert result["reason"] == "evidence_not_found"
+    assert {"code": "dependency_metadata_unrecorded"} in result["limitations"]
+    assert _core_rows(result) == [("declaring", "failed", False, detail)]
+
+
+def test_the_counterparts_core_metadata_is_read_for_a_reverse_declaration() -> None:
+    numpy_body = _metadata("numpy", "1.19.5")
+    numpy, numpy_url = _with_wheel_metadata(
+        pypi_release("numpy", "1.19.5", requires_dist=None), numpy_body
+    )
+    plot_body = _metadata("plot", "3.3.4", "numpy>=1.15")
+    plot, plot_url = _with_wheel_metadata(
+        pypi_release("plot", "3.3.4", requires_dist=None), plot_body
+    )
+    fetcher = FakeFetcher(
+        payloads={
+            pypi_url("numpy", "1.19.5"): numpy,
+            pypi_url("plot", "3.3.4"): plot,
+        },
+        files={numpy_url: numpy_body, plot_url: plot_body},
+    )
+    result = _check(
+        build_service(fetcher), ("pypi", "numpy", "1.19.5"), ("pypi", "plot", "3.3.4")
+    )
+
+    assert result["reason"] == "no_declared_relationship"
+    assert [n["code"] for n in result["notices"]] == ["counterpart_declares_subject"]
+    assert _core_rows(result) == [
+        ("declaring", "ok", False, None),
+        ("declared_about", "ok", False, None),
+    ]
+
+
+def test_a_settled_verdict_does_not_read_the_counterparts_core_metadata() -> None:
+    app_body = _metadata("app", "1.0", "library>=2")
+    app, app_url = _with_wheel_metadata(
+        pypi_release("app", "1.0", requires_dist=None), app_body
+    )
+    library, library_url = _with_wheel_metadata(
+        pypi_release("library", "2.5", requires_dist=None), b"unused"
+    )
+    fetcher = FakeFetcher(
+        payloads={pypi_url("app", "1.0"): app, pypi_url("library", "2.5"): library},
+        files={app_url: app_body},
+    )
+    _check(build_service(fetcher), ("pypi", "app", "1.0"), ("pypi", "library", "2.5"))
+
+    assert app_url in fetcher.calls
+    assert library_url not in fetcher.calls
+
+
+def test_a_runtime_question_reads_no_core_metadata() -> None:
+    release, metadata_url = _with_wheel_metadata(
+        pypi_release("app", "1.0", requires_python=">=3.8", requires_dist=None),
+        b"unused",
+    )
+    fetcher = FakeFetcher(payloads={pypi_url("app", "1.0"): release})
+    _check(
+        build_service(fetcher), ("pypi", "app", "1.0"), ("runtime", "python", "3.13.0")
+    )
+
+    assert metadata_url not in fetcher.calls
+
+
+def test_core_metadata_is_read_once_per_file() -> None:
+    body = _metadata("app", "1.0", "library>=2")
+    release, metadata_url = _with_wheel_metadata(
+        pypi_release("app", "1.0", requires_dist=None), body
+    )
+    fetcher = FakeFetcher(
+        payloads={
+            pypi_url("app", "1.0"): release,
+            pypi_url("library", "2.5"): pypi_release("library", "2.5"),
+        },
+        files={metadata_url: body},
+    )
+    service = build_service(fetcher)
+    _check(service, ("pypi", "app", "1.0"), ("pypi", "library", "2.5"))
+    _check(service, ("pypi", "app", "1.0"), ("pypi", "library", "2.5"))
+
+    assert fetcher.calls.count(metadata_url) == 1
+
+
+def test_context_lists_the_requirements_of_a_wheels_core_metadata() -> None:
+    body = _metadata("app", "1.0", "library>=2")
+    release, metadata_url = _with_wheel_metadata(
+        pypi_release("app", "1.0", requires_python=">=3.10", requires_dist=None), body
+    )
+    fetcher = FakeFetcher(
+        payloads={pypi_url("app", "1.0"): release}, files={metadata_url: body}
+    )
+    context = _context(build_service(fetcher), ("pypi", "app", "1.0"))
+
+    assert {"code": "dependency_metadata_unrecorded"} not in context["limitations"]
+    assert [
+        (c["counterpart"]["name"], c["version_expression"])
+        for c in context["constraints"]
+    ] == [("python", ">=3.10"), ("library", ">=2")]
+    assert context["summary"].startswith(
+        "pypi:app 1.0: 2 declared constraint(s) from registry metadata."
+    )
+    assert "records no dependency list" not in context["summary"]
 
 
 def test_context_says_when_the_dependency_list_was_not_recorded() -> None:

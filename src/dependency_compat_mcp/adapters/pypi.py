@@ -26,21 +26,36 @@ the release PyPI lists as the project's latest, which tells a caller whether a n
 declaring release exists to ask about. It never stands in for the exact release, and it is
 read trimmed to ``info`` because the rest of it lists every file of every release.
 
+When ``requires_dist`` is ``null`` the JSON document leaves the dependency list unknown,
+because PyPI fills it from whichever file was uploaded first. The wheels' own core metadata
+settles it: pypi.org lists a digest for each wheel's ``METADATA`` file (PEP 658 / PEP 714)
+and serves it from files.pythonhosted.org next to the wheel. That file is read only in that
+case, only when its digest matches the listed one, and its ``Requires-Dist`` entries become
+the same tier A claims, citing the file.
+
 Nothing here raises on bad registry data. An entry that cannot be parsed into a
 trustworthy claim is skipped, because a guessed claim would be indistinguishable from a
 declared one once it reaches the decision procedure.
 """
 
+import hashlib
 import re
 from collections.abc import Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from email.parser import BytesParser
+from email.policy import compat32
 from typing import Final, assert_never
+from urllib.parse import urlsplit
 
 from packaging.requirements import InvalidRequirement, Requirement
 from packaging.version import InvalidVersion, Version
 
 from dependency_compat_mcp.adapters.protocol import (
+    CoreMetadata,
+    CoreMetadataFailed,
+    CoreMetadataLookup,
+    CoreMetadataRef,
     LatestRelease,
     LatestReleaseFailed,
     LatestReleaseLookup,
@@ -74,6 +89,8 @@ from dependency_compat_mcp.domain.targets import (
 )
 from dependency_compat_mcp.domain.wheels import WheelTag, parse_wheel_filename
 from dependency_compat_mcp.infra.http import (
+    BytesFetcher,
+    HttpBytesOk,
     HttpFailed,
     HttpNotFound,
     HttpOk,
@@ -81,9 +98,12 @@ from dependency_compat_mcp.infra.http import (
     build_url,
 )
 
-__all__ = ["PYPI_HOST", "PyPIAdapter"]
+__all__ = ["FILES_HOST", "PYPI_HOST", "PyPIAdapter", "with_core_metadata"]
 
 PYPI_HOST: Final = "pypi.org"
+FILES_HOST: Final = "files.pythonhosted.org"
+_SHA256_RE: Final = re.compile(r"^[0-9a-f]{64}$")
+_HASH_DIR_RE: Final = re.compile(r"^[0-9a-f]+$")
 
 _PYTHON_RUNTIME: Final = TargetId(namespace="runtime", name=CanonicalName("python"))
 _CLASSIFIER_PREFIX: Final = "Programming Language :: Python :: "
@@ -102,11 +122,39 @@ class PyPIAdapter:
     namespace: Namespace = "pypi"
     source_id: SourceId = "pypi_json"
     latest_source_id: SourceId = "pypi_latest"
+    core_metadata_source_id: SourceId = "pypi_core_metadata"
 
-    __slots__ = ("_fetcher",)
+    __slots__ = ("_fetcher", "_files")
 
-    def __init__(self, fetcher: JsonFetcher) -> None:
+    def __init__(self, fetcher: JsonFetcher, files: BytesFetcher | None = None) -> None:
         self._fetcher = fetcher
+        # Without a file fetcher the JSON document is all there is, as before.
+        self._files = files
+
+    @property
+    def reads_core_metadata(self) -> bool:
+        """Whether this adapter can read wheel core metadata at all."""
+        return self._files is not None
+
+    async def fetch_core_metadata(self, ref: CoreMetadataRef) -> CoreMetadataLookup:
+        """Read one wheel's core metadata and return its ``Requires-Dist`` entries.
+
+        The bytes must hash to the digest pypi.org listed, so what is cited is exactly the
+        file PyPI published for that wheel, and a 404 is a failure rather than an absence:
+        pypi.org already said the file exists.
+        """
+        if self._files is None:
+            return CoreMetadataFailed(detail="unsupported")
+        result = await self._files.get_bytes(ref.url)
+        match result:
+            case HttpNotFound():
+                return CoreMetadataFailed(detail="not_found")
+            case HttpFailed(detail=detail):
+                return CoreMetadataFailed(detail=detail)
+            case HttpBytesOk(body=body, retrieved_at=retrieved_at):
+                return parse_core_metadata(ref, body, retrieved_at=retrieved_at)
+            case _:  # pragma: no cover - exhaustive over HttpBytesResult
+                assert_never(result)
 
     async def fetch_release(self, target: Target) -> ReleaseLookup:
         """Look up ``target`` and return a fully parsed document or a failure value."""
@@ -226,11 +274,133 @@ def parse_release(
         # `null` is ambiguous on PyPI - no dependencies, or none recorded - so only a list
         # counts as a record. Reading `null` as "no dependencies" is what would be wrong.
         dependencies_recorded=isinstance(info.get("requires_dist"), list),
+        core_metadata=(
+            None
+            if isinstance(info.get("requires_dist"), list)
+            else _core_metadata_ref(files)
+        ),
         wheel_tags=_wheel_tags(files, yanked=False),
         has_sdist=_has_sdist(files, yanked=False),
         yanked_wheel_tags=_wheel_tags(files, yanked=True),
         has_yanked_sdist=_has_sdist(files, yanked=True),
         files_retrieved_at=retrieved_at,
+    )
+
+
+def _core_metadata_ref(files: Sequence[object]) -> CoreMetadataRef | None:
+    """The first wheel that is not yanked and has a core metadata digest listed.
+
+    The URL is rebuilt from the wheel URL's path segments - ``/packages/<hash path>/<file>``
+    on PyPI's file host - and the listed file name, so nothing in the document chooses
+    the host or adds to the path. A wheel whose URL does not have that shape is skipped.
+    """
+    for entry in _file_entries(files, yanked=False):
+        if entry.get("packagetype") != "bdist_wheel":
+            continue
+        filename = entry.get("filename")
+        url = entry.get("url")
+        listed = entry.get("core-metadata", entry.get("data-dist-info-metadata"))
+        if not isinstance(filename, str) or not isinstance(url, str):
+            continue
+        if not isinstance(listed, dict):
+            continue
+        digest = listed.get("sha256")
+        if not isinstance(digest, str) or _SHA256_RE.match(digest) is None:
+            continue
+        segments = _wheel_path_segments(url, filename)
+        if segments is None:
+            continue
+        return CoreMetadataRef(
+            filename=filename,
+            url=build_url(FILES_HOST, *segments[:-1], f"{filename}.metadata"),
+            sha256=digest,
+        )
+    return None
+
+
+def _wheel_path_segments(url: str, filename: str) -> tuple[str, ...] | None:
+    parts = urlsplit(url)
+    if (
+        parts.scheme != "https"
+        or parts.netloc != FILES_HOST
+        or parts.query
+        or parts.fragment
+    ):
+        return None
+    segments = tuple(parts.path.split("/")[1:])
+    if (
+        len(segments) < 3
+        or segments[0] != "packages"
+        or segments[-1] != filename
+        or not filename.endswith(".whl")
+        or "/" in filename
+        or not all(_HASH_DIR_RE.match(segment) for segment in segments[1:-1])
+    ):
+        return None
+    return segments
+
+
+def parse_core_metadata(
+    ref: CoreMetadataRef, body: bytes, *, retrieved_at: datetime
+) -> CoreMetadataLookup:
+    """Check ``body`` against the listed digest and read its ``Requires-Dist`` headers. Pure."""
+    if hashlib.sha256(body).hexdigest() != ref.sha256:
+        return CoreMetadataFailed(detail="digest_mismatch")
+    # Only the headers matter; the description that follows them can be long.
+    message = BytesParser(policy=compat32).parsebytes(body, headersonly=True)
+    if message.get("Name") is None or message.get("Version") is None:
+        return CoreMetadataFailed(detail="invalid_document")
+    entries = message.get_all("Requires-Dist") or []
+    return CoreMetadata(
+        ref=ref,
+        # `compat32` hands back a `Header` for a value it could not decode as ASCII.
+        requires_dist=tuple(entry.strip() for entry in map(str, entries)),
+        retrieved_at=retrieved_at,
+    )
+
+
+def with_core_metadata(
+    document: ReleaseDocument, metadata: CoreMetadata
+) -> ReleaseDocument:
+    """``document`` with the dependency list its wheel's core metadata records. Pure.
+
+    The new claims cite the metadata file, not the JSON document, and sit where a recorded
+    ``requires_dist`` would: after ``Requires-Python``, before the classifiers.
+    """
+    target = document.target
+    if not isinstance(target, PyPITarget):
+        return document
+    claims: list[Claim] = []
+    evidence: list[Evidence] = []
+    _add_requires_dist(
+        {"requires_dist": list(metadata.requires_dist)},
+        _Context(
+            target=target,
+            title=f"Core metadata of {metadata.ref.filename}",
+            url=metadata.ref.url,
+            provenance=Fetched(retrieved_at=metadata.retrieved_at),
+        ),
+        claims,
+        evidence,
+    )
+    head = tuple(
+        claim
+        for claim in document.claims
+        if isinstance(claim, InstallationGate)
+        and claim.declared_about == _PYTHON_RUNTIME
+    )
+    tail = tuple(claim for claim in document.claims if claim not in head)
+    python_ids = {claim.evidence_id for claim in head}
+    evidence_head = tuple(item for item in document.evidence if item.id in python_ids)
+    evidence_tail = tuple(
+        item for item in document.evidence if item.id not in python_ids
+    )
+    return replace(
+        document,
+        claims=(*head, *claims, *tail),
+        evidence=(*evidence_head, *evidence, *evidence_tail),
+        dependencies_recorded=True,
+        core_metadata=None,
     )
 
 

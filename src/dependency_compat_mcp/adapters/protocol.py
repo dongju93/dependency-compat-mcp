@@ -37,6 +37,10 @@ from dependency_compat_mcp.domain.wheels import WheelTag
 __all__ = [
     "AliasedDependency",
     "BundledDependency",
+    "CoreMetadata",
+    "CoreMetadataFailed",
+    "CoreMetadataLookup",
+    "CoreMetadataRef",
     "LatestRelease",
     "LatestReleaseFailed",
     "LatestReleaseLookup",
@@ -122,6 +126,38 @@ class PlatformRestriction:
 
 
 @dataclass(frozen=True, slots=True)
+class CoreMetadataRef:
+    """A wheel's core metadata file, as pypi.org lists it (PEP 658 / PEP 714).
+
+    ``url`` is built from validated path segments, never copied from the document, and
+    ``sha256`` is the digest pypi.org gives for that file: what is read must match it.
+    """
+
+    filename: str
+    url: str
+    sha256: str
+
+
+@dataclass(frozen=True, slots=True)
+class CoreMetadata:
+    """The ``Requires-Dist`` entries of one wheel's core metadata, verbatim."""
+
+    ref: CoreMetadataRef
+    requires_dist: tuple[str, ...]
+    retrieved_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class CoreMetadataFailed:
+    """The core metadata could not be read or did not match. ``detail`` is a stable code."""
+
+    detail: str
+
+
+type CoreMetadataLookup = CoreMetadata | CoreMetadataFailed
+
+
+@dataclass(frozen=True, slots=True)
 class ReleaseDocument:
     """One exact release, fully parsed.
 
@@ -144,6 +180,9 @@ class ReleaseDocument:
     # reads metadata from whichever file was uploaded first. Without this flag such a
     # release would be reported as declaring no relationship to its own dependencies.
     dependencies_recorded: bool = True
+    # PyPI only, and only while `dependencies_recorded` is false: a wheel whose own core
+    # metadata can settle the dependency list that the JSON document leaves out.
+    core_metadata: CoreMetadataRef | None = None
     # PyPI only: the interpreter/ABI tags of every wheel that is not yanked, and whether a
     # source distribution is. Empty for a registry that ships no built files.
     wheel_tags: tuple[WheelTag, ...] = ()

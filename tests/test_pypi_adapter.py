@@ -10,6 +10,7 @@ No test touches the network: the adapter is given a fake :class:`JsonFetcher`.
 """
 
 import asyncio
+import hashlib
 import json
 from collections.abc import Coroutine
 from datetime import UTC, datetime
@@ -19,6 +20,9 @@ from typing import Any
 import pytest
 
 from dependency_compat_mcp.adapters.protocol import (
+    CoreMetadata,
+    CoreMetadataFailed,
+    CoreMetadataRef,
     LatestRelease,
     LatestReleaseFailed,
     LookupFailed,
@@ -30,8 +34,10 @@ from dependency_compat_mcp.adapters.protocol import (
 from dependency_compat_mcp.adapters.pypi import (
     PROJECT_KEYS,
     PyPIAdapter,
+    parse_core_metadata,
     parse_latest,
     parse_release,
+    with_core_metadata,
 )
 from dependency_compat_mcp.domain.claims import (
     Corroboration,
@@ -49,6 +55,8 @@ from dependency_compat_mcp.domain.targets import (
 )
 from dependency_compat_mcp.domain.wheels import WheelTag
 from dependency_compat_mcp.infra.http import (
+    HttpBytesOk,
+    HttpBytesResult,
     HttpFailed,
     HttpNotFound,
     HttpOk,
@@ -653,3 +661,253 @@ def test_yanked_files_are_not_counted_as_installable() -> None:
     # file that fits the interpreter is yanked.
     assert document.yanked_wheel_tags == (WheelTag("cp313", "cp313"),)
     assert document.has_yanked_sdist is True
+
+
+# --------------------------------------------------------------------------------------
+# Wheel core metadata, for a release whose JSON records no dependency list
+# --------------------------------------------------------------------------------------
+
+METADATA_BODY = (
+    b"Metadata-Version: 2.0\n"
+    b"Name: sample-project\n"
+    b"Version: 5.2.1\n"
+    b"Requires-Dist: botocore>=1.12.0,<1.13.0\n"
+    b"Requires-Dist: cycler (>=0.10)\n"
+    b"Requires-Dist: pymysql ; extra == 'mysql'\n"
+    b"\n"
+    b"A long description that is never parsed.\n"
+)
+METADATA_SHA256 = hashlib.sha256(METADATA_BODY).hexdigest()
+WHEEL = "sample_project-5.2.1-py3-none-any.whl"
+WHEEL_URL = f"https://files.pythonhosted.org/packages/44/bf/e2874/{WHEEL}"
+METADATA_URL = f"{WHEEL_URL}.metadata"
+
+
+def wheel_entry(**overrides: object) -> dict[str, object]:
+    entry: dict[str, object] = {
+        "filename": WHEEL,
+        "packagetype": "bdist_wheel",
+        "url": WHEEL_URL,
+        "core-metadata": {"sha256": METADATA_SHA256},
+        "upload_time_iso_8601": "2024-01-01T00:00:00Z",
+        "yanked": False,
+    }
+    entry.update(overrides)
+    return entry
+
+
+def unrecorded(*files: dict[str, object], requires_dist: object = None) -> object:
+    return {
+        "info": {
+            "name": "sample-project",
+            "version": "5.2.1",
+            "requires_python": ">=3.8",
+            "requires_dist": requires_dist,
+            "classifiers": ["Programming Language :: Python :: 3.12"],
+        },
+        "urls": list(files),
+    }
+
+
+def unrecorded_document(*files: dict[str, object]) -> ReleaseDocument:
+    document = parse_release(
+        pypi_target(), unrecorded(*files), retrieved_at=RETRIEVED_AT
+    )
+    assert isinstance(document, ReleaseDocument)
+    return document
+
+
+def test_a_null_dependency_list_points_at_a_wheels_core_metadata() -> None:
+    document = unrecorded_document(wheel_entry())
+    assert document.dependencies_recorded is False
+    assert document.core_metadata == CoreMetadataRef(
+        filename=WHEEL, url=METADATA_URL, sha256=METADATA_SHA256
+    )
+
+
+def test_a_recorded_dependency_list_needs_no_core_metadata() -> None:
+    payload = unrecorded(wheel_entry(), requires_dist=[])
+    document = parse_release(pypi_target(), payload, retrieved_at=RETRIEVED_AT)
+    assert isinstance(document, ReleaseDocument)
+    assert document.core_metadata is None
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        wheel_entry(yanked=True),
+        wheel_entry(packagetype="sdist"),
+        wheel_entry(**{"core-metadata": False}),
+        wheel_entry(**{"core-metadata": {"sha256": "not-a-digest"}}),
+        wheel_entry(url=f"https://example.com/packages/44/bf/e2874/{WHEEL}"),
+        wheel_entry(url=f"http://files.pythonhosted.org/packages/44/bf/e2874/{WHEEL}"),
+        wheel_entry(url=f"{WHEEL_URL}?x=1"),
+        wheel_entry(
+            url="https://files.pythonhosted.org/packages/44/bf/e2874/other.whl"
+        ),
+        wheel_entry(url=f"https://files.pythonhosted.org/elsewhere/44/{WHEEL}"),
+        wheel_entry(url=f"https://files.pythonhosted.org/packages/../x/{WHEEL}"),
+    ],
+    ids=[
+        "yanked",
+        "sdist",
+        "no-metadata",
+        "bad-digest",
+        "other-host",
+        "plain-http",
+        "query",
+        "other-file",
+        "other-path",
+        "dot-segment",
+    ],
+)
+def test_only_a_listed_wheel_on_pypis_file_host_is_used(
+    entry: dict[str, object],
+) -> None:
+    assert unrecorded_document(entry).core_metadata is None
+
+
+def test_the_older_metadata_key_is_read_too() -> None:
+    entry = wheel_entry()
+    entry["data-dist-info-metadata"] = entry.pop("core-metadata")
+    assert unrecorded_document(entry).core_metadata is not None
+
+
+def core_ref() -> CoreMetadataRef:
+    return CoreMetadataRef(filename=WHEEL, url=METADATA_URL, sha256=METADATA_SHA256)
+
+
+def test_core_metadata_yields_its_requires_dist_entries_verbatim() -> None:
+    assert parse_core_metadata(
+        core_ref(), METADATA_BODY, retrieved_at=RETRIEVED_AT
+    ) == CoreMetadata(
+        ref=core_ref(),
+        requires_dist=(
+            "botocore>=1.12.0,<1.13.0",
+            "cycler (>=0.10)",
+            "pymysql ; extra == 'mysql'",
+        ),
+        retrieved_at=RETRIEVED_AT,
+    )
+
+
+def test_core_metadata_that_does_not_match_its_digest_is_refused() -> None:
+    assert parse_core_metadata(
+        core_ref(), METADATA_BODY + b"Requires-Dist: evil\n", retrieved_at=RETRIEVED_AT
+    ) == CoreMetadataFailed(detail="digest_mismatch")
+
+
+def test_core_metadata_without_a_name_is_not_a_metadata_file() -> None:
+    body = b"<html>not metadata</html>"
+    ref = CoreMetadataRef(
+        filename=WHEEL, url=METADATA_URL, sha256=hashlib.sha256(body).hexdigest()
+    )
+    assert parse_core_metadata(
+        ref, body, retrieved_at=RETRIEVED_AT
+    ) == CoreMetadataFailed(detail="invalid_document")
+
+
+def test_core_metadata_with_no_requirement_records_an_empty_list() -> None:
+    body = b"Metadata-Version: 2.1\nName: numpy\nVersion: 2.2.0\n"
+    ref = CoreMetadataRef(
+        filename=WHEEL, url=METADATA_URL, sha256=hashlib.sha256(body).hexdigest()
+    )
+    metadata = parse_core_metadata(ref, body, retrieved_at=RETRIEVED_AT)
+    assert isinstance(metadata, CoreMetadata)
+    document = with_core_metadata(unrecorded_document(wheel_entry()), metadata)
+    # An empty list is a record: the release declares no dependency at all.
+    assert document.dependencies_recorded is True
+    assert all(
+        claim.declared_about == PYTHON
+        for claim in document.claims
+        if isinstance(claim, InstallationGate)
+    )
+
+
+def test_core_metadata_claims_cite_the_file_and_sit_where_requires_dist_would() -> None:
+    metadata = parse_core_metadata(core_ref(), METADATA_BODY, retrieved_at=RETRIEVED_AT)
+    assert isinstance(metadata, CoreMetadata)
+    base = unrecorded_document(wheel_entry())
+    document = with_core_metadata(base, metadata)
+
+    assert document.dependencies_recorded is True
+    assert document.core_metadata is None
+    order = [claim_evidence_id(claim) for claim in document.claims]
+    assert order[0] == "pypi:requires_python"
+    assert order[1:4] == [
+        "pypi:requires_dist:botocore",
+        "pypi:requires_dist:cycler",
+        "pypi:requires_dist:pymysql",
+    ]
+    assert order[4:] == [claim_evidence_id(claim) for claim in base.claims[1:]]
+
+    botocore = select_claims(
+        document, TargetId(namespace="pypi", name=CanonicalName("botocore"))
+    )
+    assert len(botocore) == 1
+    gate = botocore[0]
+    assert isinstance(gate, InstallationGate)
+    assert gate.expression == "<1.13.0,>=1.12.0"
+    cycler = select_claims(
+        document, TargetId(namespace="pypi", name=CanonicalName("cycler"))
+    )[0]
+    assert isinstance(cycler, InstallationGate)
+    assert cycler.expression == ">=0.10"
+
+    evidence = evidence_index(document)["pypi:requires_dist:botocore"]
+    assert isinstance(evidence, VersionConstraintEvidence)
+    assert evidence.url == METADATA_URL
+    assert evidence.title == f"Core metadata of {WHEEL}"
+    assert evidence.provenance == Fetched(retrieved_at=RETRIEVED_AT)
+    assert evidence.substantiates == (
+        "sample-project 5.2.1 declares Requires-Dist: botocore>=1.12.0,<1.13.0."
+    )
+    assert [item.id for item in document.evidence][:2] == [
+        "pypi:requires_python",
+        "pypi:requires_dist:botocore",
+    ]
+
+
+class FakeFiles:
+    def __init__(self, result: HttpBytesResult) -> None:
+        self.result = result
+        self.requested: list[str] = []
+
+    async def get_bytes(self, url: str) -> HttpBytesResult:
+        self.requested.append(url)
+        return self.result
+
+
+def test_core_metadata_is_read_from_the_built_url() -> None:
+    files = FakeFiles(
+        HttpBytesOk(url=METADATA_URL, body=METADATA_BODY, retrieved_at=RETRIEVED_AT)
+    )
+    adapter = PyPIAdapter(ok({}), files=files)
+    assert adapter.reads_core_metadata
+    result = run(adapter.fetch_core_metadata(core_ref()))
+    assert isinstance(result, CoreMetadata)
+    assert files.requested == [METADATA_URL]
+
+
+@pytest.mark.parametrize(
+    ("result", "detail"),
+    [
+        (HttpNotFound(url=METADATA_URL), "not_found"),
+        (HttpFailed(url=METADATA_URL, detail="timeout"), "timeout"),
+    ],
+)
+def test_a_core_metadata_failure_keeps_its_code(
+    result: HttpBytesResult, detail: str
+) -> None:
+    adapter = PyPIAdapter(ok({}), files=FakeFiles(result))
+    assert run(adapter.fetch_core_metadata(core_ref())) == CoreMetadataFailed(
+        detail=detail
+    )
+
+
+def test_an_adapter_without_a_file_fetcher_reads_no_core_metadata() -> None:
+    adapter = PyPIAdapter(ok({}))
+    assert not adapter.reads_core_metadata
+    assert run(adapter.fetch_core_metadata(core_ref())) == CoreMetadataFailed(
+        detail="unsupported"
+    )
