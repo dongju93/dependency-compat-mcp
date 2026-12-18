@@ -204,6 +204,114 @@ def test_wildcards_and_prefixes_keep_their_own_errors(version: str) -> None:
     assert "names a tag" not in str(caught.value)
 
 
+@pytest.mark.parametrize(
+    ("namespace", "name", "named"),
+    [
+        ("pypi", "Django==5.1.4", "'Django'"),
+        ("pypi", "Django[argon2]", "'Django'"),
+        ("pypi", "numpy; python_version < '3.12'", "'numpy'"),
+        ("npm", "react@19.0.0", "'react' followed by '@19.0.0'"),
+        ("npm", "@types/react@^19", "'@types/react' followed by '@^19'"),
+    ],
+)
+def test_a_requirement_or_install_spec_in_the_name_field_is_named_as_one(
+    namespace: str, name: str, named: str
+) -> None:
+    """Copied from a lock file or an install command, the name carries its version along.
+
+    The project name inside is valid, so the refusal says which part to keep.
+    """
+    version = "5.1.4" if namespace == "pypi" else "19.0.0"
+    with pytest.raises(InputError) as caught:
+        parse_target(namespace, name, version)
+
+    assert caught.value.code == "name_syntax"
+    assert named in str(caught.value)
+    assert "pass the" in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    ("namespace", "name"),
+    [
+        ("pypi", "has space"),
+        ("pypi", "https://example.invalid/pkg"),
+        ("npm", "@types/react@"),
+        ("npm", "@scope/"),
+        ("npm", "https://example.invalid/pkg"),
+    ],
+)
+def test_other_bad_names_get_no_requirement_hint(namespace: str, name: str) -> None:
+    with pytest.raises(InputError) as caught:
+        parse_target(namespace, name, "1.0.0")
+
+    assert caught.value.code == "name_syntax"
+    assert "reads as" not in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    ("name", "meant"),
+    [
+        ("Python", "python"),
+        ("python3", "python"),
+        ("cpython", "python"),
+        ("nodejs", "node"),
+        ("Node.js", "node"),
+    ],
+)
+def test_another_spelling_of_a_runtime_is_refused_with_the_registered_one(
+    name: str, meant: str
+) -> None:
+    """Refused, not aliased: accepting it would be the silent correction the parsers avoid."""
+    with pytest.raises(InputError) as caught:
+        parse_target("runtime", name, "22.0.0" if meant == "node" else "3.12.0")
+
+    assert caught.value.code == "runtime_not_registered"
+    assert str(caught.value).endswith(f"Pass {meant!r} for this runtime.")
+
+
+def test_an_unknown_runtime_gets_no_spelling_hint() -> None:
+    with pytest.raises(InputError) as caught:
+        parse_target("runtime", "ruby", "3.3.0")
+
+    assert "Pass " not in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    ("version", "pinned"),
+    [
+        (">=5", None),
+        (">=3.10,<3.14", None),
+        ("~=5.1", None),
+        ("5.*", None),
+        ("==5.1.*", None),
+        ("*", None),
+        ("==5.1.4", "5.1.4"),
+        ("===5.1.4", "5.1.4"),
+    ],
+)
+def test_a_pep440_range_is_called_a_range(version: str, pinned: str | None) -> None:
+    """The npm parser already says so; PyPI used to quote the version grammar instead."""
+    with pytest.raises(InputError) as caught:
+        parse_target("pypi", "django", version)
+
+    message = str(caught.value)
+    assert caught.value.code == "version_syntax"
+    assert "Ranges, wildcards and unions are not accepted." in message
+    if pinned is None:
+        assert "A pin names one release" not in message
+    else:
+        assert message.endswith(f"pass {pinned!r} itself.")
+
+
+def test_npm_exact_match_operator_is_a_canonical_form_error() -> None:
+    """`=19.0.0` is npm's exact-match range; the fix is to drop the prefix, not a range."""
+    with pytest.raises(InputError) as caught:
+        parse_target("npm", "react", "=19.0.0")
+
+    assert caught.value.code == "version_not_canonical"
+    assert "('19.0.0')" in str(caught.value)
+
+
 @pytest.mark.parametrize(("name", "version"), [("python", "3.13"), ("node", "22")])
 def test_the_patch_requirement_names_the_tool_that_answers_a_line_question(
     name: str, version: str

@@ -20,6 +20,8 @@ from dataclasses import dataclass, field
 from typing import ClassVar, Final, Literal, Self, assert_never
 
 import nodesemver
+from packaging.requirements import InvalidRequirement, Requirement
+from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
 
@@ -361,28 +363,84 @@ def parse_pypi_name(raw: str) -> CanonicalName:
     _reject_untrimmed("name", raw, maximum=MAX_NAME_LENGTH)
     if not _PYPI_NAME_RE.match(raw):
         raise InputError(
-            "name_syntax", f"{raw!r} is not a valid PyPI project name.", field="name"
+            "name_syntax",
+            f"{raw!r} is not a valid PyPI project name.{_requirement_hint(raw)}",
+            field="name",
         )
     return CanonicalName(str(canonicalize_name(raw)))
+
+
+def _requirement_hint(raw: str) -> str:
+    """Name the fix when the name field holds a whole requirement, as copied from a lock
+    or requirements file: ``Django==5.1.4``, ``Django[argon2]``, ``numpy; python_version
+    < "3.12"``. The project name inside it is valid; the extras, specifier and marker are
+    what the field cannot take, and the generic syntax error does not say so.
+    """
+    try:
+        requirement = Requirement(raw)
+    except InvalidRequirement:
+        return ""
+    if (
+        requirement.name == raw
+    ):  # pragma: no cover - the name grammar already accepted it
+        return ""
+    return (
+        f" It reads as a requirement for {requirement.name!r}; pass the project name "
+        "alone in name and its exact release in version. Extras, version specifiers "
+        "and environment markers are not accepted."
+    )
 
 
 def parse_npm_name(raw: str) -> CanonicalName:
     _reject_untrimmed("name", raw, maximum=MAX_NAME_LENGTH)
     if not _NPM_NAME_RE.match(raw):
         raise InputError(
-            "name_syntax", f"{raw!r} is not a valid npm package name.", field="name"
+            "name_syntax",
+            f"{raw!r} is not a valid npm package name.{_npm_spec_hint(raw)}",
+            field="name",
         )
     # npm names are already their own canonical form; nothing to fold.
     return CanonicalName(raw)
+
+
+def _npm_spec_hint(raw: str) -> str:
+    """Name the fix when the name field holds an install spec: ``react@19.0.0`` or
+    ``@types/react@^19``. A scoped name's own leading ``@`` is not a separator, so only
+    a later ``@`` with a valid package name in front of it counts.
+    """
+    package, separator, spec = raw.rpartition("@")
+    if not (separator and package and spec and _NPM_NAME_RE.match(package)):
+        return ""
+    return (
+        f" It reads as {package!r} followed by '@{spec}'; pass the package name alone "
+        "in name and its exact release in version."
+    )
+
+
+# Spellings of a registered runtime that a caller plausibly reaches for. Only a hint in
+# the refusal: the name is still refused, because a silently accepted alias would be the
+# correction the module rules out.
+_RUNTIME_SPELLINGS: Final[dict[str, RuntimeName]] = {
+    "python": "python",
+    "python3": "python",
+    "cpython": "python",
+    "py": "python",
+    "node": "node",
+    "nodejs": "node",
+    "node.js": "node",
+}
 
 
 def parse_runtime_name(raw: str) -> RuntimeName:
     _reject_untrimmed("name", raw, maximum=MAX_NAME_LENGTH)
     if raw not in REGISTERED_RUNTIME_NAMES:
         registered = ", ".join(sorted(REGISTERED_RUNTIME_NAMES))
+        meant = _RUNTIME_SPELLINGS.get(raw.casefold())
+        hint = f" Pass {meant!r} for this runtime." if meant is not None else ""
         raise InputError(
             "runtime_not_registered",
-            f"runtime {raw!r} is not registered. Registered runtimes: {registered}.",
+            f"runtime {raw!r} is not registered. Registered runtimes: {registered}."
+            f"{hint}",
             field="name",
         )
     return raw  # pyrefly: ignore[bad-return]
@@ -416,7 +474,8 @@ def parse_pep440_version(raw: str) -> Pep440Version:
     except InvalidVersion as exc:
         raise InputError(
             "version_syntax",
-            f"{raw!r} is not an exact PEP 440 version: {exc}",
+            _pep440_range_message(raw)
+            or f"{raw!r} is not an exact PEP 440 version: {exc}",
             field="version",
         ) from exc
     if str(parsed) != raw:
@@ -427,6 +486,32 @@ def parse_pep440_version(raw: str) -> Pep440Version:
             field="version",
         )
     return Pep440Version(raw=raw, parsed=parsed)
+
+
+def _pep440_range_message(raw: str) -> str | None:
+    """Say a range is a range, as the npm parser does, instead of quoting the version
+    grammar at it. ``==5.1.4`` pins one release, so the message names the bare form that
+    the field does take; ``5.*`` is a wildcard that no specifier set accepts on its own.
+    """
+    message = (
+        f"{raw!r} is not an exact PEP 440 version. Ranges, wildcards and unions are "
+        "not accepted."
+    )
+    if "*" in raw and "," not in raw and not raw.startswith(("=", "<", ">", "!", "~")):
+        return message
+    try:
+        specifiers = list(SpecifierSet(raw))
+    except InvalidSpecifier:
+        return None
+    if len(specifiers) == 1 and specifiers[0].operator in {"==", "==="}:
+        pinned = specifiers[0].version
+        try:
+            exact = str(Version(pinned)) == pinned
+        except InvalidVersion:
+            exact = False
+        if exact:
+            message += f" A pin names one release; pass {pinned!r} itself."
+    return message
 
 
 # The sentence both runtime parsers append to `runtime_patch_required`. A release line is
@@ -482,6 +567,20 @@ def parse_semver_version(raw: str) -> SemverVersion:
             field="version",
         ) from exc
     if canonical is None:
+        # `=19.0.0` is npm's exact-match range, which strict node-semver refuses as a
+        # version. Route it to the canonical-form error, which already names the prefix.
+        stripped = (
+            nodesemver.valid(raw[1:], loose=False) if raw.startswith("=") else None
+        )
+        if stripped is not None and str(stripped) == raw[1:]:
+            raise InputError(
+                "version_not_canonical",
+                f"{raw!r} is not written in canonical SemVer form ({raw[1:]!r}); the "
+                "server does not "
+                "normalise versions on the caller's behalf, so a 'v' or '=' prefix or "
+                "'+' build metadata is refused rather than dropped.",
+                field="version",
+            )
         raise InputError(
             "version_syntax",
             f"{raw!r} is not an exact npm SemVer version. Ranges, wildcards and unions "
