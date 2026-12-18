@@ -1617,6 +1617,53 @@ def test_an_active_project_gets_no_status_notice_and_is_read_once() -> None:
     assert fetcher.calls.count(_status_url("aioredis")) == 1
 
 
+def test_a_stalled_status_page_leaves_the_budget_to_the_core_metadata() -> None:
+    """The status joins last, so the wheel's METADATA still settles the verdict."""
+    body = _metadata("app", "1.0", "library>=2,<3")
+    release, metadata_url = _with_wheel_metadata(
+        pypi_release("app", "1.0", requires_dist=None), body
+    )
+    fetcher = StallingFetcher(
+        {_status_url("app")},
+        payloads={
+            pypi_url("app", "1.0"): release,
+            pypi_url("library", "2.5"): pypi_release("library", "2.5"),
+        },
+        files={metadata_url: body},
+    )
+    result = _check(
+        build_service(fetcher, request_budget_seconds=0.2),
+        ("pypi", "app", "1.0"),
+        ("pypi", "library", "2.5"),
+    )
+
+    assert result["verdict"] == "supported"
+    assert _core_rows(result) == [("declaring", "ok", False, None)]
+    (row,) = [
+        r
+        for r in result["sources_checked"]
+        if r["source"] == "pypi_project_status" and r["role"] == "declaring"
+    ]
+    assert (row["outcome"], row["detail"]) == ("failed", "timeout")
+    assert fetcher.cancelled == 1
+
+
+def test_context_keeps_a_quarantine_when_the_release_is_missing() -> None:
+    """The status describes the whole project, so a missing release does not hide it."""
+    fetcher = FakeFetcher(
+        payloads={
+            pypi_project_url("sample"): pypi_project("sample", "1.0"),
+            _status_url("sample"): {"project-status": {"status": "quarantined"}},
+        }
+    )
+    result = _context(build_service(fetcher), ("pypi", "sample", "9.9"))
+
+    assert result["reason"] == "release_not_found"
+    (notice,) = [n for n in result["notices"] if n["code"] == "subject_project_status"]
+    assert notice["detail"] == "quarantined"
+    assert any(e["id"] in notice["evidence_ids"] for e in result["evidence"])
+
+
 def test_an_npm_target_reads_no_pypi_project_status() -> None:
     result = _context(build_service(_fsevents_fetcher()), ("npm", "fsevents", "2.3.3"))
 

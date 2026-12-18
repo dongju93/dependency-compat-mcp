@@ -169,6 +169,8 @@ DEFAULT_CACHE_TTL_SECONDS: Final = 900.0
 # runtime documents answer every version, so they are keyed by source alone - a per-version
 # key would re-fetch the same 300 KB index for each release asked about.
 type ReleaseCacheKey = tuple[SourceId, str, str, str]
+# One side's PEP 792 status (``None`` when unread or not a PyPI target) and its row.
+type _StatusRead = tuple[ProjectStatus | None, SourceCheck | None]
 # Two release indexes and two support schedules; nothing else can enter these caches.
 _RUNTIME_CACHE_ENTRIES: Final = 2
 
@@ -331,7 +333,7 @@ class CompatibilityService:
 
     async def _project_status(
         self, target: Target, role: LookupRole, deadline: float
-    ) -> tuple[ProjectStatus | None, SourceCheck | None]:
+    ) -> _StatusRead:
         """PyPI's PEP 792 status for ``target``'s project, and the row saying what was read.
 
         Optional, like the latest pointer: it runs inside the call's budget, and a failure
@@ -368,10 +370,7 @@ class CompatibilityService:
 
     async def _project_statuses(
         self, relation: ResolvedRelation, deadline: float
-    ) -> tuple[
-        tuple[ProjectStatus | None, SourceCheck | None],
-        tuple[ProjectStatus | None, SourceCheck | None],
-    ]:
+    ) -> tuple[_StatusRead, _StatusRead]:
         """Both sides' project statuses, read concurrently."""
         declaring, declared = await asyncio.gather(
             self._project_status(relation.declaring, "declaring", deadline),
@@ -428,23 +427,24 @@ class CompatibilityService:
         self, relation: ResolvedRelation
     ) -> CheckCompatibilityResult:
         deadline = asyncio.get_running_loop().time() + self.request_budget_seconds
-        async with asyncio.TaskGroup() as group:
-            sides = group.create_task(
-                self._collect_both(relation.declaring, relation.declared_about)
-            )
-            statuses = group.create_task(self._project_statuses(relation, deadline))
-        declaring_side, declared_side = sides.result()
-        (declaring_status, declaring_row), (declared_status, declared_row) = (
-            statuses.result()
+        # The project status never feeds a decision, so it runs beside every other
+        # lookup and is joined only at the end: a stalled index page must not spend the
+        # budget that the dependency metadata or the release order still need.
+        statuses = asyncio.create_task(self._project_statuses(relation, deadline))
+        try:
+            return await self._check_with_statuses(relation, deadline, statuses)
+        finally:
+            statuses.cancel()
+
+    async def _check_with_statuses(
+        self,
+        relation: ResolvedRelation,
+        deadline: float,
+        statuses: asyncio.Task[tuple[_StatusRead, _StatusRead]],
+    ) -> CheckCompatibilityResult:
+        declaring_side, declared_side = await self._collect_both(
+            relation.declaring, relation.declared_about
         )
-        if declaring_row is not None:
-            declaring_side = replace(
-                declaring_side, checks=(*declaring_side.checks, declaring_row)
-            )
-        if declared_row is not None:
-            declared_side = replace(
-                declared_side, checks=(*declared_side.checks, declared_row)
-            )
         if isinstance(relation.declared_about, PyPITarget):
             # Only a requirement on another project reads the dependency list.
             declaring_side = await self._with_core_metadata(
@@ -474,6 +474,7 @@ class CompatibilityService:
                 # limitation like every other one; the decision itself cannot move,
                 # because no claim or fact changed.
                 verdict = self._evaluate(relation, declaring_side, declared_side)
+        missing: tuple[Notice, ...] = ()
         if isinstance(verdict, Unknown) and verdict.reason == "release_not_found":
             # The caller's next move is to correct an argument, and the summary alone
             # cannot say whether the version or the whole package name is wrong.
@@ -481,9 +482,6 @@ class CompatibilityService:
                 relation, declaring_side, declared_side, deadline
             )
             verdict = self._evaluate(relation, declaring_side, declared_side)
-            verdict = replace(
-                verdict, notices=sorted_notices((*verdict.notices, *missing))
-            )
         if looks_for_reverse_declaration(verdict):
             # The counterpart's list is where a reverse declaration is looked for, so it
             # is worth completing only when the subject's own list settled nothing.
@@ -493,6 +491,23 @@ class CompatibilityService:
             # Re-derived so a failed optional row is reported as a coverage limitation,
             # as for the latest-release pointer; the decision itself cannot move.
             verdict = self._evaluate(relation, declaring_side, declared_side)
+        (
+            (declaring_status, declaring_row),
+            (declared_status, declared_row),
+        ) = await statuses
+        if declaring_row is not None or declared_row is not None:
+            if declaring_row is not None:
+                declaring_side = replace(
+                    declaring_side, checks=(*declaring_side.checks, declaring_row)
+                )
+            if declared_row is not None:
+                declared_side = replace(
+                    declared_side, checks=(*declared_side.checks, declared_row)
+                )
+            # Re-derived so a failed status row is reported as a coverage limitation;
+            # the decision itself cannot move.
+            verdict = self._evaluate(relation, declaring_side, declared_side)
+        verdict = replace(verdict, notices=sorted_notices((*verdict.notices, *missing)))
         verdict, note_evidence = annotate(
             verdict,
             relation,
@@ -1050,22 +1065,27 @@ class CompatibilityService:
         schedule is fetched here as well as on the verdict path.
         """
         deadline = asyncio.get_running_loop().time() + self.request_budget_seconds
-        async with asyncio.TaskGroup() as group:
-            collected = group.create_task(
-                self._collect_one_with_budget(
-                    target, role="declaring", with_lifecycle=True
-                )
-            )
-            status_lookup = group.create_task(
-                self._project_status(target, "declaring", deadline)
-            )
-        side = collected.result()
-        status, status_row = status_lookup.result()
-        if status_row is not None:
-            side = replace(side, checks=(*side.checks, status_row))
+        # As on the verdict path, the status runs beside the other lookups and is joined
+        # last, so it never spends the budget the dependency metadata needs.
+        status_lookup = asyncio.create_task(
+            self._project_status(target, "declaring", deadline)
+        )
+        try:
+            return await self._context_with_status(target, deadline, status_lookup)
+        finally:
+            status_lookup.cancel()
+
+    async def _context_with_status(
+        self,
+        target: Target,
+        deadline: float,
+        status_lookup: asyncio.Task[_StatusRead],
+    ) -> GetCompatibilityContextResult:
+        side = await self._collect_one_with_budget(
+            target, role="declaring", with_lifecycle=True
+        )
         side = await self._with_core_metadata(side, target, "declaring", deadline)
         state_notices = release_state_notices("subject", side.yanked, side.deprecated)
-        status_noted = project_status_notice(target, status, "subject")
         if not side.found and not any(
             check.required and check.outcome == "failed" for check in side.checks
         ):
@@ -1078,6 +1098,9 @@ class CompatibilityService:
                 side = replace(side, checks=(*side.checks, *pointer_checks))
             if notice is not None:
                 state_notices.append(notice)
+        status, status_row = await status_lookup
+        if status_row is not None:
+            side = replace(side, checks=(*side.checks, status_row))
         checks = side.checks
 
         evidence: list[Evidence] = []
@@ -1087,9 +1110,6 @@ class CompatibilityService:
 
         if side.document is not None:
             evidence.extend(side.document.evidence)
-            if status_noted is not None:
-                state_notices.append(status_noted[0])
-                evidence.append(status_noted[1])
             for claim in side.document.claims:
                 constraint, guards = _claim_to_constraint(claim)
                 marker_guarded = marker_guarded or guards[0]
@@ -1132,6 +1152,14 @@ class CompatibilityService:
                 refused = platform_environment_notice(target, side.document)
                 if refused is not None:
                     state_notices.append(refused)
+
+        if status is not None:
+            # The status describes the whole project, so it stands even when this
+            # release could not be read: a quarantine is worth saying either way.
+            status_noted = project_status_notice(target, status, "subject")
+            if status_noted is not None:
+                state_notices.append(status_noted[0])
+                evidence.append(status_noted[1])
 
         outcome = build_context(
             ContextInput(
