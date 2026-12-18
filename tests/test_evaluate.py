@@ -339,6 +339,50 @@ def test_extra_guarded_gate_rejecting_the_version_withholds_supported() -> None:
     assert codes(verdict) == ("extra_guarded_claim",)
 
 
+@pytest.mark.parametrize(
+    ("expression", "not_a_range", "expected"),
+    [
+        (">=3.10,<3.14", False, "admits"),
+        (">=3.10", False, "admits_without_upper_bound"),
+        ("<3.13", False, "excludes"),
+        ("https://example.invalid/x.whl", True, None),
+    ],
+)
+def test_a_conditional_cause_says_how_its_range_reads_the_release(
+    expression: str, not_a_range: bool, expected: str | None
+) -> None:
+    verdict = evaluate(
+        evaluation(
+            gate(
+                expression,
+                condition=marker("environment_dependent"),
+                not_a_range=not_a_range,
+            )
+        )
+    )
+    assert isinstance(verdict, Unknown)
+    (cause,) = verdict.causes
+    assert isinstance(cause, ConditionalClaim)
+    assert cause.range_reading == expected
+    assert cause.range_expression == (expression if expected is not None else None)
+
+
+def test_two_ranges_under_one_marker_report_no_single_reading() -> None:
+    """Both apply together, so neither one's reading describes the pair."""
+    verdict = evaluate(
+        evaluation(
+            gate(">=3.10", condition=marker("extra_guarded"), evidence_id="ev-a"),
+            gate("<3.13", condition=marker("extra_guarded"), evidence_id="ev-b"),
+        )
+    )
+    assert isinstance(verdict, Unknown)
+    (cause,) = verdict.causes
+    assert isinstance(cause, ConditionalClaim)
+    assert cause_evidence_ids(cause) == ("ev-a", "ev-b")
+    assert cause.range_reading is None
+    assert cause.range_expression is None
+
+
 def test_conditional_gate_admitting_the_version_stays_unverified_scope() -> None:
     """A guard whose range admits the version threatens no environment."""
     verdict = evaluate(

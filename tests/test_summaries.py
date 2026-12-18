@@ -119,6 +119,10 @@ EXPECTED_TEMPLATES: tuple[str, ...] = (
     "the request carries no environment, so compatibility is unknown.",
     "{declaring}'s requirement for {declared_about} applies only when {expression} is "
     "selected; the request selects no extra, so compatibility is unknown.",
+    " Where it applies, its declared range {range} admits {declared_about}.",
+    " Where it applies, its declared range {range} includes {declared_about} but has "
+    "no upper bound.",
+    " Where it applies, its declared range {range} excludes {declared_about}.",
     "{declaring}'s {rule} has no upper bound and {declared_about} was released after it, "
     "so support for it was never stated.",
     "{declaring}'s {rule} has no upper bound and no publication date was available to "
@@ -752,6 +756,7 @@ def _template_skeletons() -> set[str]:
                 registry="requires_python",
                 latest="5.2",
                 suggestion="requires_dist",
+                range='sys_platform == "win32"',
                 source="pypi_json",
                 failure="the request timed out",
             )

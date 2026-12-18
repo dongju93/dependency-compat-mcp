@@ -47,6 +47,7 @@ from dependency_compat_mcp.domain.diagnostics import (
     DecisionCause,
     Notice,
     NoticeCode,
+    RangeReading,
     UnprovenClaim,
     UnprovenKind,
     cause_kind,
@@ -146,6 +147,19 @@ _CONDITIONAL_ENVIRONMENT: Final = (
 _CONDITIONAL_EXTRA: Final = (
     "{declaring}'s requirement for {declared_about} applies only when {expression} is "
     "selected; the request selects no extra, so compatibility is unknown."
+)
+# Appended to a conditional lead cause: what the declaration's range says where the
+# condition holds. The range is quoted verbatim; the open-ended case says only that, since
+# an open range is not read as support without the release-order check.
+_CONDITIONAL_RANGE_ADMITS: Final = (
+    " Where it applies, its declared range {range} admits {declared_about}."
+)
+_CONDITIONAL_RANGE_OPEN: Final = (
+    " Where it applies, its declared range {range} includes {declared_about} but has "
+    "no upper bound."
+)
+_CONDITIONAL_RANGE_EXCLUDES: Final = (
+    " Where it applies, its declared range {range} excludes {declared_about}."
 )
 _OPEN_UPPER_BOUND: Final = (
     "{declaring}'s {rule} has no upper bound and {declared_about} was released after it, "
@@ -363,6 +377,9 @@ TEMPLATES: Final[tuple[str, ...]] = (
     _DEPRECATED,
     _CONDITIONAL_ENVIRONMENT,
     _CONDITIONAL_EXTRA,
+    _CONDITIONAL_RANGE_ADMITS,
+    _CONDITIONAL_RANGE_OPEN,
+    _CONDITIONAL_RANGE_EXCLUDES,
     _OPEN_UPPER_BOUND,
     _RELEASE_ORDER_UNAVAILABLE,
     _STALE_LOWER_BOUND,
@@ -397,6 +414,13 @@ def render_target(target: Target) -> str:
     return f"{namespace_of(target)}:{name_of(target)} {version_of(target)}"
 
 
+_CONDITIONAL_RANGE_TEMPLATES: Final[dict[RangeReading, str]] = {
+    "admits": _CONDITIONAL_RANGE_ADMITS,
+    "admits_without_upper_bound": _CONDITIONAL_RANGE_OPEN,
+    "excludes": _CONDITIONAL_RANGE_EXCLUDES,
+}
+
+
 def _cause_template(cause: DecisionCause) -> tuple[str, dict[str, str]]:
     """Pick the sentence for one cause, plus the values only that sentence needs."""
     match cause:
@@ -408,7 +432,13 @@ def _cause_template(cause: DecisionCause) -> tuple[str, dict[str, str]]:
             )
             # The marker is quoted verbatim from the registry entry. Paraphrasing it would
             # be the one thing 04 forbids: a summary asserting more than the evidence.
-            return template, {"expression": condition.expression}
+            values = {"expression": condition.expression}
+            reading = cause.range_reading
+            expression = cause.range_expression
+            if reading is not None and expression is not None and expression.strip():
+                template += _CONDITIONAL_RANGE_TEMPLATES[reading]
+                values["range"] = expression
+            return template, values
         case UnprovenClaim(kind="claim_outside_range", position="below"):
             return _CLAIM_BELOW_RANGE, {}
         case UnprovenClaim(kind="claim_outside_range", position="above"):

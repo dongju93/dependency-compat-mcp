@@ -2270,6 +2270,67 @@ def test_an_extra_guard_is_reported_as_an_extra_not_an_environment() -> None:
     assert "selects no extra" in result["summary"]
 
 
+@pytest.mark.parametrize(
+    ("range_", "reading", "sentence"),
+    [
+        (
+            ">=1.0,<2",
+            "admits",
+            " Where it applies, its declared range <2,>=1.0 admits pypi:helper 1.5.",
+        ),
+        (
+            ">=1.0",
+            "admits_without_upper_bound",
+            " Where it applies, its declared range >=1.0 includes pypi:helper 1.5 but "
+            "has no upper bound.",
+        ),
+        (
+            "<1.2",
+            "excludes",
+            " Where it applies, its declared range <1.2 excludes pypi:helper 1.5.",
+        ),
+    ],
+)
+def test_a_conditional_cause_reports_what_its_range_says_where_it_applies(
+    range_: str, reading: str, sentence: str
+) -> None:
+    """httpx 0.28.1 needs `h2>=3,<5` only under `extra == "http2"`."""
+    fetcher = FakeFetcher(
+        payloads={
+            pypi_url("app", "1.0"): pypi_release(
+                "app", "1.0", requires_dist=[f'helper{range_}; extra == "http2"']
+            ),
+            pypi_url("helper", "1.5"): pypi_release("helper", "1.5"),
+        }
+    )
+    result = _check(
+        build_service(fetcher), ("pypi", "app", "1.0"), ("pypi", "helper", "1.5")
+    )
+
+    assert result["verdict"] == "unknown"
+    (cause,) = result["decision_causes"]
+    assert cause["range_reading"] == reading
+    assert result["summary"].endswith(sentence)
+
+
+def test_a_conditional_requirement_naming_no_range_adds_no_range_sentence() -> None:
+    fetcher = FakeFetcher(
+        payloads={
+            pypi_url("app", "1.0"): pypi_release(
+                "app", "1.0", requires_dist=['helper; extra == "http2"']
+            ),
+            pypi_url("helper", "1.5"): pypi_release("helper", "1.5"),
+        }
+    )
+    result = _check(
+        build_service(fetcher), ("pypi", "app", "1.0"), ("pypi", "helper", "1.5")
+    )
+
+    (cause,) = result["decision_causes"]
+    assert cause["range_reading"] == "admits_without_upper_bound"
+    assert "Where it applies" not in result["summary"]
+
+
 def test_a_platform_marker_leads_the_summary_over_any_extra() -> None:
     """sqlalchemy 2.0.36 needs greenlet on common platforms and under six async extras."""
     fetcher = FakeFetcher(
