@@ -460,6 +460,7 @@ class CompatibilityService:
                 declaring_is_latest=is_latest,
                 declaring_found=declaring_side.found,
                 declared_found=declared_side.found,
+                sources=checks,
             ),
             evidence=evidence,
             referenced_evidence_ids=referenced,
@@ -835,7 +836,7 @@ class CompatibilityService:
         return build_context_result(
             target=target,
             outcome=outcome,
-            summary=summarise_context(target=target, outcome=outcome),
+            summary=summarise_context(target=target, outcome=outcome, sources=checks),
             evidence=evidence,
             sources=checks,
         )

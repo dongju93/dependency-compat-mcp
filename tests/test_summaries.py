@@ -125,6 +125,7 @@ EXPECTED_TEMPLATES: tuple[str, ...] = (
     "A required source for {target} could not be read, "
     "so no compatibility context was collected.",
     "No compatibility context was found for {target}.",
+    " The {source} lookup for {target} failed: {failure}.",
     "{target} was released on {released_at}; "
     "its release line reaches end of life on {eol_at}.",
     "{target} was released on {released_at}; "
@@ -420,6 +421,86 @@ def test_an_unannounced_end_of_life_is_not_worded_as_an_unreadable_one() -> None
     assert unpublished != unavailable
 
 
+def _failed(
+    target: Target, source: str, detail: str | None, *, required: bool = True
+) -> SourceCheck:
+    return SourceCheck(
+        source=source,  # pyrefly: ignore[bad-argument-type]
+        target=target,
+        role="declaring" if target == FRAMEWORK else "declared_about",
+        outcome="failed",
+        required=required,
+        detail=detail,
+    )
+
+
+def test_a_failed_lookup_names_each_required_source_that_failed() -> None:
+    """Without the source, "a required source" leaves the caller to dig through rows."""
+    summary = summarise_verdict(
+        Unknown(reason="lookup_failed", notices=(), limitations=()),
+        PYTHON_RELATION,
+        sources=(
+            _failed(PYTHON, "python_release_index", "rate_limited"),
+            _failed(FRAMEWORK, "pypi_json", "timeout"),
+            # Optional and successful rows never decided `lookup_failed`.
+            _failed(PYTHON, "python_release_cycle", "timeout", required=False),
+            SourceCheck(
+                source="pypi_json", target=FRAMEWORK, role="declaring", outcome="ok"
+            ),
+        ),
+    )
+    assert summary == (
+        "A required source could not be read, so pypi:example-framework 5.2 and "
+        "runtime:python 3.13.0 were not evaluated."
+        " The pypi_json lookup for pypi:example-framework 5.2 failed: "
+        "the request timed out."
+        " The python_release_index lookup for runtime:python 3.13.0 failed: "
+        "the source rate-limited the request, so a later retry may succeed."
+    )
+
+
+@pytest.mark.parametrize(
+    ("detail", "phrase"),
+    [
+        (None, "no failure code was recorded"),
+        ("brand_new_code", "failure code brand_new_code"),
+    ],
+)
+def test_an_unfamiliar_failure_code_is_named_rather_than_dropped(
+    detail: str | None, phrase: str
+) -> None:
+    summary = summarise_verdict(
+        Unknown(reason="lookup_failed", notices=(), limitations=()),
+        PYTHON_RELATION,
+        sources=(_failed(FRAMEWORK, "pypi_json", detail),),
+    )
+    assert summary.endswith(f"failed: {phrase}.")
+
+
+def test_failed_sources_are_narrated_only_under_lookup_failed() -> None:
+    """Elsewhere a failed row is optional, and its limitation already says so."""
+    summary = summarise_verdict(
+        Unknown(reason="evidence_not_found", notices=(), limitations=()),
+        PYTHON_RELATION,
+        sources=(_failed(FRAMEWORK, "pypi_json", "timeout"),),
+    )
+    assert "lookup for" not in summary
+
+
+def test_a_failed_context_lookup_names_the_source() -> None:
+    summary = summarise_context(
+        ContextUnknown(reason="lookup_failed", notices=(), limitations=()),
+        FRAMEWORK,
+        sources=(_failed(FRAMEWORK, "pypi_json", "unexpected_status"),),
+    )
+    assert summary == (
+        "A required source for pypi:example-framework 5.2 could not be read, "
+        "so no compatibility context was collected."
+        " The pypi_json lookup for pypi:example-framework 5.2 failed: "
+        "the source answered with an unexpected HTTP status."
+    )
+
+
 @pytest.mark.parametrize(
     "reason", ["release_not_found", "lookup_failed", "evidence_not_found"]
 )
@@ -477,6 +558,8 @@ def _template_skeletons() -> set[str]:
                 package="requires_dist",
                 registry="requires_python",
                 latest="5.2",
+                source="pypi_json",
+                failure="the request timed out",
             )
         )
         for template in TEMPLATES

@@ -1085,6 +1085,9 @@ def test_a_missing_release_is_reported_apart_from_a_failed_lookup() -> None:
     )
     assert failing["reason"] == "lookup_failed"
     assert _outcome(failing, "pypi_json") == "failed"
+    assert failing["summary"].endswith(
+        " The pypi_json lookup for pypi:example-pkg 9.9 failed: the request timed out."
+    )
 
 
 @pytest.mark.parametrize("tool", ["check", "context"])
@@ -1132,6 +1135,10 @@ def test_invalid_pypi_identity_fails_both_tools_without_evidence(
 
     assert result["reason"] == "lookup_failed"
     assert result["evidence"] == []
+    assert result["summary"].endswith(
+        " The pypi_json lookup for pypi:example-pkg 1.0 failed: "
+        "the document was not in the shape the source documents."
+    )
     row = _row(result, "pypi_json")
     assert row["target"] == {
         "namespace": "pypi",
@@ -2205,6 +2212,11 @@ def test_an_unreadable_release_index_is_lookup_failed_not_release_not_found() ->
     assert result["verdict"] == "unknown"
     assert result["reason"] == "lookup_failed"
     assert _outcome(result, "python_release_index") == "failed"
+    assert (
+        "The python_release_index lookup for runtime:python 3.13.0 failed"
+        in (result["summary"])
+    )
+    assert "pypi_json lookup" not in result["summary"]
 
 
 def test_an_unreadable_support_schedule_blocks_a_confident_verdict() -> None:
