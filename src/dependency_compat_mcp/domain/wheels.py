@@ -19,7 +19,9 @@ from dataclasses import dataclass
 from typing import Final
 
 __all__ = [
+    "WheelCoverage",
     "WheelTag",
+    "cpython_coverage",
     "fits_cpython",
     "parse_wheel_filename",
 ]
@@ -35,6 +37,59 @@ class WheelTag:
 
     python: str
     abi: str
+
+
+@dataclass(frozen=True, slots=True)
+class WheelCoverage:
+    """The CPython 3 minors a release's wheels are built for (default build only).
+
+    ``minors`` are exact versions (``cp312-cp312``); ``from_minor`` is the floor of an
+    open-ended tag (``cp39-abi3``, ``py310-none``) that also fits every later minor. A minor
+    at or above ``from_minor`` is folded into it, so the two never overlap.
+    """
+
+    minors: tuple[int, ...]
+    from_minor: int | None
+
+    def render(self) -> str:
+        """``3.9, 3.10`` or ``3.8, 3.10+`` - the form a notice's ``detail`` carries."""
+        items = [f"3.{minor}" for minor in self.minors]
+        if self.from_minor is not None:
+            items.append(f"3.{self.from_minor}+")
+        return ", ".join(items)
+
+
+def cpython_coverage(tags: Iterable[WheelTag]) -> WheelCoverage | None:
+    """Which CPython 3 versions ``tags`` are built for, or ``None`` when that says nothing.
+
+    ``None`` covers a release with no CPython 3 wheel and a pure one (``py3-none``), whose
+    wheel fits every CPython 3 and so leaves nothing to list. Tags for other interpreters
+    and for debug or free-threaded ABIs are skipped, as :func:`fits_cpython` skips them.
+    """
+    exact: set[int] = set()
+    floor: int | None = None
+    for tag in tags:
+        match = _PYTHON_TAG.fullmatch(tag.python)
+        if match is None or match["major"] != "3":
+            continue
+        if not match["minor"]:
+            if match["kind"] == "py" and tag.abi == "none":
+                return None
+            continue
+        minor = int(match["minor"])
+        if match["kind"] == "py":
+            if tag.abi == "none":
+                floor = minor if floor is None else min(floor, minor)
+        elif tag.abi == "abi3":
+            floor = minor if floor is None else min(floor, minor)
+        elif tag.abi in {"none", f"cp3{minor}", f"cp3{minor}m"}:
+            exact.add(minor)
+    if not exact and floor is None:
+        return None
+    return WheelCoverage(
+        minors=tuple(sorted(m for m in exact if floor is None or m < floor)),
+        from_minor=floor,
+    )
 
 
 def parse_wheel_filename(filename: str) -> tuple[WheelTag, ...]:

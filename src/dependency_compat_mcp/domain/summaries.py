@@ -353,6 +353,17 @@ _CONTEXT_DEPENDENCIES_UNRECORDED: Final = (
     " PyPI's metadata for {target} records no dependency list, so its package "
     "requirements are missing here."
 )
+# Appended to a PyPI release's context from its `wheels_built_for_cpython*` notice.
+# Platform tags are not read, so "on at least one platform" keeps the sentence from
+# promising a wheel for the caller's machine.
+_CONTEXT_WHEELS: Final = (
+    " Its wheels are built for CPython {versions} on at least one platform; other "
+    "CPython versions build it from the source distribution."
+)
+_CONTEXT_WHEELS_ONLY: Final = (
+    " Its wheels are built for CPython {versions} on at least one platform, and no "
+    "source distribution is published for other CPython versions."
+)
 # Appended after either tool's `lookup_failed` sentence, once per required lookup that
 # failed. `source` is the id the matching `sources_checked` row carries, so a caller can
 # find that row; `failure` is a fixed phrase per stable failure code, never prose read
@@ -436,6 +447,8 @@ TEMPLATES: Final[tuple[str, ...]] = (
     _CONTEXT_EVIDENCE_NOT_FOUND,
     _DEPENDENCIES_UNRECORDED,
     _CONTEXT_DEPENDENCIES_UNRECORDED,
+    _CONTEXT_WHEELS,
+    _CONTEXT_WHEELS_ONLY,
     _SOURCE_FAILED,
     _CONTEXT_LIFECYCLE_EOL_PUBLISHED,
     _CONTEXT_LIFECYCLE_EOL_UNPUBLISHED,
@@ -994,7 +1007,39 @@ def summarise_context(
         for limitation in outcome.limitations
     ):
         summary += _CONTEXT_DEPENDENCIES_UNRECORDED.format(target=render_target(target))
-    return summary + _withdrawn_sentences(outcome.notices, subject=target)
+    return (
+        summary
+        + _wheel_sentences(outcome.notices)
+        + _withdrawn_sentences(outcome.notices, subject=target)
+    )
+
+
+_WHEEL_TEMPLATES: Final[dict[NoticeCode, str]] = {
+    "wheels_built_for_cpython": _CONTEXT_WHEELS,
+    "wheels_built_for_cpython_only": _CONTEXT_WHEELS_ONLY,
+}
+
+
+def _wheel_sentences(notices: Iterable[Notice]) -> str:
+    """The CPython versions a release's wheels cover, from the notice's ``detail``."""
+    for notice in notices:
+        template = _WHEEL_TEMPLATES.get(notice.code)
+        if template is not None and notice.detail:
+            return template.format(versions=_render_cpython_versions(notice.detail))
+    return ""
+
+
+def _render_cpython_versions(detail: str) -> str:
+    """``3.9, 3.10, 3.12+`` -> ``3.9 and 3.10, plus 3.12 and later``."""
+    exact = [item for item in detail.split(", ") if not item.endswith("+")]
+    floors = [item[:-1] for item in detail.split(", ") if item.endswith("+")]
+    listed = (
+        f"{', '.join(exact[:-1])} and {exact[-1]}" if len(exact) > 1 else "".join(exact)
+    )
+    if not floors:
+        return listed
+    open_ended = f"{floors[0]} and later"
+    return f"{listed}, plus {open_ended}" if listed else open_ended
 
 
 def _context_summary(

@@ -137,7 +137,7 @@ from dependency_compat_mcp.domain.targets import (
     shares_runtime_name,
     version_of,
 )
-from dependency_compat_mcp.domain.wheels import fits_cpython
+from dependency_compat_mcp.domain.wheels import cpython_coverage, fits_cpython
 from dependency_compat_mcp.infra.cache import TtlCache
 from dependency_compat_mcp.infra.http import DEFAULT_REQUEST_BUDGET, HttpxJsonFetcher
 from dependency_compat_mcp.infra.singleflight import SingleFlight
@@ -893,6 +893,10 @@ class CompatibilityService:
                 constraints, side.document.bundled
             )
             evidence.extend(bundled_evidence)
+            wheel_notice, wheel_evidence = _wheel_coverage_notice(target, side.document)
+            if wheel_notice is not None:
+                state_notices.append(wheel_notice)
+                evidence.extend(wheel_evidence)
 
         outcome = build_context(
             ContextInput(
@@ -1318,6 +1322,50 @@ def _note_runtime_lookalike(verdict: Verdict, relation: ResolvedRelation) -> Ver
         notices=sorted_notices(
             (*verdict.notices, Notice(code="runtime_named_as_package"))
         ),
+    )
+
+
+def _wheel_coverage_notice(
+    target: Target, document: ReleaseDocument
+) -> tuple[Notice | None, tuple[Evidence, ...]]:
+    """Name the CPython versions a PyPI release's live wheels are built for.
+
+    ``requires_python`` says where a release may be installed; the wheels say where pip
+    can install it without a compiler. numpy 1.26.4 declares ``>=3.9`` and ships wheels for
+    3.9-3.12 only. The list goes in the notice's ``detail``; whether a source distribution
+    backs the other versions picks the code. Yanked wheels are left out: pip skips them
+    while any live file fits. A pure (``py3-none``) or wheel-less release gets nothing.
+    """
+    if not isinstance(target, PyPITarget) or not document.evidence:
+        return None, ()
+    coverage = cpython_coverage(document.wheel_tags)
+    if coverage is None:
+        return None, ()
+    template = document.evidence[0]
+    fallback = (
+        "other CPython versions build it from the source distribution."
+        if document.has_sdist
+        else "no source distribution is published for other CPython versions."
+    )
+    evidence = NarrativeEvidence(
+        id="pypi:wheels",
+        tier="A",
+        source_type="registry_metadata",
+        title=template.title,
+        url=template.url,
+        substantiates=(
+            f"The wheels {target.name} {target.version} publishes are built for CPython "
+            f"{coverage.render()}; {fallback}"
+        ),
+        provenance=template.provenance,
+    )
+    code: NoticeCode = (
+        "wheels_built_for_cpython"
+        if document.has_sdist
+        else "wheels_built_for_cpython_only"
+    )
+    return Notice(code=code, evidence_ids=(evidence.id,), detail=coverage.render()), (
+        evidence,
     )
 
 
