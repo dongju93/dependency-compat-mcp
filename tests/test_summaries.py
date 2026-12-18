@@ -80,6 +80,7 @@ EXPECTED_TEMPLATES: tuple[str, ...] = (
     "{declaring} excludes {declared_about} via {rule}, "
     "backed by {evidence_count} source(s).",
     " Declared range: {expression}.",
+    " Declared range: none, so any version satisfies it.",
     "No release was found for {declaring} or {declared_about}, "
     "so the pair was not evaluated.",
     "No release was found for {declaring}, so the pair was not evaluated.",
@@ -247,6 +248,17 @@ def test_each_distinct_range_is_quoted_once_and_narrative_evidence_never() -> No
     )
     assert summary.count("Declared range:") == 1
     assert summary.endswith(" Declared range: >=3.10.")
+
+
+def test_a_bare_requirement_is_described_rather_than_quoted_empty() -> None:
+    """zope.interface 7.1.1 declares `Requires-Dist: setuptools` with no specifier."""
+    summary = summarise_verdict(
+        Supported(verdict_evidence_ids=("ev-1",), notices=(), limitations=()),
+        DIST_RELATION,
+        evidence=(_range("ev-1", ""),),
+    )
+    assert summary.endswith(" Declared range: none, so any version satisfies it.")
+    assert "Declared range: ." not in summary
 
 
 def test_an_unknown_verdict_quotes_no_range() -> None:
@@ -470,6 +482,7 @@ def test_an_available_context_names_only_unconditional_runtime_ranges() -> None:
             expression='sys_platform == "win32"', decidability="environment_dependent"
         ),
     )
+    empty = replace(_constraint(), relation="supports", version_expression="")
     node = replace(
         _constraint(),
         relation="supports",
@@ -479,7 +492,14 @@ def test_an_available_context_names_only_unconditional_runtime_ranges() -> None:
     )
     summary = summarise_context(
         ContextAvailable(
-            constraints=(_constraint(), dependency, guarded, _constraint(), node),
+            constraints=(
+                _constraint(),
+                dependency,
+                guarded,
+                _constraint(),
+                empty,
+                node,
+            ),
             lifecycle=None,
             notices=(),
             limitations=(),
@@ -487,7 +507,7 @@ def test_an_available_context_names_only_unconditional_runtime_ranges() -> None:
         FRAMEWORK,
     )
     assert summary == (
-        "pypi:example-framework 5.2: 5 declared constraint(s) from registry metadata. "
+        "pypi:example-framework 5.2: 6 declared constraint(s) from registry metadata. "
         "It requires runtime:python >=3.10. "
         "It states support for runtime:node ^18.18.0 || >=20.9.0."
     )
