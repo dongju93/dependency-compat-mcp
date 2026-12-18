@@ -398,6 +398,14 @@ def test_a_marker_extras_cannot_read_is_left_guarded(expression: str) -> None:
             "extra_guarded",
             ("extra",),
         ),
+        ('platform_machine == ""', None, {"platform_machine": ""}, "always_true", ()),
+        (
+            'python_full_version >= "3.14"',
+            None,
+            {"python_full_version": "3.14.0+"},
+            "always_true",
+            (),
+        ),
         (
             'platform_release >= "5.10"',
             None,

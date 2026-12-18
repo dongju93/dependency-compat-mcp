@@ -646,3 +646,30 @@ def test_an_environment_outside_pypi_is_refused(
 
     assert caught.value.code == "environment_not_applicable"
     assert caught.value.field == "environment"
+
+
+def test_an_environment_takes_the_values_an_interpreter_really_reports() -> None:
+    """``platform.machine()`` can be empty, a non-tagged build reports ``3.14.0+`` and
+    macOS reports the whole kernel banner as ``platform_version``."""
+    banner = (
+        "Darwin Kernel Version 23.4.0: Fri Mar 15 00:10:42 PDT 2024; "
+        "root:xnu-10063.101.17~1/RELEASE_ARM64_T6000"
+    )
+    target = parse_target(
+        "pypi",
+        "pandas",
+        "2.2.3",
+        environment={
+            "platform_machine": "",
+            "python_full_version": "3.14.0+",
+            "platform_version": banner,
+        },
+    )
+
+    assert isinstance(target, PyPITarget)
+    assert dict(target.environment or ()) == {
+        "platform_machine": "",
+        "platform_version": banner,
+        "python_full_version": "3.14.0+",
+        "python_version": "3.14",
+    }

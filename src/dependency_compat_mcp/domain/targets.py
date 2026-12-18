@@ -77,6 +77,8 @@ MAX_NAMESPACE_LENGTH: Final = 32
 MAX_NAME_LENGTH: Final = 200
 MAX_VERSION_LENGTH: Final = 100
 MAX_EXTRAS: Final = 16
+# macOS reports platform_version as the whole kernel banner, past 100 characters.
+MAX_ENVIRONMENT_VALUE_LENGTH: Final = 256
 # Every PEP 508 environment variable except `extra`, which `extras` states instead.
 ENVIRONMENT_VARIABLES: Final[tuple[str, ...]] = (
     "implementation_name",
@@ -699,7 +701,12 @@ def parse_environment(raw: Mapping[str, str]) -> tuple[tuple[str, str], ...]:
                 f"{', '.join(ENVIRONMENT_VARIABLES)}.",
                 field="environment",
             )
-        _reject_untrimmed("environment", value, maximum=MAX_VERSION_LENGTH)
+        # platform.machine() and friends return "" when the interpreter cannot tell, and
+        # packaging compares that like any other string, so empty is a real value here.
+        if value:
+            _reject_untrimmed(
+                "environment", value, maximum=MAX_ENVIRONMENT_VALUE_LENGTH
+            )
         values[key] = value
     python_version = values.get("python_version")
     if python_version is not None and not _PYTHON_VERSION_RE.match(python_version):
@@ -711,8 +718,11 @@ def parse_environment(raw: Mapping[str, str]) -> tuple[tuple[str, str], ...]:
         )
     full = values.get("python_full_version")
     if full is not None:
+        # A non-tagged CPython build reports "3.14.0+"; packaging repairs that suffix to
+        # "+local" before it compares, so read the release the same way.
+        repaired = f"{full}local" if full.endswith("+") else full
         try:
-            release = Version(full).release
+            release = Version(repaired).release
         except InvalidVersion:
             raise InputError(
                 "version_syntax",
