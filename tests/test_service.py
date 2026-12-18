@@ -680,6 +680,62 @@ def test_an_aliased_copy_of_the_counterpart_is_noticed_beside_the_gate() -> None
     )
 
 
+def test_an_optional_peer_without_a_range_is_noticed_on_no_relationship() -> None:
+    """typescript-eslint 8.15.0 lists typescript in peerDependenciesMeta only."""
+    fetcher = FakeFetcher(
+        payloads={
+            npm_url("typescript-eslint", "8.15.0"): npm_manifest(
+                "typescript-eslint",
+                "8.15.0",
+                peer_dependencies={"eslint": "^8.57.0 || ^9.0.0"},
+                optional_peers=("typescript",),
+            ),
+            npm_url("typescript", "5.7.2"): npm_manifest("typescript", "5.7.2"),
+        }
+    )
+    result = _check(
+        build_service(fetcher),
+        ("npm", "typescript-eslint", "8.15.0"),
+        ("npm", "typescript", "5.7.2"),
+    )
+
+    assert result["verdict"] == "unknown"
+    assert result["reason"] == "no_declared_relationship"
+    (notice,) = result["notices"]
+    assert notice["code"] == "counterpart_optional_peer_without_range"
+    (evidence,) = result["evidence"]
+    assert evidence["id"] in notice["evidence_ids"]
+    assert "peerDependenciesMeta" in evidence["substantiates"]
+    assert result["summary"].endswith(
+        " npm:typescript-eslint 8.15.0 marks typescript as an optional peer in "
+        "peerDependenciesMeta but gives it no range in peerDependencies, so npm checks "
+        "no version of it."
+    )
+
+
+def test_a_ranged_declaration_leaves_no_optional_peer_notice() -> None:
+    """A real gate decides; the meta-only mention adds nothing to a decided verdict."""
+    fetcher = FakeFetcher(
+        payloads={
+            npm_url("typescript-eslint", "8.15.0"): npm_manifest(
+                "typescript-eslint",
+                "8.15.0",
+                dependencies={"typescript": ">=4.8.4 <5.8.0"},
+                optional_peers=("typescript",),
+            ),
+            npm_url("typescript", "5.7.2"): npm_manifest("typescript", "5.7.2"),
+        }
+    )
+    result = _check(
+        build_service(fetcher),
+        ("npm", "typescript-eslint", "8.15.0"),
+        ("npm", "typescript", "5.7.2"),
+    )
+
+    assert result["verdict"] == "supported"
+    assert result["notices"] == []
+
+
 def test_an_alias_alone_is_still_no_declared_relationship() -> None:
     fetcher = FakeFetcher(
         payloads={

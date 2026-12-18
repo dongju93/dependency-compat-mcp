@@ -44,6 +44,7 @@ __all__ = [
     "ReleaseDocument",
     "ReleaseLookup",
     "ReleaseNotFound",
+    "UnrangedOptionalPeer",
     "claim_declared_about",
     "evidence_index",
     "select_claims",
@@ -61,6 +62,20 @@ class AliasedDependency:
     alias: str
     package: CanonicalName
     expression: str
+    evidence: Evidence
+
+
+@dataclass(frozen=True, slots=True)
+class UnrangedOptionalPeer:
+    """An npm package named only in ``peerDependenciesMeta``, as an optional peer.
+
+    typescript-eslint 8.15.0 lists ``typescript`` there with ``optional: true`` and puts no
+    entry for it in ``peerDependencies``. npm builds peer edges from ``peerDependencies``
+    alone, so the name gates nothing; it is still the publisher saying the package works
+    with that peer, without saying which versions.
+    """
+
+    package: CanonicalName
     evidence: Evidence
 
 
@@ -99,6 +114,8 @@ class ReleaseDocument:
     # "npm:string-width@^4.2.0"`). They are not gates on the package's own name, so they
     # carry no claim; the evidence travels with them and is cited only when reported.
     aliases: tuple[AliasedDependency, ...] = ()
+    # npm only: optional peers named in `peerDependenciesMeta` with no range anywhere.
+    unranged_optional_peers: tuple[UnrangedOptionalPeer, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

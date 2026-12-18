@@ -263,6 +263,32 @@ def test_an_optional_peer_stays_a_gate_and_says_it_is_optional() -> None:
     assert evidence.substantiates.endswith(", marked optional in peerDependenciesMeta.")
 
 
+def test_an_optional_peer_without_a_range_is_kept_apart_from_the_gates() -> None:
+    """typescript-eslint names typescript only in peerDependenciesMeta."""
+    payload = load("npm_sample_package.json")["versions"]["4.19.2"]
+    payload["peerDependencies"] = {"sass": "^1.70.0"}
+    payload["peerDependenciesMeta"] = {
+        "sass": {"optional": True},
+        "typescript": {"optional": True},
+        "less": {"optional": "yes"},
+        "Not A Name": {"optional": True},
+    }
+    document = parse_manifest(npm_target(), payload, retrieved_at=RETRIEVED_AT)
+    assert isinstance(document, ReleaseDocument)
+
+    (peer,) = document.unranged_optional_peers
+    assert peer.package.value == "typescript"
+    assert peer.evidence.id == "npm:peerDependenciesMeta:typescript"
+    assert peer.evidence.substantiates.endswith(
+        'marks "typescript" optional in peerDependenciesMeta and gives it no range in '
+        "peerDependencies."
+    )
+    assert not any(
+        claim_evidence_id(claim).endswith(":typescript") for claim in document.claims
+    )
+    assert peer.evidence not in document.evidence
+
+
 def test_a_dependency_is_never_an_optional_peer() -> None:
     payload = load("npm_sample_package.json")["versions"]["4.19.2"]
     payload["dependencies"] = {"sass": "^1.70.0"}
