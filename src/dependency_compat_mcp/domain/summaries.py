@@ -37,6 +37,7 @@ from dependency_compat_mcp.domain.claims import (
 )
 from dependency_compat_mcp.domain.context import (
     ContextAvailable,
+    ContextConstraint,
     ContextOutcome,
     ContextUnknown,
     ReleaseLifecycle,
@@ -260,6 +261,12 @@ _REVERSED_SUFFIX: Final = (
 _CONTEXT_AVAILABLE: Final = (
     "{target}: {constraint_count} declared constraint(s) from registry metadata."
 )
+# Appended to an available context for each unconditional range on a runtime. "Which
+# Python/Node does this need" is the question most callers bring to this tool, and the
+# constraint count alone does not answer it. The range is quoted verbatim.
+_CONTEXT_RUNTIME_REQUIRES: Final = " It requires {runtime} {expression}."
+_CONTEXT_RUNTIME_SUPPORTS: Final = " It states support for {runtime} {expression}."
+_CONTEXT_RUNTIME_EXCLUDES: Final = " It excludes {runtime} {expression}."
 _CONTEXT_RELEASE_NOT_FOUND: Final = (
     "No release was found for {target}, so no compatibility context was collected."
 )
@@ -330,6 +337,9 @@ TEMPLATES: Final[tuple[str, ...]] = (
     _ADDITIONAL_CAUSES,
     _REVERSED_SUFFIX,
     _CONTEXT_AVAILABLE,
+    _CONTEXT_RUNTIME_REQUIRES,
+    _CONTEXT_RUNTIME_SUPPORTS,
+    _CONTEXT_RUNTIME_EXCLUDES,
     _CONTEXT_RELEASE_NOT_FOUND,
     _CONTEXT_LOOKUP_FAILED,
     _CONTEXT_EVIDENCE_NOT_FOUND,
@@ -703,6 +713,41 @@ def _lifecycle_summary(lifecycle: ReleaseLifecycle, rendered: str) -> str:
             assert_never(never)
 
 
+_RUNTIME_RANGE_TEMPLATES: Final[dict[str, str]] = {
+    "requires": _CONTEXT_RUNTIME_REQUIRES,
+    "supports": _CONTEXT_RUNTIME_SUPPORTS,
+    "excludes": _CONTEXT_RUNTIME_EXCLUDES,
+}
+
+
+def _runtime_range_sentences(constraints: Iterable[ContextConstraint]) -> str:
+    """One sentence per distinct unconditional range a release declares on a runtime.
+
+    A conditional one (``python_version < "3.11"`` on a dependency) is about the dependency,
+    never the runtime itself, and an environment-guarded runtime range would need the
+    caller's environment to read, so both stay in ``constraints`` only.
+    """
+    seen: set[tuple[str, str, str]] = set()
+    sentences = ""
+    for constraint in constraints:
+        counterpart = constraint.counterpart
+        if counterpart.namespace != "runtime" or constraint.condition is not None:
+            continue
+        key = (
+            constraint.relation,
+            str(counterpart.name),
+            constraint.version_expression,
+        )
+        if key in seen:
+            continue
+        seen.add(key)
+        sentences += _RUNTIME_RANGE_TEMPLATES[constraint.relation].format(
+            runtime=f"runtime:{counterpart.name}",
+            expression=constraint.version_expression,
+        )
+    return sentences
+
+
 def summarise_context(
     outcome: ContextOutcome, target: Target, *, sources: Iterable[SourceCheck] = ()
 ) -> str:
@@ -729,7 +774,7 @@ def _context_summary(
             if constraints:
                 return _CONTEXT_AVAILABLE.format(
                     target=rendered, constraint_count=len(constraints)
-                )
+                ) + _runtime_range_sentences(constraints)
             if lifecycle is None:  # pragma: no cover - forbidden by ContextAvailable
                 raise InvariantViolation(
                     "an available context must carry a constraint or a lifecycle"

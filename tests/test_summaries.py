@@ -6,6 +6,7 @@ is asserted to be one of those templates instantiated. Adding or reshaping a sen
 therefore fails this test until a human agrees to the new wording.
 """
 
+from dataclasses import replace
 from datetime import UTC, datetime
 
 import pytest
@@ -16,6 +17,7 @@ from dependency_compat_mcp.domain.claims import (
     EolUnavailable,
     EolUnpublished,
     Fetched,
+    MarkerCondition,
     NarrativeEvidence,
     ReleaseFacts,
     SourceCheck,
@@ -134,6 +136,9 @@ EXPECTED_TEMPLATES: tuple[str, ...] = (
     " {additional_count} further cause(s) are listed in decision_causes.",
     " The arguments were read in reverse: the declaration comes from {declaring}.",
     "{target}: {constraint_count} declared constraint(s) from registry metadata.",
+    " It requires {runtime} {expression}.",
+    " It states support for {runtime} {expression}.",
+    " It excludes {runtime} {expression}.",
     "No release was found for {target}, so no compatibility context was collected.",
     "A required source for {target} could not be read, "
     "so no compatibility context was collected.",
@@ -446,7 +451,45 @@ def test_an_available_context_counts_the_constraints_it_carries() -> None:
         FRAMEWORK,
     )
     assert summary == (
-        "pypi:example-framework 5.2: 1 declared constraint(s) from registry metadata."
+        "pypi:example-framework 5.2: 1 declared constraint(s) from registry metadata. "
+        "It requires runtime:python >=3.10."
+    )
+
+
+def test_an_available_context_names_only_unconditional_runtime_ranges() -> None:
+    """A dependency's range or a marker-guarded one stays in the constraint list."""
+    dependency = replace(
+        _constraint(),
+        counterpart=TargetId.of(parse_target("pypi", "asgiref", "3.8.1")),
+        version_expression=">=3.8.1",
+    )
+    guarded = replace(
+        _constraint(),
+        version_expression="<3.13",
+        condition=MarkerCondition(
+            expression='sys_platform == "win32"', decidability="environment_dependent"
+        ),
+    )
+    node = replace(
+        _constraint(),
+        relation="supports",
+        counterpart=TargetId.of(parse_target("runtime", "node", "20.0.0")),
+        version_expression="^18.18.0 || >=20.9.0",
+        version_scheme="semver",
+    )
+    summary = summarise_context(
+        ContextAvailable(
+            constraints=(_constraint(), dependency, guarded, _constraint(), node),
+            lifecycle=None,
+            notices=(),
+            limitations=(),
+        ),
+        FRAMEWORK,
+    )
+    assert summary == (
+        "pypi:example-framework 5.2: 5 declared constraint(s) from registry metadata. "
+        "It requires runtime:python >=3.10. "
+        "It states support for runtime:node ^18.18.0 || >=20.9.0."
     )
 
 
