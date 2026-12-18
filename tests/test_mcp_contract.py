@@ -601,6 +601,23 @@ async def test_every_diagnostic_array_is_present_even_when_empty(
             "a non-canonical version the server refuses to rewrite",
             id="non-canonical-version",
         ),
+        pytest.param(
+            {
+                "subject": {
+                    "namespace": "pypi",
+                    "name": "django",
+                    "version": "5.2",
+                    "environment": {"python_version": "3.12"},
+                },
+                "counterpart": {
+                    "namespace": "runtime",
+                    "name": "python",
+                    "version": "3.13.0",
+                },
+            },
+            "an environment that names another Python than the runtime",
+            id="environment-contradicts-runtime",
+        ),
     ],
 )
 async def test_contract_violations_are_tool_errors_not_unknown_verdicts(

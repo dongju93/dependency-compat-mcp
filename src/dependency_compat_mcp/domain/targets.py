@@ -52,6 +52,7 @@ __all__ = [
     "TargetClass",
     "TargetId",
     "VersionScheme",
+    "check_pair",
     "classify",
     "name_of",
     "namespace_of",
@@ -740,6 +741,54 @@ def parse_environment(raw: Mapping[str, str]) -> tuple[tuple[str, str], ...]:
                 field="environment",
             )
     return tuple(sorted(values.items()))
+
+
+def _three_part(release: tuple[int, ...]) -> str:
+    return ".".join(str(part) for part in (*release, 0, 0)[:3])
+
+
+def check_pair(subject: Target, counterpart: Target) -> None:
+    """Refuse a PyPI install environment that contradicts the Python runtime beside it.
+
+    In ``pypi`` x ``runtime:python`` the runtime *is* the interpreter. An environment that
+    names another Python line or release, or another implementation (``runtime:python``
+    releases are CPython's), describes a different install, and answering one of the two
+    would quietly drop the other. Agreeing or unstated values pass. The full version is
+    compared as pip compares it, by its three-part release.
+    """
+    for package, other in ((subject, counterpart), (counterpart, subject)):
+        if not (
+            isinstance(package, PyPITarget)
+            and package.environment
+            and isinstance(other, PythonRuntimeTarget)
+        ):
+            continue
+        values = dict(package.environment)
+        runtime = other.version.parsed.release
+        conflicts: list[str] = []
+        line = values.get("python_version")
+        if line is not None and line != ".".join(str(p) for p in (*runtime, 0)[:2]):
+            conflicts.append(f"python_version {line!r}")
+        full = values.get("python_full_version")
+        if full is not None:
+            # parse_environment has already checked that it parses.
+            stated = Version(f"{full}local" if full.endswith("+") else full).release
+            if _three_part(stated) != _three_part(runtime):
+                conflicts.append(f"python_full_version {full!r}")
+        for key, cpython in (
+            ("implementation_name", "cpython"),
+            ("platform_python_implementation", "CPython"),
+        ):
+            if values.get(key, cpython) != cpython:
+                conflicts.append(f"{key} {values[key]!r}")
+        if conflicts:
+            raise InputError(
+                "environment_inconsistent",
+                f"environment states {', '.join(conflicts)}, but the other argument is "
+                f"runtime:python {other.version.raw}, which is the interpreter here "
+                "(CPython). Drop those keys or make them match the runtime.",
+                field="environment",
+            )
 
 
 def parse_target(
