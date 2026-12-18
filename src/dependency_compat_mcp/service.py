@@ -1428,12 +1428,21 @@ def _claim_to_constraint(
             extra_guarded = (
                 condition is not None and condition.decidability == "extra_guarded"
             )
-            explanation = (
-                "Declared as an optional peer by the release metadata: npm does not "
-                "install it, but an installed copy must satisfy this range."
-                if claim.optional_peer
-                else "Declared as a required constraint by the release metadata."
-            )
+            if claim.optional_peer:
+                explanation = (
+                    "Declared as an optional peer by the release metadata: npm does "
+                    "not install it, but an installed copy must satisfy this range."
+                )
+            elif claim.optional_dependency:
+                explanation = (
+                    "Declared as an optional dependency by the release metadata: npm "
+                    "skips it where it cannot be installed, but a copy it installs "
+                    "satisfies this range."
+                )
+            else:
+                explanation = (
+                    "Declared as a required constraint by the release metadata."
+                )
             if condition is not None:
                 explanation += f" Conditional on: {condition.expression}"
             return (
