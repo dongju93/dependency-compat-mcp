@@ -28,6 +28,7 @@ from dependency_compat_mcp.domain.targets import (
     RuntimeClass,
     SemverVersion,
     Target,
+    check_pair,
     classify,
     name_of,
     namespace_of,
@@ -673,3 +674,53 @@ def test_an_environment_takes_the_values_an_interpreter_really_reports() -> None
         "python_full_version": "3.14.0+",
         "python_version": "3.14",
     }
+
+
+@pytest.mark.parametrize(
+    ("environment", "fragment"),
+    [
+        ({"python_version": "3.12"}, "python_version '3.12'"),
+        ({"python_full_version": "3.13.1"}, "python_full_version '3.13.1'"),
+        ({"implementation_name": "pypy"}, "implementation_name 'pypy'"),
+        (
+            {"platform_python_implementation": "PyPy"},
+            "platform_python_implementation 'PyPy'",
+        ),
+    ],
+)
+def test_an_environment_that_contradicts_the_python_runtime_is_refused(
+    environment: dict[str, str], fragment: str
+) -> None:
+    package = parse_target("pypi", "django", "5.2", environment=environment)
+    runtime = parse_target("runtime", "python", "3.13.0")
+
+    for pair in ((package, runtime), (runtime, package)):
+        with pytest.raises(InputError) as caught:
+            check_pair(*pair)
+        assert caught.value.code == "environment_inconsistent"
+        assert caught.value.field == "environment"
+        assert fragment in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "environment",
+    [
+        None,
+        {},
+        {"python_full_version": "3.13.0", "sys_platform": "linux"},
+        {"python_full_version": "3.13.0+", "implementation_name": "cpython"},
+        {"python_version": "3.13", "platform_python_implementation": "CPython"},
+    ],
+)
+def test_an_environment_that_agrees_with_the_python_runtime_passes(
+    environment: dict[str, str] | None,
+) -> None:
+    check_pair(
+        parse_target("pypi", "django", "5.2", environment=environment),
+        parse_target("runtime", "python", "3.13.0"),
+    )
+    # Two packages share one environment; nothing to compare it with there.
+    check_pair(
+        parse_target("pypi", "django", "5.2", environment={"python_version": "3.8"}),
+        parse_target("pypi", "asgiref", "3.8.1"),
+    )

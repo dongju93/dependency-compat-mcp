@@ -59,6 +59,7 @@ from dependency_compat_mcp.descriptions import (
     SERVER_INSTRUCTIONS,
 )
 from dependency_compat_mcp.domain.errors import InputError, InvariantViolation
+from dependency_compat_mcp.domain.targets import check_pair
 from dependency_compat_mcp.service import CompatibilityService
 
 __all__ = [
@@ -401,6 +402,7 @@ def build_server(service: CompatibilityService) -> MCPServer:
         with _as_tool_error():
             parsed_subject = subject.parse()
             parsed_counterpart = counterpart.parse()
+            check_pair(parsed_subject, parsed_counterpart)
             return await service.check_compatibility(parsed_subject, parsed_counterpart)
 
     @server.tool(
