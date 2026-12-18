@@ -209,6 +209,8 @@ _CAUSE_ORDER: Final[dict[CauseKind, int]] = {
     kind: index for index, kind in enumerate(CAUSE_KINDS)
 }
 
+_GUARD_ORDER: Final[dict[GuardKind, int]] = {"environment_marker": 0, "extra_marker": 1}
+
 
 @dataclass(frozen=True, slots=True)
 class ClaimGuard:
@@ -351,8 +353,19 @@ def sorted_causes(causes: Iterable[DecisionCause]) -> tuple[DecisionCause, ...]:
             if identifier not in seen:
                 seen.append(identifier)
 
-    def order(identity: tuple[CauseKind, str]) -> tuple[int, str]:
-        return (_CAUSE_ORDER[identity[0]], identity[1])
+    def order(identity: tuple[CauseKind, str]) -> tuple[int, int, str]:
+        # Among conditional claims, an environment marker comes before an extra. It can
+        # apply to a plain install, while an extra applies only when the caller opts into
+        # it, so leading with whichever extra sorts first alphabetically (sqlalchemy's
+        # `extra == "aiomysql"` ahead of its platform marker for greenlet) would open the
+        # summary on the least likely reading.
+        cause = merged[identity]
+        guard_rank = (
+            _GUARD_ORDER[cause.condition.kind]
+            if isinstance(cause, ConditionalClaim)
+            else 0
+        )
+        return (_CAUSE_ORDER[identity[0]], guard_rank, identity[1])
 
     return tuple(
         _with_evidence(merged[identity], tuple(evidence[identity]))
