@@ -834,6 +834,40 @@ def test_a_bundled_counterpart_is_noticed_beside_the_verdict() -> None:
     )
 
 
+def test_context_marks_a_requirement_the_release_bundles() -> None:
+    """npm 10.9.0 requires semver ^7.6.3 but installs the copy in its own tarball."""
+    fetcher = FakeFetcher(
+        payloads={
+            npm_url("npm", "10.9.0"): {
+                **npm_manifest(
+                    "npm",
+                    "10.9.0",
+                    dependencies={"semver": "^7.6.3", "abbrev": "^3.0.0"},
+                ),
+                "bundleDependencies": ["semver"],
+            },
+        }
+    )
+    result = _context(build_service(fetcher), ("npm", "npm", "10.9.0"))
+
+    by_name = {c["counterpart"]["name"]: c for c in result["constraints"]}
+    semver, abbrev = by_name["semver"], by_name["abbrev"]
+    assert semver["version_expression"] == "^7.6.3"
+    assert semver["explanation"].endswith(
+        " The release also ships its own copy in its tarball (bundleDependencies), so "
+        "npm installs that copy rather than resolving this range against the registry."
+    )
+    evidence = {e["id"]: e for e in result["evidence"]}
+    (bundled,) = [
+        evidence[i]
+        for i in semver["evidence_ids"]
+        if "bundleDependencies" in evidence[i]["substantiates"]
+    ]
+    assert 'lists "semver" in bundleDependencies' in bundled["substantiates"]
+    assert "bundleDependencies" not in abbrev["explanation"]
+    assert len(abbrev["evidence_ids"]) == 1
+
+
 def test_an_alias_alone_is_still_no_declared_relationship() -> None:
     fetcher = FakeFetcher(
         payloads={

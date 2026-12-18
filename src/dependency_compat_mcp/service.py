@@ -36,6 +36,7 @@ from dependency_compat_mcp.adapters.npm import (
     PublishTimesLookup,
 )
 from dependency_compat_mcp.adapters.protocol import (
+    BundledDependency,
     LatestRelease,
     LatestReleaseFailed,
     LatestReleaseLookup,
@@ -832,6 +833,10 @@ class CompatibilityService:
                 extra_guarded = extra_guarded or guards[1]
                 if constraint is not None:
                     constraints.append(constraint)
+            constraints, bundled_evidence = _mark_bundled(
+                constraints, side.document.bundled
+            )
+            evidence.extend(bundled_evidence)
 
         outcome = build_context(
             ContextInput(
@@ -1665,6 +1670,45 @@ def _lifecycle_of(target: Target, side: _Collected) -> ReleaseLifecycle | None:
             )
         case _:
             assert_never(target)
+
+
+def _mark_bundled(
+    constraints: list[ContextConstraint], bundled: tuple[BundledDependency, ...]
+) -> tuple[list[ContextConstraint], tuple[Evidence, ...]]:
+    """Point out the requirements the release satisfies with a copy in its own tarball.
+
+    npm 10.9.0 requires ``semver ^7.6.3`` and also bundles semver, so installing npm
+    unpacks the bundled copy and never resolves that range against the registry. The
+    range is still the publisher's statement and stays as given; the explanation and the
+    ``bundleDependencies`` evidence tell a caller comparing a semver release against it
+    that npm will not be the one to install that release.
+    """
+    by_name = {item.package: item.evidence for item in bundled}
+    if not by_name:
+        return constraints, ()
+    marked: list[ContextConstraint] = []
+    cited: dict[EvidenceId, Evidence] = {}
+    for constraint in constraints:
+        copy = by_name.get(constraint.counterpart.name)
+        if (
+            copy is None
+            or constraint.relation != "requires"
+            or constraint.counterpart.namespace != "npm"
+        ):
+            marked.append(constraint)
+            continue
+        cited[copy.id] = copy
+        marked.append(
+            replace(
+                constraint,
+                explanation=constraint.explanation
+                + " The release also ships its own copy in its tarball "
+                "(bundleDependencies), so npm installs that copy rather than "
+                "resolving this range against the registry.",
+                evidence_ids=(*constraint.evidence_ids, copy.id),
+            )
+        )
+    return marked, tuple(cited.values())
 
 
 def _claim_to_constraint(
