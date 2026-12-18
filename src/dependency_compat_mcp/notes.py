@@ -61,6 +61,7 @@ __all__ = [
     "NODE_RUNTIME",
     "annotate",
     "looks_for_reverse_declaration",
+    "requires_python_notice",
     "wheel_coverage_notice",
 ]
 
@@ -121,6 +122,95 @@ def _wheels_evidence(
         substantiates=substantiates,
         provenance=Fetched(retrieved_at=document.files_retrieved_at),
     )
+
+
+_REQUIRES_PYTHON_ID: Final[EvidenceId] = "pypi:requires_python"
+
+
+def _excluding_requires_python(
+    document: ReleaseDocument | None, environment: tuple[tuple[str, str], ...] | None
+) -> tuple[str, Evidence] | None:
+    """The release's Requires-Python and its evidence, when it rules out the stated
+    interpreter. pip checks that field before anything else, so such a release is not
+    installed in that environment whatever its dependencies say."""
+    if document is None or not environment:
+        return None
+    gate = next(
+        (
+            claim
+            for claim in document.claims
+            if isinstance(claim, InstallationGate)
+            and claim.evidence_id == _REQUIRES_PYTHON_ID
+        ),
+        None,
+    )
+    if gate is None or not versions.excludes_stated_python(
+        gate.expression, dict(environment)
+    ):
+        return None
+    evidence = next(
+        (item for item in document.evidence if item.id == _REQUIRES_PYTHON_ID), None
+    )
+    if evidence is None:
+        return None
+    return gate.expression, evidence
+
+
+def requires_python_notice(target: Target, document: ReleaseDocument) -> Notice | None:
+    """For ``get_compatibility_context``: the release's own Requires-Python excludes the
+    interpreter its stated environment names. The evidence is already in the document."""
+    if not isinstance(target, PyPITarget):
+        return None
+    found = _excluding_requires_python(document, target.environment)
+    if found is None:
+        return None
+    expression, evidence = found
+    return Notice(
+        code="requires_python_excludes_environment",
+        evidence_ids=(evidence.id,),
+        detail=expression,
+    )
+
+
+def _note_requires_python_environment(
+    verdict: Verdict,
+    relation: ResolvedRelation,
+    declaring: ReleaseDocument | None,
+    declared: ReleaseDocument | None,
+) -> tuple[Verdict, tuple[Evidence, ...]]:
+    """Say so when a release's Requires-Python rules out the stated interpreter.
+
+    black 24.10.0 declares ``Requires-Python: >=3.9``; asked with
+    ``{"python_version": "3.8"}``, its requirement on tomli is answered, but pip would
+    never install black there. The same holds for the counterpart: pandas 2.2.3 with
+    numpy 2.2.0 on 3.9 is ``supported`` by pandas's range, yet numpy 2.2.0 requires
+    ``>=3.10``. Only PyPI pairs read it; against a Python runtime the runtime is the
+    interpreter and Requires-Python is the very gate being judged.
+    """
+    subject = relation.declaring
+    if not isinstance(subject, PyPITarget) or not isinstance(
+        relation.declared_about, PyPITarget
+    ):
+        return verdict, ()
+    added: list[Evidence] = []
+    for code, document, renamed in (
+        ("subject_requires_python_excludes_environment", declaring, False),
+        ("counterpart_requires_python_excludes_environment", declared, True),
+    ):
+        found = _excluding_requires_python(document, subject.environment)
+        if found is None:
+            continue
+        expression, evidence = found
+        if renamed:
+            # Both documents name the field `pypi:requires_python`; the catalogue needs
+            # one id per entry, so the counterpart's copy is renamed.
+            evidence = replace(evidence, id=f"{_REQUIRES_PYTHON_ID}:counterpart")
+            added.append(evidence)
+        verdict = _with_notice(
+            verdict,
+            Notice(code=code, evidence_ids=(evidence.id,), detail=expression),
+        )
+    return verdict, tuple(added)
 
 
 def wheel_coverage_notice(
@@ -820,6 +910,9 @@ def annotate(
     verdict = _note_resolution_conflict(verdict, relation, declaring)
     verdict = _note_pip_skip(verdict, relation, declaring)
     verdict, platform_evidence = _note_platform_restriction(verdict, declared)
+    verdict, python_evidence = _note_requires_python_environment(
+        verdict, relation, declaring, declared
+    )
     return verdict, (
         *reverse_evidence,
         *wheel_evidence,
@@ -828,4 +921,5 @@ def annotate(
         *dev_evidence,
         *bundled_evidence,
         *platform_evidence,
+        *python_evidence,
     )

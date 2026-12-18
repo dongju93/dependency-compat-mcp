@@ -96,6 +96,9 @@ type NoticeCode = Literal[
     "counterpart_peer_conflict",
     "counterpart_resolution_conflict",
     "pip_skips_release",
+    "requires_python_excludes_environment",
+    "subject_requires_python_excludes_environment",
+    "counterpart_requires_python_excludes_environment",
     "counterpart_platform_restricted",
     "engines_node_mismatch",
     "engines_node_undeclared",
@@ -137,6 +140,9 @@ NOTICE_CODES: Final[tuple[NoticeCode, ...]] = (
     "counterpart_peer_conflict",
     "counterpart_resolution_conflict",
     "pip_skips_release",
+    "requires_python_excludes_environment",
+    "subject_requires_python_excludes_environment",
+    "counterpart_requires_python_excludes_environment",
     "counterpart_platform_restricted",
     "engines_node_mismatch",
     "engines_node_undeclared",
@@ -188,6 +194,7 @@ _WHEEL_COVERAGE: Final = (
     "the CPython versions the release's wheels are built for, as '3.9, 3.10, 3.12+' "
     "(a trailing '+' covers that version and every later one)"
 )
+_REQUIRES_PYTHON: Final = "the release's Requires-Python, verbatim"
 _PLATFORM: Final = (
     "the npm os, cpu and libc fields that restrict the release, as 'os: darwin; cpu: "
     "x64, arm64'"
@@ -213,6 +220,9 @@ NOTICE_DETAILS: Final[dict[NoticeCode, str]] = {
     "counterpart_environment_excluded": (
         "the environment marker of the declaring release's requirement, verbatim"
     ),
+    "requires_python_excludes_environment": _REQUIRES_PYTHON,
+    "subject_requires_python_excludes_environment": _REQUIRES_PYTHON,
+    "counterpart_requires_python_excludes_environment": _REQUIRES_PYTHON,
     "subject_package_not_found": _LOWERCASE,
     "counterpart_package_not_found": _LOWERCASE,
     "subject_version_not_found": _LATEST,

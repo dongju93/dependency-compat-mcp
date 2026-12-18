@@ -4475,3 +4475,96 @@ def test_context_reads_marked_constraints_with_the_stated_environment() -> None:
         "expression": 'python_version < "3.11"',
         "holds": False,
     }
+
+
+def _python_service() -> CompatibilityService:
+    return build_service(
+        FakeFetcher(
+            payloads={
+                pypi_url("app", "1.0"): pypi_release(
+                    "app", "1.0", requires_python=">=3.9", requires_dist=["lib>=2"]
+                ),
+                pypi_url("lib", "2.2"): pypi_release(
+                    "lib", "2.2", requires_python=">=3.10", requires_dist=[]
+                ),
+            }
+        )
+    )
+
+
+def _python_check(
+    service: CompatibilityService, environment: dict[str, str] | None
+) -> dict[str, Any]:
+    return asyncio.run(
+        service.check_compatibility(
+            parse_target("pypi", "app", "1.0", None, environment),
+            parse_target("pypi", "lib", "2.2"),
+        )
+    ).model_dump(mode="json")
+
+
+def test_a_counterpart_whose_requires_python_excludes_the_environment_is_named() -> (
+    None
+):
+    result = _python_check(_python_service(), {"python_version": "3.9"})
+
+    assert result["verdict"] == "supported"
+    (notice,) = result["notices"]
+    assert notice["code"] == "counterpart_requires_python_excludes_environment"
+    assert notice["detail"] == ">=3.10"
+    (cited,) = [
+        item for item in result["evidence"] if item["id"] in notice["evidence_ids"]
+    ]
+    assert "lib 2.2 declares Requires-Python >=3.10" in cited["substantiates"]
+    assert result["summary"].endswith(
+        " pypi:lib 2.2's Requires-Python >=3.10 excludes the stated Python 3.9, so pip "
+        "does not install pypi:lib 2.2 in that environment."
+    )
+
+
+def test_a_subject_whose_requires_python_excludes_the_environment_is_named() -> None:
+    result = _python_check(_python_service(), {"python_full_version": "3.8.18"})
+
+    codes = [notice["code"] for notice in result["notices"]]
+    assert codes == [
+        "subject_requires_python_excludes_environment",
+        "counterpart_requires_python_excludes_environment",
+    ]
+    ids = {item["id"] for item in result["evidence"]}
+    assert all(set(notice["evidence_ids"]) <= ids for notice in result["notices"])
+    assert len({tuple(notice["evidence_ids"]) for notice in result["notices"]}) == 2
+    assert (
+        "pypi:app 1.0's Requires-Python >=3.9 excludes the stated Python "
+        in (result["summary"])
+    )
+
+
+@pytest.mark.parametrize(
+    "environment", [None, {}, {"python_version": "3.12"}, {"sys_platform": "linux"}]
+)
+def test_no_requires_python_notice_without_an_excluded_interpreter(
+    environment: dict[str, str] | None,
+) -> None:
+    result = _python_check(_python_service(), environment)
+
+    assert result["verdict"] == "supported"
+    assert result["notices"] == []
+
+
+def test_context_names_a_requires_python_that_excludes_the_environment() -> None:
+    result = asyncio.run(
+        _python_service().get_compatibility_context(
+            parse_target("pypi", "lib", "2.2", None, {"python_version": "3.9"})
+        )
+    ).model_dump(mode="json")
+
+    (notice,) = [
+        notice
+        for notice in result["notices"]
+        if notice["code"] == "requires_python_excludes_environment"
+    ]
+    assert notice["detail"] == ">=3.10"
+    assert result["summary"].endswith(
+        " Its Requires-Python >=3.10 excludes the stated Python 3.9, so pip does not "
+        "install it in that environment."
+    )

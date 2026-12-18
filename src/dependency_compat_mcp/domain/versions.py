@@ -10,7 +10,7 @@ questions about a gate (03 step 5): is the upper bound closed, and where does th
 bound sit? Both are answered structurally, from the parsed range, not by string matching.
 """
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Final, Literal, assert_never
 
@@ -33,6 +33,7 @@ __all__ = [
     "any_newer_semver",
     "bounded_above",
     "excluded_only_as_prerelease",
+    "excludes_stated_python",
     "lower_bound",
     "parse_expression",
     "parse_semver_range",
@@ -140,6 +141,55 @@ def admits(
             return bool(nodesemver.satisfies(raw, expression, loose=False))
         case _:
             return None
+
+
+def excludes_stated_python(
+    requires_python: str, environment: Mapping[str, str]
+) -> bool | None:
+    """Does ``Requires-Python`` rule out the interpreter an install environment states?
+
+    pip compares the field with the running interpreter's full version, so a stated
+    ``python_full_version`` answers exactly (``3.14.0+`` read as packaging reads it). A
+    ``python_version`` alone names a line, ``3.12``, and answers only when every clause
+    treats the whole line alike: ``>=3.10,<3.13`` does, ``>3.12`` (admits 3.12.1, not
+    3.12.0) and ``!=3.12.1`` do not. ``None`` when nothing is stated, the field does
+    not parse, or the line is split.
+    """
+    specifier = parse_specifier_set(requires_python)
+    if specifier is None:
+        return None
+    full = environment.get("python_full_version")
+    if full is not None:
+        try:
+            interpreter = Version(f"{full}local" if full.endswith("+") else full)
+        except InvalidVersion:
+            return None
+        return not specifier.contains(interpreter, prereleases=True)
+    line = environment.get("python_version")
+    if line is None:
+        return None
+    try:
+        major, minor = (int(part) for part in line.split("."))
+    except ValueError:
+        return None
+    for clause in specifier:
+        if clause.operator == "===":
+            return None
+        wildcard = clause.version.endswith(".*")
+        try:
+            bound = Version(clause.version.removesuffix(".*"))
+        except InvalidVersion:
+            return None
+        if (*bound.release, 0)[:2] != (major, minor):
+            continue
+        # Within the line, only a two-part `>=`, `<` or `~=` and a `.*` wildcard draw
+        # the same line for every patch release; anything else splits it.
+        uniform = wildcard or (
+            len(bound.release) == 2 and clause.operator in (">=", "<", "~=")
+        )
+        if not uniform:
+            return None
+    return not specifier.contains(Version(f"{major}.{minor}.0"), prereleases=True)
 
 
 def rejecting_clauses(
