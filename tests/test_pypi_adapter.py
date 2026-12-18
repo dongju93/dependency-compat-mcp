@@ -643,3 +643,7 @@ def test_yanked_files_are_not_counted_as_installable() -> None:
     )
     assert document.wheel_tags == (WheelTag("cp312", "cp312"),)
     assert document.has_sdist is False
+    # Kept apart rather than dropped: an exact pin still installs a yanked file when every
+    # file that fits the interpreter is yanked.
+    assert document.yanked_wheel_tags == (WheelTag("cp313", "cp313"),)
+    assert document.has_yanked_sdist is True

@@ -71,6 +71,10 @@ class ReleaseDocument:
     # source distribution is. Empty for a registry that ships no built files.
     wheel_tags: tuple[WheelTag, ...] = ()
     has_sdist: bool = False
+    # The same for yanked files. pip skips them, except for an exact pin when every file
+    # that fits the interpreter is yanked - which is the question this service answers.
+    yanked_wheel_tags: tuple[WheelTag, ...] = ()
+    has_yanked_sdist: bool = False
 
 
 @dataclass(frozen=True, slots=True)

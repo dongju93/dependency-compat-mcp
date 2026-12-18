@@ -220,6 +220,80 @@ def test_no_wheel_and_no_sdist_means_nothing_to_install() -> None:
     assert "pip cannot install it there" in result["summary"]
 
 
+def _yank(payload: dict[str, Any], *filenames: str) -> dict[str, Any]:
+    for entry in payload["urls"]:
+        if entry.get("filename") in filenames:
+            entry["yanked"] = True
+    return payload
+
+
+def _check_pkg_on_3_13(payload: dict[str, Any]) -> dict[str, Any]:
+    fetcher = FakeFetcher(payloads={pypi_url("pkg", "1.0"): payload})
+    return _check(
+        build_service(fetcher), ("pypi", "pkg", "1.0"), ("runtime", "python", "3.13.0")
+    )
+
+
+def test_a_yanked_wheel_that_fits_still_installs_on_an_exact_pin() -> None:
+    """pip uses yanked files for `==1.0` when every file that fits is yanked."""
+    payload = pypi_release(
+        "pkg",
+        "1.0",
+        requires_python=">=3.9,<3.14",
+        files=(
+            ("pkg-1.0-cp312-cp312-win_amd64.whl", "bdist_wheel"),
+            ("pkg-1.0-cp313-cp313-win_amd64.whl", "bdist_wheel"),
+        ),
+    )
+    result = _check_pkg_on_3_13(_yank(payload, "pkg-1.0-cp313-cp313-win_amd64.whl"))
+
+    assert result["verdict"] == "supported"
+    assert result["notices"] == []
+
+
+def test_a_live_sdist_outranks_a_yanked_wheel() -> None:
+    """With a live sdist, not every fitting file is yanked, so pip builds from source."""
+    payload = pypi_release(
+        "pkg",
+        "1.0",
+        requires_python=">=3.9,<3.14",
+        files=(
+            ("pkg-1.0-cp313-cp313-win_amd64.whl", "bdist_wheel"),
+            ("pkg-1.0.tar.gz", "sdist"),
+        ),
+    )
+    result = _check_pkg_on_3_13(_yank(payload, "pkg-1.0-cp313-cp313-win_amd64.whl"))
+
+    assert [n["code"] for n in result["notices"]] == ["no_wheel_for_runtime"]
+
+
+def test_a_yanked_sdist_is_still_a_source_to_build_from() -> None:
+    payload = pypi_release(
+        "pkg",
+        "1.0",
+        requires_python=">=3.9,<3.14",
+        files=(
+            ("pkg-1.0-cp312-cp312-win_amd64.whl", "bdist_wheel"),
+            ("pkg-1.0.tar.gz", "sdist"),
+        ),
+    )
+    result = _check_pkg_on_3_13(_yank(payload, "pkg-1.0.tar.gz"))
+
+    assert [n["code"] for n in result["notices"]] == ["no_wheel_for_runtime"]
+
+
+def test_a_debug_abi_wheel_is_no_wheel_for_the_default_build() -> None:
+    payload = pypi_release(
+        "pkg",
+        "1.0",
+        requires_python=">=3.9,<3.14",
+        files=(("pkg-1.0-cp313-cp313d-win_amd64.whl", "bdist_wheel"),),
+    )
+    result = _check_pkg_on_3_13(payload)
+
+    assert [n["code"] for n in result["notices"]] == ["no_distribution_for_runtime"]
+
+
 @pytest.mark.parametrize(
     "files",
     [

@@ -1115,6 +1115,11 @@ def _note_wheel_coverage(
     a missing or unreadable release leaves nothing to add them to. A
     release that ships no wheel at all (a pure source release) is left alone: building
     from source is then its only path on every version, not a gap at this one.
+
+    Yanked files follow pip's rule for an exact pin: they are skipped while any file that
+    fits the interpreter is not yanked, and used when every such file is. So a live source
+    distribution outranks a yanked wheel, and a yanked wheel that fits is still installable
+    when nothing live fits.
     """
     document = declaring_side.document
     runtime = relation.declared_about
@@ -1127,7 +1132,7 @@ def _note_wheel_coverage(
             )
         )
         or document is None
-        or not document.wheel_tags
+        or not (document.wheel_tags or document.yanked_wheel_tags)
         or not isinstance(relation.declaring, PyPITarget)
         or not isinstance(runtime, PythonRuntimeTarget)
         or not document.evidence
@@ -1139,10 +1144,15 @@ def _note_wheel_coverage(
     major, minor = release[0], release[1]
     if fits_cpython(document.wheel_tags, major, minor):
         return verdict, ()
+    if not document.has_sdist and fits_cpython(
+        document.yanked_wheel_tags, major, minor
+    ):
+        return verdict, ()
+    builds_from_source = document.has_sdist or document.has_yanked_sdist
     declaring = relation.declaring
     fallback = (
         "pip would have to build it from the source distribution."
-        if document.has_sdist
+        if builds_from_source
         else "no source distribution is published either, so pip has nothing to install."
     )
     template = document.evidence[0]
@@ -1161,7 +1171,7 @@ def _note_wheel_coverage(
     if any(item.id == evidence.id for item in document.evidence):
         return verdict, ()
     code: NoticeCode = (
-        "no_wheel_for_runtime" if document.has_sdist else "no_distribution_for_runtime"
+        "no_wheel_for_runtime" if builds_from_source else "no_distribution_for_runtime"
     )
     notice = Notice(code=code, evidence_ids=(evidence.id,))
     return replace(verdict, notices=sorted_notices((*verdict.notices, notice))), (

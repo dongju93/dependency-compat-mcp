@@ -56,8 +56,10 @@ def fits_cpython(tags: Iterable[WheelTag], major: int, minor: int) -> bool:
     """Whether pip on CPython ``major.minor`` (default build) would accept any of ``tags``.
 
     Mirrors the tags ``packaging.tags`` generates for that interpreter: ``cpXY`` only for
-    the exact version (any ABI but a free-threaded ``t`` one), ``cpXY-abi3`` for ``XY`` at
-    or below it, and the generic ``pyX`` / ``pyXY`` for ``XY`` at or below it.
+    the exact version and only with the ABIs that build loads (``cpXY``, the pre-3.8
+    ``cpXYm``, or ``none``), ``cpXY-abi3`` for ``XY`` at or below it, and the generic
+    ``pyX`` / ``pyXY`` with ABI ``none`` for ``XY`` at or below it. A debug (``cp313d``)
+    or free-threaded (``cp313t``) ABI never fits the default build.
     """
     return any(_fits(tag, major, minor) for tag in tags)
 
@@ -66,12 +68,17 @@ def _fits(tag: WheelTag, major: int, minor: int) -> bool:
     match = _PYTHON_TAG.fullmatch(tag.python)
     if match is None or int(match["major"]) != major:
         return False
+    if match["kind"] == "py":
+        return tag.abi == "none" and (
+            not match["minor"] or int(match["minor"]) <= minor
+        )
     if not match["minor"]:
-        return True
-    tag_minor = int(match["minor"])
-    if match["kind"] == "py" or tag.abi == "abi3":
-        return tag_minor <= minor
-    if tag.abi.startswith("cp") and tag.abi.endswith("t"):
-        # `cp313t` is the free-threaded build, which the default interpreter cannot load.
         return False
-    return tag_minor == minor
+    tag_minor = int(match["minor"])
+    if tag.abi == "abi3":
+        return tag_minor <= minor
+    return tag_minor == minor and tag.abi in {
+        "none",
+        f"cp{major}{minor}",
+        f"cp{major}{minor}m",
+    }
