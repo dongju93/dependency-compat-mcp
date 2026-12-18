@@ -461,6 +461,7 @@ class CompatibilityService:
                 declaring_found=declaring_side.found,
                 declared_found=declared_side.found,
                 sources=checks,
+                evidence=evidence,
             ),
             evidence=evidence,
             referenced_evidence_ids=referenced,

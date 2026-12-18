@@ -115,7 +115,7 @@ docker run --rm -p 8080:8080 dependency-compat-mcp \
 ```json
 {
   "verdict": "supported",
-  "summary": "pypi:asgiref 3.8.1 satisfies pypi:django 5.2's requires_dist, backed by 1 source(s).",
+  "summary": "pypi:asgiref 3.8.1 satisfies pypi:django 5.2's requires_dist, backed by 1 source(s). Declared range: >=3.8.1.",
   "evidence": [
     {
       "id": "evidence-1",
@@ -133,6 +133,8 @@ docker run --rm -p 8080:8080 dependency-compat-mcp \
 | `supported`   | 정확한 버전 조합을 지지하는 명시적 근거가 있음 |
 | `unsupported` | 정확한 버전 조합을 배제하는 명시적 근거가 있음 |
 | `unknown`     | 현재 근거로 어느 쪽도 증명할 수 없음           |
+
+`supported`나 `unsupported`일 때 `summary` 끝에는 판정 근거가 된 선언 범위를 `Declared range: …` 문장으로 그대로 옮겨 적습니다. 근거 목록을 열지 않아도 어떤 범위 때문에 그런 판정이 나왔는지 알 수 있고, 같은 범위는 한 번만 적습니다. `unknown`일 때는 범위를 적지 않습니다.
 
 서버의 응답 자료형은 `supported`와 `unsupported` 판정에 직접 근거가 **적어도 하나** 포함되도록 강제합니다. `verdict_evidence_ids`에는 `evidence` 목록 중 판정을 직접 뒷받침하는 항목의 `id`가 들어갑니다. `unknown`은 도구 실행 실패가 아니라 현재 근거만으로 결론을 낼 수 없다는 정상적인 판정입니다. `unknown` 응답에는 결론을 막은 원인과 추가로 확인할 자료가 정해진 코드 값으로 들어갑니다.
 

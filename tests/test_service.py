@@ -158,6 +158,7 @@ def test_closed_upper_bound_admitting_the_version_is_supported() -> None:
     assert set(result["verdict_evidence_ids"]) <= {e["id"] for e in result["evidence"]}
     assert result["relation"]["rule"] == "requires_python"
     assert result["relation"]["direction"] == "as_given"
+    assert result["summary"].endswith(" Declared range: >=3.10,<3.14.")
     # Every source the answer rests on was read for this request, so an ordinary decided
     # verdict has nothing to disclaim.
     assert result["limitations"] == []
@@ -341,6 +342,7 @@ def test_an_excluded_runtime_gets_no_wheel_notice() -> None:
 
     assert result["verdict"] == "unsupported"
     assert result["notices"] == []
+    assert result["summary"].endswith(" Declared range: >=3.9,<3.13.")
 
 
 def test_a_violated_installation_gate_is_unsupported() -> None:

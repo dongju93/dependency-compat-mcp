@@ -29,7 +29,9 @@ from dependency_compat_mcp.domain.claims import (
     EolPublished,
     EolUnavailable,
     EolUnpublished,
+    Evidence,
     SourceCheck,
+    VersionConstraintEvidence,
     official_day,
     source_check_sort_key,
 )
@@ -87,6 +89,11 @@ _UNSUPPORTED: Final = (
     "{declaring} excludes {declared_about} via {rule}, "
     "backed by {evidence_count} source(s)."
 )
+# Appended to a supported or unsupported summary, once per distinct range the verdict
+# rests on. The range is quoted exactly as the registry published it, like a marker, so
+# the sentence can never say more than the evidence: a caller sees *why* 2.0.36 is out
+# (`<2.0,>=1.4.36`) without opening the evidence list.
+_DECLARED_RANGE: Final = " Declared range: {expression}."
 _RELEASE_NOT_FOUND: Final = (
     "No release was found for {declaring} or {declared_about}, "
     "so the pair was not evaluated."
@@ -271,6 +278,7 @@ _CONTEXT_LIFECYCLE_EOL_UNAVAILABLE: Final = (
 TEMPLATES: Final[tuple[str, ...]] = (
     _SUPPORTED,
     _UNSUPPORTED,
+    _DECLARED_RANGE,
     _RELEASE_NOT_FOUND,
     _DECLARING_NOT_FOUND,
     _DECLARED_ABOUT_NOT_FOUND,
@@ -448,6 +456,22 @@ _FAILURE_PHRASES: Final[dict[str, str]] = {
 }
 
 
+def _declared_range_sentences(
+    verdict_ids: Iterable[str], evidence: Iterable[Evidence]
+) -> str:
+    """One sentence per distinct range among the evidence a verdict rests on."""
+    by_id = {item.id: item for item in evidence}
+    ranges: list[str] = []
+    for identifier in verdict_ids:
+        item = by_id.get(identifier)
+        if (
+            isinstance(item, VersionConstraintEvidence)
+            and item.expression not in ranges
+        ):
+            ranges.append(item.expression)
+    return "".join(_DECLARED_RANGE.format(expression=r) for r in ranges)
+
+
 def _failure_phrase(detail: str | None) -> str:
     if detail is None:
         return "no failure code was recorded"
@@ -478,6 +502,7 @@ def _resolved_summary(
     declaring_found: bool,
     declared_found: bool,
     sources: Iterable[SourceCheck],
+    evidence: Iterable[Evidence],
 ) -> str:
     declaring = render_target(relation.declaring)
     declared_about = render_target(relation.declared_about)
@@ -506,6 +531,8 @@ def _resolved_summary(
         rule=relation.rule.name,
         **values,
     )
+    if isinstance(verdict, Supported | Unsupported):
+        summary += _declared_range_sentences(verdict.verdict_evidence_ids, evidence)
     if isinstance(verdict, Unknown) and verdict.reason == "lookup_failed":
         summary += _failed_source_sentences(sources)
     codes = {notice.code for notice in verdict.notices}
@@ -548,6 +575,7 @@ def summarise_verdict(
     declaring_found: bool = False,
     declared_found: bool = False,
     sources: Iterable[SourceCheck] = (),
+    evidence: Iterable[Evidence] = (),
 ) -> str:
     """Render the one-line summary for a ``check_compatibility`` result.
 
@@ -562,6 +590,10 @@ def summarise_verdict(
     ``sources`` are the lookups the verdict was computed from. Under ``lookup_failed``
     each required one that failed gets a sentence naming the source, the release and
     why; under any other reason they add nothing.
+
+    ``evidence`` is the catalogue the response carries. A supported or unsupported
+    summary quotes each distinct range among its verdict evidence; left empty, the
+    summary simply names no range.
     """
     match resolution:
         case ResolvedRelation():
@@ -572,6 +604,7 @@ def summarise_verdict(
                 declaring_found=declaring_found,
                 declared_found=declared_found,
                 sources=sources,
+                evidence=evidence,
             )
         case UnsupportedRelation(subject=subject, counterpart=counterpart):
             match verdict:
