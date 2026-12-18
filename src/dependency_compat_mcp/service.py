@@ -1699,6 +1699,18 @@ def _claim_to_constraint(
                 )
             if condition is not None:
                 explanation += f" Conditional on: {condition.expression}"
+                # Settled against the install the caller stated (or naming no
+                # variable at all): say which way, so a reader of one constraint does
+                # not have to evaluate the marker to know whether pip applies it.
+                if condition.decidability == "always_false":
+                    explanation += (
+                        ". It does not hold for this install, so pip skips this "
+                        "requirement."
+                    )
+                elif condition.decidability == "always_true":
+                    explanation += (
+                        ". It holds for this install, so pip applies this requirement."
+                    )
             return (
                 ContextConstraint(
                     relation="requires",

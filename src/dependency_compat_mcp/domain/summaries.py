@@ -419,6 +419,13 @@ _CONTEXT_RUNTIME_EXCLUDES: Final = " It excludes {runtime} {expression}."
 _CONTEXT_CONDITIONAL: Final = (
     " Conditional on an extra or environment marker: {conditional_count} of them."
 )
+# Appended when the caller states extras or an environment: the markers those settle
+# against the install are no longer "conditional", and the ones that fail are requirements
+# pip skips there - torch 2.5.1 on macOS skips 14 of its 24.
+_CONTEXT_SKIPPED: Final = (
+    " Skipped by pip in the stated install, because their marker does not hold there: "
+    "{skipped_count} of them."
+)
 _CONTEXT_OPTIONAL: Final = (
     " Optional, so npm can leave them uninstalled: {optional_count} of them."
 )
@@ -567,6 +574,7 @@ TEMPLATES: Final[tuple[str, ...]] = (
     _CONTEXT_RUNTIME_SUPPORTS,
     _CONTEXT_RUNTIME_EXCLUDES,
     _CONTEXT_CONDITIONAL,
+    _CONTEXT_SKIPPED,
     _CONTEXT_OPTIONAL,
     _CONTEXT_RELEASE_NOT_FOUND,
     _CONTEXT_LOOKUP_FAILED,
@@ -1238,9 +1246,26 @@ _RUNTIME_RANGE_TEMPLATES: Final[dict[str, str]] = {
 }
 
 
-def _constraint_kind_sentences(constraints: Iterable[ContextConstraint]) -> str:
+def _constraint_kind_sentences(
+    constraints: Iterable[ContextConstraint], target: Target
+) -> str:
     """How many of the counted constraints bind only conditionally or not at all."""
     listed = tuple(constraints)
+    stated = isinstance(target, PyPITarget) and (
+        target.extras is not None or target.environment is not None
+    )
+    # Without a stated install, a marker settles only when it names no variable at all;
+    # counting those would describe an install nobody named.
+    skipped = (
+        sum(
+            1
+            for item in listed
+            if item.condition is not None
+            and item.condition.decidability == "always_false"
+        )
+        if stated
+        else 0
+    )
     # A marker that every environment satisfies (or none does) guards nothing a caller
     # has to decide, so only the two that depend on the caller's setup are counted.
     conditional = sum(
@@ -1253,6 +1278,8 @@ def _constraint_kind_sentences(constraints: Iterable[ContextConstraint]) -> str:
     summary = ""
     if conditional:
         summary += _CONTEXT_CONDITIONAL.format(conditional_count=conditional)
+    if skipped:
+        summary += _CONTEXT_SKIPPED.format(skipped_count=skipped)
     if optional:
         summary += _CONTEXT_OPTIONAL.format(optional_count=optional)
     return summary
@@ -1471,7 +1498,7 @@ def _context_summary(
                         target=rendered, constraint_count=len(constraints)
                     )
                     + _runtime_range_sentences(constraints)
-                    + _constraint_kind_sentences(constraints)
+                    + _constraint_kind_sentences(constraints, target)
                 )
             if lifecycle is None:  # pragma: no cover - forbidden by ContextAvailable
                 raise InvariantViolation(
