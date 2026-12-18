@@ -31,6 +31,7 @@ from dependency_compat_mcp.domain.versions import (
     excluded_only_as_prerelease,
     lower_bound,
     position_outside,
+    rejecting_clauses,
 )
 
 
@@ -449,3 +450,26 @@ def test_excluded_only_as_prerelease_isolates_the_tag_rule(
 
 def test_excluded_only_as_prerelease_never_holds_for_pep440() -> None:
     assert excluded_only_as_prerelease(">=3.0", "pep440", _pep("4.0b1")) is False
+
+
+@pytest.mark.parametrize(
+    ("expression", "version", "expected"),
+    [
+        # fastapi 0.115.0's pydantic requirement against the one 2.x it rules out.
+        ("!=1.8,!=1.8.1,!=2.0.0,!=2.0.1,!=2.1.0,<3.0.0,>=1.7.4", "2.1.0", ("!=2.1.0",)),
+        ("<2.3,>=1.23.5", "1.22.0", (">=1.23.5",)),
+        ("!=2.0,!=2.0.0,<3,>=1", "2.0", ("!=2.0", "!=2.0.0")),
+        # A pre-release is tested as admits() tests it: named explicitly, so allowed.
+        (">=1.0,<3", "2.0b1", ()),
+        (">=1.0,<3", "2.5", ()),
+        ("not a range", "2.5", ()),
+    ],
+)
+def test_rejecting_clauses_names_only_the_failing_ones(
+    expression: str, version: str, expected: tuple[str, ...]
+) -> None:
+    assert rejecting_clauses(expression, "pep440", _pep(version)) == expected
+
+
+def test_rejecting_clauses_is_empty_for_npm() -> None:
+    assert rejecting_clauses(">=1.0.0 <2.0.0", "semver", _sem("2.1.0")) == ()
