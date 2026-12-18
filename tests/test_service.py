@@ -2539,6 +2539,108 @@ def test_a_missing_version_of_a_real_package_names_its_latest_release() -> None:
     assert pypi_project_url("asgiref") not in fetcher.calls
 
 
+def test_a_missing_version_also_names_the_newest_release_in_its_line() -> None:
+    """A mistyped patch number is pointed at the release beside it, not the next major."""
+    fetcher = FakeFetcher(
+        payloads={
+            pypi_url("asgiref", "3.8.1"): pypi_release("asgiref", "3.8.1"),
+            pypi_project_url("django"): pypi_project("django", "6.1.4"),
+            _status_url("django"): {
+                "name": "django",
+                "versions": ["5.0", "5.1", "5.1.15", "5.2a1", "5.2", "6.1.4"],
+            },
+        }
+    )
+    result = _check(
+        build_service(fetcher),
+        ("pypi", "django", "5.1.99"),
+        ("pypi", "asgiref", "3.8.1"),
+    )
+
+    assert [(n["code"], n["detail"]) for n in result["notices"]] == [
+        ("subject_version_not_found", "6.1.4"),
+        ("subject_newest_in_line", "5.1.15"),
+    ]
+    assert result["summary"].endswith(
+        " The pypi registry lists 6.1.4 as the latest release of django."
+        " Its newest release in the 5.1.x line is 5.1.15."
+    )
+    # The index page is read once, for the project status and the line alike.
+    assert fetcher.calls.count(_status_url("django")) == 1
+
+
+def test_the_line_falls_back_to_the_major_and_names_the_counterpart() -> None:
+    fetcher = FakeFetcher(
+        payloads={
+            npm_url("react-dom", "19.0.0"): npm_manifest(
+                "react-dom", "19.0.0", peer_dependencies={"react": "^19.0.0"}
+            ),
+            npm_packument_url("react"): npm_packument(
+                "react",
+                {
+                    "18.3.1": "2024-04-26T00:00:00.000Z",
+                    "19.0.0": "2024-12-05T00:00:00.000Z",
+                    "19.1.0": "2025-03-28T00:00:00.000Z",
+                    "20.0.0": "2026-05-01T00:00:00.000Z",
+                },
+                latest="20.0.0",
+            ),
+        }
+    )
+    result = _check(
+        build_service(fetcher),
+        ("npm", "react-dom", "19.0.0"),
+        ("npm", "react", "19.7.0"),
+    )
+
+    assert [(n["code"], n["detail"]) for n in result["notices"]] == [
+        ("counterpart_version_not_found", "20.0.0"),
+        ("counterpart_newest_in_line", "19.1.0"),
+    ]
+    assert result["summary"].endswith(
+        " The npm registry lists 20.0.0 as the latest release of react."
+        " Its newest release in the 19.x line is 19.1.0."
+    )
+
+
+def test_no_line_notice_when_the_line_ends_at_the_latest_release() -> None:
+    fetcher = FakeFetcher(
+        payloads={
+            npm_packument_url("express"): npm_packument(
+                "express",
+                {
+                    "4.21.1": "2024-10-08T00:00:00.000Z",
+                    "4.21.2": "2024-12-05T00:00:00.000Z",
+                },
+                latest="4.21.2",
+            ),
+        }
+    )
+    result = _context(build_service(fetcher), ("npm", "express", "4.21.9"))
+
+    assert [(n["code"], n["detail"]) for n in result["notices"]] == [
+        ("subject_version_not_found", "4.21.2")
+    ]
+
+
+def test_the_context_names_the_newest_release_in_the_line_too() -> None:
+    fetcher = FakeFetcher(
+        payloads={
+            pypi_project_url("django"): pypi_project("django", "6.1.4"),
+            _status_url("django"): {"name": "django", "versions": ["5.1.15", "6.1.4"]},
+        }
+    )
+    result = _context(build_service(fetcher), ("pypi", "django", "5.1.99"))
+
+    assert [(n["code"], n["detail"]) for n in result["notices"]] == [
+        ("subject_version_not_found", "6.1.4"),
+        ("subject_newest_in_line", "5.1.15"),
+    ]
+    assert result["summary"].endswith(
+        " Its newest release in the 5.1.x line is 5.1.15."
+    )
+
+
 def test_a_missing_npm_package_and_version_are_told_apart() -> None:
     fetcher = FakeFetcher(
         payloads={

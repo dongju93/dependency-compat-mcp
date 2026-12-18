@@ -121,6 +121,8 @@ type NoticeCode = Literal[
     "subject_version_not_found",
     "counterpart_package_not_found",
     "counterpart_version_not_found",
+    "subject_newest_in_line",
+    "counterpart_newest_in_line",
 ]
 
 LIMITATION_CODES: Final[tuple[LimitationCode, ...]] = (
@@ -180,6 +182,8 @@ NOTICE_CODES: Final[tuple[NoticeCode, ...]] = (
     "subject_version_not_found",
     "counterpart_package_not_found",
     "counterpart_version_not_found",
+    "subject_newest_in_line",
+    "counterpart_newest_in_line",
 )
 
 
@@ -222,6 +226,10 @@ _PROJECT_STATUS: Final = (
     "one, as 'archived: superseded by redis'"
 )
 _LATEST: Final = "the release the registry lists as latest"
+_NEWEST_IN_LINE: Final = (
+    "the newest final release sharing the requested version's major and minor numbers, "
+    "or its major number when none shares both, as '5.1.15'"
+)
 _LOWERCASE: Final = (
     "for an npm name with capitals, the lowercase spelling the registry does have"
 )
@@ -284,6 +292,8 @@ NOTICE_DETAILS: Final[dict[NoticeCode, str]] = {
     "counterpart_package_not_found": _LOWERCASE,
     "subject_version_not_found": _LATEST,
     "counterpart_version_not_found": _LATEST,
+    "subject_newest_in_line": _NEWEST_IN_LINE,
+    "counterpart_newest_in_line": _NEWEST_IN_LINE,
 }
 
 

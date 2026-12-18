@@ -31,6 +31,7 @@ from dependency_compat_mcp.domain.versions import (
     excluded_only_as_prerelease,
     excludes_stated_python,
     lower_bound,
+    newest_in_line,
     position_outside,
     rejecting_clauses,
 )
@@ -505,3 +506,48 @@ def test_requires_python_is_read_against_the_stated_interpreter(
     requires_python: str, environment: dict[str, str], expected: bool | None
 ) -> None:
     assert excludes_stated_python(requires_python, environment) is expected
+
+
+@pytest.mark.parametrize(
+    ("published", "version", "expected"),
+    [
+        # The requested minor line comes first, pre-releases left out.
+        (
+            ("5.0", "5.1", "5.1.15", "5.1.3", "5.2a1", "6.0"),
+            "5.1.99",
+            ("5.1.x", "5.1.15"),
+        ),
+        # `5.1` and `5.1.0` are one line; a post release is a final release in it.
+        (("5.1", "5.1.post1", "5.2"), "5.1.7", ("5.1.x", "5.1.post1")),
+        # No release in 5.3, so the major line answers.
+        (("5.0", "5.2.9", "6.0"), "5.3.0", ("5.x", "5.2.9")),
+        # No release in the major line at all.
+        (("4.2", "6.0"), "5.3.0", None),
+        # The version itself is never offered, nor another epoch's release.
+        (("2.0.0",), "2.0.0", None),
+        (("2.0.5", "1!2.0"), "1!2.0.9", ("1!2.0.x", "1!2.0")),
+        (("not a version", "3.1"), "3.1.4", ("3.1.x", "3.1")),
+    ],
+)
+def test_the_newest_pep440_release_in_a_line(
+    published: tuple[str, ...], version: str, expected: tuple[str, str] | None
+) -> None:
+    assert newest_in_line(published, _pep(version)) == expected
+
+
+@pytest.mark.parametrize(
+    ("published", "version", "expected"),
+    [
+        (
+            ("19.0.0", "19.0.3", "19.1.0-rc.1", "19.1.0", "18.3.1", "bad"),
+            "19.0.99",
+            ("19.0.x", "19.0.3"),
+        ),
+        (("19.0.0", "19.1.0", "20.0.0-rc.1"), "19.7.0", ("19.x", "19.1.0")),
+        (("18.3.1",), "19.0.0", None),
+    ],
+)
+def test_the_newest_semver_release_in_a_line(
+    published: tuple[str, ...], version: str, expected: tuple[str, str] | None
+) -> None:
+    assert newest_in_line(published, _sem(version)) == expected

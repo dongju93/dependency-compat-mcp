@@ -204,8 +204,9 @@ class PyPIAdapter:
     async def fetch_project_status(self, name: CanonicalName) -> ProjectStatusLookup:
         """Read the PEP 792 project status from the JSON simple index.
 
-        Only ``project-status`` is kept: the rest of the page lists every file the project
-        ever uploaded, which this lookup does not need. A 404 is a failure, as for the
+        Only ``project-status`` and the PEP 700 ``versions`` list are kept: the rest of
+        the page lists every file the project ever uploaded, which this lookup does not
+        need. A 404 is a failure, as for the
         latest pointer: it follows a release that was just read.
         """
         url = project_status_url(name)
@@ -222,7 +223,7 @@ class PyPIAdapter:
 
 
 PROJECT_KEYS: Final = frozenset({"info"})
-_STATUS_KEYS: Final = frozenset({"project-status", "name"})
+_STATUS_KEYS: Final = frozenset({"project-status", "name", "versions"})
 # PEP 792's statuses. An index that names another is a document this server cannot read.
 PROJECT_STATUSES: Final = frozenset({"active", "archived", "deprecated", "quarantined"})
 # PEP 691 content negotiation by query string, which PyPI honours only unescaped: the
@@ -246,10 +247,20 @@ def parse_project_status(
     """
     if not isinstance(payload, dict):
         return ProjectStatusFailed(detail="invalid_document")
+    listed = payload.get("versions")
+    versions = (
+        tuple(listed)
+        if isinstance(listed, list) and all(isinstance(v, str) for v in listed)
+        else None
+    )
     raw = payload.get("project-status")
     if raw is None:
         return ProjectStatus(
-            status="active", reason=None, url=url, retrieved_at=retrieved_at
+            status="active",
+            reason=None,
+            url=url,
+            retrieved_at=retrieved_at,
+            versions=versions,
         )
     if not isinstance(raw, dict):
         return ProjectStatusFailed(detail="invalid_document")
@@ -263,6 +274,7 @@ def parse_project_status(
         reason=reason.strip() or None if reason is not None else None,
         url=url,
         retrieved_at=retrieved_at,
+        versions=versions,
     )
 
 
