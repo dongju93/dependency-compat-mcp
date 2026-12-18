@@ -169,8 +169,12 @@ def _stated_cpython_line(
 ) -> tuple[int, int] | None:
     """The CPython line an install environment names, if it names CPython at all."""
     values = dict(environment or ())
-    implementation = values.get("implementation_name")
-    if implementation is not None and implementation != "cpython":
+    # PEP 508 names the interpreter twice; either one naming another implementation
+    # (PyPy, GraalPy) means CPython wheel tags say nothing about it.
+    if (
+        values.get("implementation_name", "cpython") != "cpython"
+        or values.get("platform_python_implementation", "CPython") != "CPython"
+    ):
         return None
     line = values.get("python_version")
     if line is None:

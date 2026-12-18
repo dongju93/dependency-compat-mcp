@@ -4644,6 +4644,7 @@ def test_a_counterpart_with_nothing_for_the_stated_cpython_cannot_be_installed()
         # Requires-Python >=3.11 already rules 3.10 out; that notice covers it.
         {"python_version": "3.10"},
         {"python_version": "3.13", "implementation_name": "pypy"},
+        {"python_version": "3.13", "platform_python_implementation": "PyPy"},
         {"sys_platform": "linux"},
     ],
 )
