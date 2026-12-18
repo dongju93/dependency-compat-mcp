@@ -22,6 +22,7 @@ from dependency_compat_mcp.infra.http import (
     MAX_ATTEMPTS,
     MAX_RESPONSE_BYTES,
     MAX_TRIMMED_RESPONSE_BYTES,
+    HttpBytesOk,
     HttpFailed,
     HttpNotFound,
     HttpOk,
@@ -110,7 +111,7 @@ def test_build_url_rejects_a_host_outside_the_allowlist() -> None:
     assert isinstance(caught.value, InvariantViolation)
 
 
-def test_the_allowlist_is_exactly_the_six_official_sources() -> None:
+def test_the_allowlist_is_exactly_the_seven_official_sources() -> None:
     """Pinned, not merely documented: widening it widens what the server treats as fact.
 
     Two package registries, two runtime release indexes, two runtime support schedules.
@@ -125,6 +126,7 @@ def test_the_allowlist_is_exactly_the_six_official_sources() -> None:
                 "nodejs.org",
                 "peps.python.org",
                 "raw.githubusercontent.com",
+                "files.pythonhosted.org",
             }
         )
         == ALLOWED_HOSTS
@@ -144,6 +146,46 @@ def test_get_json_parses_the_body_and_stamps_the_injected_clock() -> None:
     assert result == HttpOk(
         url=PYPI_URL, payload={"info": {"version": "5.2.1"}}, retrieved_at=FIXED_NOW
     )
+
+
+METADATA_URL = "https://files.pythonhosted.org/packages/aa/bb/cc/sample-1.0-py3-none-any.whl.metadata"
+
+
+def test_get_bytes_keeps_the_body_and_accepts_any_type() -> None:
+    seen: list[httpx2.Request] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        seen.append(request)
+        return httpx2.Response(200, content=b"Name: sample\nVersion: 1.0\n")
+
+    result = run(make_fetcher(handler).get_bytes(METADATA_URL))
+    assert result == HttpBytesOk(
+        url=METADATA_URL,
+        body=b"Name: sample\nVersion: 1.0\n",
+        retrieved_at=FIXED_NOW,
+    )
+    # The metadata file is served as application/octet-stream, not JSON.
+    assert seen[0].headers["accept"] == "*/*"
+
+
+def test_get_bytes_keeps_the_size_ceiling() -> None:
+    fetcher = make_fetcher(
+        constant(httpx2.Response(200, content=b"x" * 64)), max_bytes=16
+    )
+    assert run(fetcher.get_bytes(METADATA_URL)) == HttpFailed(
+        url=METADATA_URL, detail="response_too_large"
+    )
+
+
+def test_get_bytes_retries_a_transient_failure_once() -> None:
+    responses = iter([httpx2.Response(503), httpx2.Response(200, content=b"ok")])
+    result = run(make_fetcher(lambda _request: next(responses)).get_bytes(METADATA_URL))
+    assert result == HttpBytesOk(url=METADATA_URL, body=b"ok", retrieved_at=FIXED_NOW)
+
+
+def test_get_bytes_reports_a_404_as_not_found() -> None:
+    fetcher = make_fetcher(constant(httpx2.Response(404)))
+    assert run(fetcher.get_bytes(METADATA_URL)) == HttpNotFound(url=METADATA_URL)
 
 
 def test_get_json_sends_a_json_accept_header() -> None:

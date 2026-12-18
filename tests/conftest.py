@@ -32,6 +32,8 @@ from dependency_compat_mcp.adapters.runtimes import (
 )
 from dependency_compat_mcp.infra.http import (
     DEFAULT_REQUEST_BUDGET,
+    HttpBytesOk,
+    HttpBytesResult,
     HttpFailed,
     HttpNotFound,
     HttpOk,
@@ -120,6 +122,16 @@ class FakeFetcher:
     calls: list[str] = field(default_factory=list)
     now: datetime = FIXED_NOW
     serve_runtime_documents: bool = True
+    # Non-JSON documents (wheel core metadata), served by `get_bytes`.
+    files: Mapping[str, bytes] = field(default_factory=dict)
+
+    async def get_bytes(self, url: str) -> HttpBytesResult:
+        self.calls.append(url)
+        if url in self.failures:
+            return HttpFailed(url=url, detail=self.failures[url])
+        if url in self.files:
+            return HttpBytesOk(url=url, body=self.files[url], retrieved_at=self.now)
+        return HttpNotFound(url=url)
 
     async def get_json(
         self, url: str, *, keep: frozenset[str] | None = None
@@ -260,7 +272,7 @@ def build_service(
     clock: Callable[[], float] = time.monotonic,
 ) -> CompatibilityService:
     return CompatibilityService(
-        pypi=PyPIAdapter(fetcher=fetcher),
+        pypi=PyPIAdapter(fetcher=fetcher, files=fetcher),
         npm=NpmAdapter(fetcher=fetcher),
         runtimes=RuntimeReleaseAdapter(fetcher=fetcher),
         request_budget_seconds=request_budget_seconds,

@@ -21,12 +21,13 @@ claude mcp add --transport http dependency-compat \
 
 ## 설치
 
-**요구 사항** — 서버에 연결하는 MCP 클라이언트는 MCP `2026-07-28` 개정판을 지원해야 합니다. 이 서버는 MCP `2026-07-28`만 구현하며, 이전 개정판으로 자동 전환하지 않습니다. 서버를 직접 실행하려면 Python 3.14 이상이 필요합니다. 직접 실행한 서버는 아래 여섯 개 주소에 HTTPS 요청을 보낼 수 있어야 합니다. 서버는 이 목록에 없는 주소로는 요청을 보내지 않습니다.
+**요구 사항** — 서버에 연결하는 MCP 클라이언트는 MCP `2026-07-28` 개정판을 지원해야 합니다. 이 서버는 MCP `2026-07-28`만 구현하며, 이전 개정판으로 자동 전환하지 않습니다. 서버를 직접 실행하려면 Python 3.14 이상이 필요합니다. 직접 실행한 서버는 아래 일곱 개 주소에 HTTPS 요청을 보낼 수 있어야 합니다. 서버는 이 목록에 없는 주소로는 요청을 보내지 않습니다.
 
 | 조회 대상                    | 주소                                                  |
 | ---------------------------- | ----------------------------------------------------- |
 | PyPI 패키지 메타데이터       | `pypi.org`                                            |
 | npm 패키지 메타데이터        | `registry.npmjs.org`                                  |
+| PyPI wheel의 메타데이터 파일 | `files.pythonhosted.org`                              |
 | Python 릴리스 목록과 출시일  | `www.python.org`                                      |
 | Python 릴리스별 지원 종료일  | `peps.python.org`                                     |
 | Node.js 릴리스 목록과 출시일 | `nodejs.org`                                          |
@@ -183,9 +184,11 @@ MCP 클라이언트는 `tools/list` 응답에 포함된 JSON 스키마에서 전
 
 **1. 판정 근거는 기계가 읽을 수 있는 공식 자료로 한정됩니다.** 서버는 패키지 레지스트리가 게시한 메타데이터와 Python·Node.js가 게시한 릴리스 목록 및 지원 일정만 사용합니다. 사람이 공식 문서를 읽고 정리해야만 알 수 있는 내용, 예를 들어 문서로만 밝힌 지원 정책, 호환성을 깨뜨리는 변경(`breaking_change`), 지원 중단 예고(`deprecation`)는 판정에 사용하지 않습니다. **요청 처리 과정에서 언어 모델을 사용하지 않기 때문에 답변 범위는 좁지만, 사용자는 모든 판단 근거를 직접 검증할 수 있습니다.**
 
-**2. 외부 출처를 조회하지 못하면 판정하지 않습니다.** 서버는 저장소에 사본을 두지 않으므로, 공식 출처를 읽지 못하면 답을 만들어 내지 않고 `unknown`을 반환합니다. 연결 끊김, 응답 시간 초과, 500·502·503·504 같은 일시적인 실패는 한 번 다시 시도하고, 그래도 실패하면 `unknown`입니다. 404, 429(요청 한도 초과), 그 밖의 상태 코드나 잘못된 응답은 다시 시도하지 않습니다. 응답의 `sources_checked` 항목은 어떤 출처를 어떤 대상으로 조회했고 결과가 무엇이었는지 한 줄씩 기록하며, 필수 조회와 보조 조회를 `required` 값으로 구분합니다. 릴리스 목록 조회는 필수이고, 지원 종료일 조회, npm 게시 시점 조회, 최신 릴리스 조회(`npm_latest`, `pypi_latest`)는 보조입니다. 보조 조회가 실패해도 요청 전체가 실패하지는 않지만, 그 사실은 `source_unavailable` 제한 사항으로 남고 그 조회에 의존하는 판정은 내리지 않습니다.
+**2. 외부 출처를 조회하지 못하면 판정하지 않습니다.** 서버는 저장소에 사본을 두지 않으므로, 공식 출처를 읽지 못하면 답을 만들어 내지 않고 `unknown`을 반환합니다. 연결 끊김, 응답 시간 초과, 500·502·503·504 같은 일시적인 실패는 한 번 다시 시도하고, 그래도 실패하면 `unknown`입니다. 404, 429(요청 한도 초과), 그 밖의 상태 코드나 잘못된 응답은 다시 시도하지 않습니다. 응답의 `sources_checked` 항목은 어떤 출처를 어떤 대상으로 조회했고 결과가 무엇이었는지 한 줄씩 기록하며, 필수 조회와 보조 조회를 `required` 값으로 구분합니다. 릴리스 목록 조회는 필수이고, 지원 종료일 조회, npm 게시 시점 조회, PyPI wheel 메타데이터 조회(`pypi_core_metadata`), 최신 릴리스 조회(`npm_latest`, `pypi_latest`)는 보조입니다. 보조 조회가 실패해도 요청 전체가 실패하지는 않지만, 그 사실은 `source_unavailable` 제한 사항으로 남고 그 조회에 의존하는 판정은 내리지 않습니다.
 
-PyPI가 해당 릴리스의 의존성 목록을 기록하지 않은 경우(`requires_dist`가 `null`)도 있습니다. 오래된 릴리스는 실제 의존성이 있어도 이렇게 나오는 일이 많아서(예: numpy가 필요한 pandas 0.20.0), 서버는 이를 "의존성이 없다"로 읽지 않습니다. 이때는 `no_declared_relationship` 대신 `evidence_not_found`를 반환하고, `limitations`에 `dependency_metadata_unrecorded`를 남깁니다. `get_compatibility_context`도 같은 제한 사항을 표시합니다. 두 도구 모두 `summary` 끝에도 PyPI 메타데이터에 의존성 목록이 기록되지 않았다는 문장을 붙여, "근거를 찾지 못했다"를 "의존성이 없다"로 읽지 않게 합니다.
+PyPI가 해당 릴리스의 의존성 목록을 기록하지 않은 경우(`requires_dist`가 `null`)도 있습니다. PyPI JSON은 처음 올라간 파일의 메타데이터에서 이 값을 채우므로, 실제 의존성이 있어도 이렇게 나오는 릴리스가 많습니다(예: botocore가 필요한 boto3 1.9.0, numpy가 필요한 matplotlib 3.3.4·pandas 0.20.0). 이때 서버는 그 릴리스의 wheel 하나가 가진 메타데이터 파일(`METADATA`)을 읽어 의존성 목록을 채웁니다. PyPI는 이 파일을 wheel 옆에 따로 제공하고(PEP 658) JSON에 그 SHA-256 해시를 적어 두므로, 서버는 받은 파일의 해시가 PyPI가 적은 값과 같을 때만 씁니다. 이 파일의 `Requires-Dist`는 JSON의 `requires_dist`와 같은 A 등급 근거가 되고, 근거의 `url`은 그 메타데이터 파일을 가리킵니다. 그래서 boto3 1.9.0 × botocore 1.12.5는 `supported`, botocore 1.13.0은 `unsupported`이고, 파일에 `Requires-Dist`가 하나도 없는 numpy 2.2.0 × six 1.16.0은 `no_declared_relationship`입니다. 이 조회는 보조 조회이며 `sources_checked`에 `pypi_core_metadata`로 표시됩니다. `check_compatibility`에서는 상대가 PyPI 패키지일 때만 읽고, 상대 쪽 파일은 판정 대상이 상대를 선언하지 않았을 때 상대의 역방향 선언을 찾기 위해서만 읽습니다.
+
+메타데이터 파일을 제공하는 wheel이 없거나(sdist만 있는 릴리스 등) 파일을 읽지 못했거나 해시가 다르면, 서버는 이를 "의존성이 없다"로 읽지 않습니다. 이때는 `no_declared_relationship` 대신 `evidence_not_found`를 반환하고, `limitations`에 `dependency_metadata_unrecorded`를 남깁니다. `get_compatibility_context`도 같은 제한 사항을 표시합니다. 두 도구 모두 `summary` 끝에도 PyPI 메타데이터에 의존성 목록이 기록되지 않았다는 문장을 붙여, "근거를 찾지 못했다"를 "의존성이 없다"로 읽지 않게 합니다.
 
 규칙은 방향이 있어서 `react` × `react-dom`은 react가 react-dom에 대해 선언한 것만 봅니다. react는 아무것도 선언하지 않으므로 판정은 `unknown`(`no_declared_relationship`)으로 남습니다. 하지만 반대쪽 react-dom이 react를 피어로 요구한다면, 서버는 이미 읽은 그 선언을 `notices`의 `counterpart_declares_subject`와 해당 근거로 함께 돌려주고, 요약 끝에 두 인자를 바꿔서 다시 확인하라고 덧붙입니다. 이 선언으로 판정을 바꾸지는 않습니다. 의존성 목록이 기록되지 않아 `evidence_not_found`가 나올 때(numpy 2.1.0 × pandas 2.2.3)도 같습니다.
 

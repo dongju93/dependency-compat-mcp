@@ -46,6 +46,9 @@ __all__ = [
     "MAX_REDIRECTS",
     "MAX_RESPONSE_BYTES",
     "MAX_TRIMMED_RESPONSE_BYTES",
+    "BytesFetcher",
+    "HttpBytesOk",
+    "HttpBytesResult",
     "HttpFailed",
     "HttpNotFound",
     "HttpOk",
@@ -69,14 +72,18 @@ ALLOWED_HOSTS: Final[frozenset[str]] = frozenset(
         # Runtime support lifecycle (end-of-life) schedules.
         "peps.python.org",
         "raw.githubusercontent.com",
+        # PyPI's file host. Only the core metadata PyPI publishes next to a wheel is read
+        # (PEP 658), and only when its digest matches the one pypi.org lists for it.
+        "files.pythonhosted.org",
     }
 )
 """Every host this server may open a connection to. Display-only URLs are not listed.
 
 Each entry is the publisher of record for the facts read from it: python.org and nodejs.org
 serve their own release indexes, peps.python.org serves the CPython release cycle the
-devguide itself reads, and ``raw.githubusercontent.com`` serves ``nodejs/Release``'s
-``schedule.json``, which is where the Node.js project publishes its support schedule.
+devguide itself reads, ``raw.githubusercontent.com`` serves ``nodejs/Release``'s
+``schedule.json``, which is where the Node.js project publishes its support schedule, and
+``files.pythonhosted.org`` is where PyPI itself stores each release's files.
 Adding a host widens what this server will treat as fact and requires human review.
 """
 
@@ -128,6 +135,10 @@ _REQUEST_HEADERS: Final[dict[str, str]] = {
         f"dependency-compat-mcp/{version('dependency-compat-mcp')} "
         "(+https://github.com/dongju93/dependency-compat-mcp)"
     ),
+}
+_RAW_REQUEST_HEADERS: Final[dict[str, str]] = {
+    **_REQUEST_HEADERS,
+    "accept": "*/*",
 }
 
 
@@ -191,6 +202,18 @@ class HttpFailed:
 type HttpResult = HttpOk | HttpNotFound | HttpFailed
 
 
+@dataclass(frozen=True, slots=True)
+class HttpBytesOk:
+    """A 2xx response whose body is kept as bytes, for a document that is not JSON."""
+
+    url: str
+    body: bytes
+    retrieved_at: datetime
+
+
+type HttpBytesResult = HttpBytesOk | HttpNotFound | HttpFailed
+
+
 class JsonFetcher(Protocol):
     """What an adapter needs from the network, and nothing more.
 
@@ -207,6 +230,14 @@ class JsonFetcher(Protocol):
         and its top-level object keeps only the keys in ``keep``. Each kept value is
         parsed as it is, but must itself fit within :data:`MAX_RESPONSE_BYTES`.
         """
+        ...
+
+
+class BytesFetcher(Protocol):
+    """Fetches a document that is not JSON, under the same limits as :class:`JsonFetcher`."""
+
+    async def get_bytes(self, url: str) -> HttpBytesResult:
+        """Fetch ``url`` and return its body, at most :data:`MAX_RESPONSE_BYTES` long."""
         ...
 
 
@@ -341,14 +372,29 @@ class HttpxJsonFetcher:
         outcome is final, whatever it is. The only exception that leaves this method is
         :class:`asyncio.CancelledError`, which also interrupts the wait between attempts.
         """
+        outcome = await self._with_retry(url, keep, raw=False)
+        if isinstance(outcome, HttpBytesOk):  # pragma: no cover - raw is off
+            raise InvariantViolation("a JSON read returned raw bytes")
+        return outcome
+
+    async def get_bytes(self, url: str) -> HttpBytesResult:
+        """Fetch ``url`` and keep its body as bytes, with the same limits and retry."""
+        outcome = await self._with_retry(url, None, raw=True)
+        if isinstance(outcome, HttpOk):  # pragma: no cover - raw is on
+            raise InvariantViolation("a raw read parsed its body as JSON")
+        return outcome
+
+    async def _with_retry(
+        self, url: str, keep: frozenset[str] | None, *, raw: bool
+    ) -> HttpResult | HttpBytesOk:
         for attempt in range(1, MAX_ATTEMPTS + 1):
-            outcome = await self._try_once(url, keep)
+            outcome = await self._try_once(url, keep, raw)
             match outcome:
                 case _Transient(failure=failure):
                     if attempt == MAX_ATTEMPTS:
                         return failure
                     await self._sleep(self._retry_delay)
-                case HttpOk() | HttpNotFound() | HttpFailed():
+                case HttpOk() | HttpBytesOk() | HttpNotFound() | HttpFailed():
                     return outcome
                 case _:  # pragma: no cover - exhaustive over the internal sum type
                     assert_never(outcome)
@@ -357,10 +403,10 @@ class HttpxJsonFetcher:
         )
 
     async def _try_once(
-        self, url: str, keep: frozenset[str] | None
-    ) -> HttpResult | _Transient:
+        self, url: str, keep: frozenset[str] | None, raw: bool
+    ) -> HttpResult | HttpBytesOk | _Transient:
         try:
-            return await self._follow(url, keep)
+            return await self._follow(url, keep, raw)
         except asyncio.CancelledError:
             # Cancellation is not a lookup outcome: the caller withdrew the request, and
             # swallowing it here would keep a doomed task alive inside its TaskGroup.
@@ -382,8 +428,8 @@ class HttpxJsonFetcher:
             await self._client.aclose()
 
     async def _follow(
-        self, url: str, keep: frozenset[str] | None
-    ) -> HttpResult | _Transient:
+        self, url: str, keep: frozenset[str] | None, raw: bool
+    ) -> HttpResult | HttpBytesOk | _Transient:
         """Walk redirect hops, re-checking the allowlist before each request.
 
         Every result reports the *originally requested* ``url`` so that two runs against
@@ -394,21 +440,33 @@ class HttpxJsonFetcher:
             if _allowed_host_of(current) is None:
                 return HttpFailed(url=url, detail="host_not_allowed")
             async with asyncio.timeout(self._attempt_timeout):
-                outcome = await self._attempt(current, url, keep)
+                outcome = await self._attempt(current, url, keep, raw)
             match outcome:
                 case _Redirect(location=location):
                     current = urljoin(current, location)
-                case HttpOk() | HttpNotFound() | HttpFailed() | _Transient():
+                case (
+                    HttpOk()
+                    | HttpBytesOk()
+                    | HttpNotFound()
+                    | HttpFailed()
+                    | _Transient()
+                ):
                     return outcome
                 case _:  # pragma: no cover - exhaustive over the internal sum type
                     assert_never(outcome)
         return HttpFailed(url=url, detail="too_many_redirects")
 
     async def _attempt(
-        self, request_url: str, reported_url: str, keep: frozenset[str] | None
-    ) -> HttpResult | _Redirect | _Transient:
+        self,
+        request_url: str,
+        reported_url: str,
+        keep: frozenset[str] | None,
+        raw: bool,
+    ) -> HttpResult | HttpBytesOk | _Redirect | _Transient:
         async with self._client.stream(
-            "GET", request_url, headers=_REQUEST_HEADERS
+            "GET",
+            request_url,
+            headers=_RAW_REQUEST_HEADERS if raw else _REQUEST_HEADERS,
         ) as response:
             if response.has_redirect_location:
                 return _Redirect(location=response.headers["location"])
@@ -446,6 +504,10 @@ class HttpxJsonFetcher:
                     # Leaving the context manager closes the response and stops the read.
                     return oversized
 
+            if raw:
+                return HttpBytesOk(
+                    url=reported_url, body=bytes(body), retrieved_at=self._clock()
+                )
             try:
                 if keep is None:
                     payload = json.loads(body)

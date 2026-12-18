@@ -79,6 +79,7 @@ type SourceType = Literal[
 ]
 type SourceId = Literal[
     "pypi_json",
+    "pypi_core_metadata",
     "npm_registry",
     "npm_publish_time",
     "pypi_latest",
@@ -97,6 +98,7 @@ _ROLE_ORDER: Final[dict[str, int]] = {"declaring": 0, "declared_about": 1}
 
 SOURCE_IDS: Final[tuple[SourceId, ...]] = (
     "pypi_json",
+    "pypi_core_metadata",
     "npm_registry",
     "npm_publish_time",
     "pypi_latest",
