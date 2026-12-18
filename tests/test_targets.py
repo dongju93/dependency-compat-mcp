@@ -58,7 +58,6 @@ def _semver(raw: str) -> SemverVersion:
         # Trailing zeros are canonical PEP 440; `packaging` does not strip them.
         ("pypi", "django", "5.2.0.0", "django"),
         ("pypi", "django", "1.0.0a0", "django"),
-        ("pypi", "django", "2.0.0+local", "django"),
         pytest.param("npm", "react", "19.1.1", "react"),
         pytest.param("npm", "@scope/pkg~ish", "1.0.0", "@scope/pkg~ish"),
         pytest.param("npm", "~tilde-start", "0.0.1", "~tilde-start"),
@@ -164,6 +163,8 @@ def test_registry_and_runtime_targets_get_the_expected_variant() -> None:
         ("pypi", "django", "01.2", "version_not_canonical", "version"),
         ("pypi", "django", "5.2.dev01", "version_not_canonical", "version"),
         ("runtime", "python", "v3.13", "version_not_canonical", "version"),
+        # PyPI never publishes a local version, so the lookup could only miss.
+        ("pypi", "torch", "2.5.1+cu121", "version_local", "version"),
     ],
 )
 def test_invalid_input_is_an_input_error_with_a_stable_code(
@@ -821,3 +822,12 @@ def test_an_environment_that_agrees_with_the_python_runtime_passes(
         parse_target("pypi", "django", "5.2", environment={"python_version": "3.8"}),
         parse_target("pypi", "asgiref", "3.8.1"),
     )
+
+
+def test_a_local_pypi_version_names_the_public_one() -> None:
+    with pytest.raises(InputError) as caught:
+        parse_target("pypi", "torch", "2.5.1+cu121")
+
+    message = str(caught.value)
+    assert "'+cu121'" in message
+    assert "Pass the public version '2.5.1'" in message

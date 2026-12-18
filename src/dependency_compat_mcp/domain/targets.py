@@ -617,6 +617,27 @@ def parse_pep440_version(raw: str) -> Pep440Version:
     return Pep440Version(raw=raw, parsed=parsed)
 
 
+def _reject_local(version: Pep440Version) -> Pep440Version:
+    """Refuse a local version label, which no PyPI release can carry.
+
+    ``pip freeze`` prints torch as ``2.5.1+cu121`` when the wheel came from PyTorch's own
+    index. PyPI rejects uploads with a local label (PEP 440), so looking it up could only
+    answer ``release_not_found`` and name PyPI's latest torch, which reads as if 2.5.1 did
+    not exist. The message names the public version PyPI does publish instead.
+    """
+    local = version.parsed.local
+    if local is None:
+        return version
+    public = version.parsed.public
+    raise InputError(
+        "version_local",
+        f"{version.raw!r} carries the local version label '+{local}', which PyPI never "
+        "publishes (PEP 440): such builds come from another package index. Pass the "
+        f"public version {public!r} to check the release PyPI publishes.",
+        field="version",
+    )
+
+
 def _pep440_range_message(raw: str) -> str | None:
     """Say a range is a range, as the npm parser does, instead of quoting the version
     grammar at it. ``==5.1.4`` pins one release, so the message names the bare form that
@@ -988,7 +1009,7 @@ def parse_target(
         case "pypi":
             return PyPITarget(
                 name=parse_pypi_name(name),
-                version=parse_pep440_version(version),
+                version=_reject_local(parse_pep440_version(version)),
                 extras=None if extras is None else parse_extras(extras),
                 environment=(
                     None if environment is None else parse_environment(environment)
