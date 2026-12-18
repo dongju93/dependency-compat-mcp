@@ -388,9 +388,29 @@ def parse_runtime_name(raw: str) -> RuntimeName:
     return raw  # pyrefly: ignore[bad-return]
 
 
+# A word where a version belongs: `latest`, `next`, `lts/iron`, `stable`. Neither grammar
+# accepts one, but the generic syntax error reads as a typo, while the caller usually holds
+# an npm dist-tag or a release channel and needs to be told that nothing resolves it here.
+# `v22` and the like are left to the canonical-form errors, which already name the fix,
+# and a bare `x` is npm's wildcard, which the range error describes.
+_TAG_LIKE_RE: Final = re.compile(r"(?![vV]\d)(?![xX]$)[A-Za-z][A-Za-z0-9._/-]*")
+
+
+def _reject_tag(raw: str) -> None:
+    if _TAG_LIKE_RE.fullmatch(raw):
+        raise InputError(
+            "version_syntax",
+            f"{raw!r} names a tag or release channel, not a version. The server "
+            "resolves no tags, so pass the exact release it points to (for example, "
+            "'1.2.3').",
+            field="version",
+        )
+
+
 def parse_pep440_version(raw: str) -> Pep440Version:
     """Parse an exact PEP 440 release, rejecting anything the parser would rewrite."""
     _reject_untrimmed("version", raw, maximum=MAX_VERSION_LENGTH)
+    _reject_tag(raw)
     try:
         parsed = Version(raw)
     except InvalidVersion as exc:
@@ -452,6 +472,7 @@ def _parse_python_runtime_version(raw: str) -> Pep440Version:
 def parse_semver_version(raw: str) -> SemverVersion:
     """Parse an exact npm SemVer release, rejecting ranges and non-canonical spellings."""
     _reject_untrimmed("version", raw, maximum=MAX_VERSION_LENGTH)
+    _reject_tag(raw)
     try:
         canonical = nodesemver.valid(raw, loose=False)
     except (ValueError, TypeError) as exc:  # pragma: no cover - defensive

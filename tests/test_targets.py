@@ -175,6 +175,35 @@ def test_invalid_input_is_an_input_error_with_a_stable_code(
     assert caught.value.field == field
 
 
+@pytest.mark.parametrize(
+    ("namespace", "name", "version"),
+    [
+        ("npm", "react", "latest"),
+        ("npm", "react", "next"),
+        ("pypi", "django", "latest"),
+        ("runtime", "node", "lts/iron"),
+        ("runtime", "python", "stable"),
+    ],
+)
+def test_a_tag_in_place_of_a_version_is_named_as_one(
+    namespace: str, name: str, version: str
+) -> None:
+    """A dist-tag or channel is not a typo; the caller needs to hear nothing resolves it."""
+    with pytest.raises(InputError) as caught:
+        parse_target(namespace, name, version)
+
+    assert caught.value.code == "version_syntax"
+    assert str(caught.value).startswith(f"{version!r} names a tag or release channel")
+
+
+@pytest.mark.parametrize("version", ["x", "v22", "1.x"])
+def test_wildcards_and_prefixes_keep_their_own_errors(version: str) -> None:
+    with pytest.raises(InputError) as caught:
+        parse_target("npm", "react", version)
+
+    assert "names a tag" not in str(caught.value)
+
+
 @pytest.mark.parametrize(("name", "version"), [("python", "3.13"), ("node", "22")])
 def test_the_patch_requirement_names_the_tool_that_answers_a_line_question(
     name: str, version: str
