@@ -42,6 +42,7 @@ from dependency_compat_mcp.domain.diagnostics import (
 )
 from dependency_compat_mcp.domain.relations import Direction, RuleName
 from dependency_compat_mcp.domain.targets import Namespace, VersionScheme
+from dependency_compat_mcp.domain.versions import RangePosition
 
 __all__ = [
     "CheckCompatibilityResult",
@@ -244,6 +245,10 @@ class UnprovenClaimOut(_Out):
 
     kind: OtherUnprovenKind
     evidence_ids: Annotated[tuple[str, ...], Field(min_length=1)]
+    # Set only on `claim_outside_range`, and only for an npm range that could be read
+    # against the release: `below` when the release is older than every branch of the
+    # stated range, `above` when newer than every branch, `between` otherwise.
+    position: RangePosition | None = None
 
 
 class OpenUpperBoundOut(_Out):

@@ -113,6 +113,10 @@ EXPECTED_TEMPLATES: tuple[str, ...] = (
     "which cannot carry a verdict on their own.",
     "{declaring}'s stated range does not cover {declared_about}, "
     "so it neither includes nor excludes it.",
+    "{declared_about} is older than every version {declaring}'s stated range names, "
+    "so that range neither includes nor excludes it.",
+    "{declared_about} is newer than every version {declaring}'s stated range names, "
+    "so that range neither includes nor excludes it.",
     "{declaring}'s declared expression could not be compared with {declared_about} "
     "under a single version scheme.",
     "{declaring} declares {declared_about}'s package by a URL, path, repository or tag "
@@ -419,6 +423,54 @@ def test_an_unannounced_end_of_life_is_not_worded_as_an_unreadable_one() -> None
     assert "publisher states no end-of-life date" in unpublished
     assert "support schedule could not be read" in unavailable
     assert unpublished != unavailable
+
+
+@pytest.mark.parametrize(
+    ("position", "sentence"),
+    [
+        (
+            None,
+            "pypi:example-framework 5.2's stated range does not cover "
+            "runtime:python 3.13.0, so it neither includes nor excludes it.",
+        ),
+        (
+            "between",
+            "pypi:example-framework 5.2's stated range does not cover "
+            "runtime:python 3.13.0, so it neither includes nor excludes it.",
+        ),
+        (
+            "below",
+            "runtime:python 3.13.0 is older than every version "
+            "pypi:example-framework 5.2's stated range names, "
+            "so that range neither includes nor excludes it.",
+        ),
+        (
+            "above",
+            "runtime:python 3.13.0 is newer than every version "
+            "pypi:example-framework 5.2's stated range names, "
+            "so that range neither includes nor excludes it.",
+        ),
+    ],
+)
+def test_a_range_miss_names_the_side_when_there_is_one(
+    position: str | None, sentence: str
+) -> None:
+    summary = summarise_verdict(
+        Unknown(
+            reason="insufficient_evidence",
+            notices=(),
+            limitations=(),
+            causes=(
+                UnprovenClaim(
+                    kind="claim_outside_range",
+                    evidence_ids=("ev-1",),
+                    position=position,  # pyrefly: ignore[bad-argument-type]
+                ),
+            ),
+        ),
+        PYTHON_RELATION,
+    )
+    assert summary == sentence
 
 
 def _failed(

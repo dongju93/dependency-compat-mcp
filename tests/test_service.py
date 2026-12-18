@@ -1479,6 +1479,40 @@ def test_a_closed_branch_of_an_engines_union_states_its_own_versions(
     assert result["verdict"] == verdict
 
 
+@pytest.mark.parametrize(
+    ("engines", "node", "position"),
+    [
+        ("^20.0.0 || ^22.0.0", "18.0.0", "below"),
+        ("^18.0.0 || ^20.0.0", "22.17.0", "above"),
+        ("^18.0.0 || ^22.0.0", "20.0.0", "between"),
+    ],
+)
+def test_an_engines_range_that_misses_node_names_the_side(
+    engines: str, node: str, position: str
+) -> None:
+    """A stated floor is not an exclusion, but "older than all of it" is worth saying."""
+    fetcher = FakeFetcher(
+        payloads={
+            npm_url("lint", "9.0.0"): npm_manifest(
+                "lint", "9.0.0", engines={"node": engines}
+            )
+        }
+    )
+    result = _check(
+        build_service(fetcher), ("npm", "lint", "9.0.0"), ("runtime", "node", node)
+    )
+
+    assert result["verdict"] == "unknown"
+    assert result["reason"] == "insufficient_evidence"
+    [cause] = result["decision_causes"]
+    assert cause["kind"] == "claim_outside_range"
+    assert cause["position"] == position
+    if position == "below":
+        assert result["summary"].startswith(
+            f"runtime:node {node} is older than every version"
+        )
+
+
 def test_a_closed_branch_of_a_dependency_union_is_supported() -> None:
     fetcher = FakeFetcher(
         payloads={

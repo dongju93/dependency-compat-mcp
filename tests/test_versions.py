@@ -29,6 +29,7 @@ from dependency_compat_mcp.domain.versions import (
     any_newer_semver,
     bounded_above,
     lower_bound,
+    position_outside,
 )
 
 
@@ -381,3 +382,34 @@ def test_property_a_closed_ceiling_excludes_a_version_above_every_ceiling() -> N
 )
 def test_any_newer_semver(candidates: list[str], expected: bool) -> None:
     assert any_newer_semver(candidates, _sem("1.0.0")) is expected
+
+
+@pytest.mark.parametrize(
+    ("expression", "version", "expected"),
+    [
+        # eslint 9.15.0's engines.node: below every branch, in a gap, admitted.
+        ("^18.18.0 || ^20.9.0 || >=21.1.0", "18.17.0", "below"),
+        ("^18.18.0 || ^20.9.0 || >=21.1.0", "19.0.0", "between"),
+        ("^18.18.0 || ^20.9.0 || >=21.1.0", "20.8.0", "between"),
+        ("^18.18.0 || ^20.9.0 || >=21.1.0", "22.0.0", None),
+        ("^18.0.0 || ^20.0.0", "22.0.0", "above"),
+        (">=14 <16", "17.0.0", "above"),
+        ("16.x", "14.0.0", "below"),
+        # An exact pin bounds both sides.
+        ("18.17.0", "18.18.0", "above"),
+        ("=18.17.0", "18.1.0", "below"),
+        # A wildcard admits everything, so nothing is outside it.
+        ("*", "14.0.0", None),
+        # npm leaves a pre-release out by tag rule, not position.
+        ("^18.0.0", "19.0.0-rc.1", None),
+    ],
+)
+def test_position_outside_names_the_side_a_release_misses_on(
+    expression: str, version: str, expected: str | None
+) -> None:
+    assert position_outside(expression, "semver", _sem(version)) == expected
+
+
+def test_position_outside_is_none_when_it_cannot_be_read() -> None:
+    assert position_outside("not a range", "semver", _sem("1.0.0")) is None
+    assert position_outside(">=3.10", "pep440", _pep("3.9")) is None
