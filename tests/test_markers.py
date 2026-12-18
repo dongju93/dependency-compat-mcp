@@ -14,6 +14,7 @@ from dependency_compat_mcp.domain.claims import (
     MarkerCondition,
     MarkerDecidability,
     analyse_marker,
+    covers_every_python_version,
 )
 from dependency_compat_mcp.domain.diagnostics import guard_of
 
@@ -205,3 +206,69 @@ def test_condition_out_is_total_over_every_declared_decidability() -> None:
         "extra_guarded": "extra_marker",
     }
     assert condition_out(None).kind == "unconditional"
+
+
+# --------------------------------------------------------------------------------------
+# Python-version partitions
+# --------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "expressions",
+    [
+        (
+            'python_version < "3.11"',
+            'python_version == "3.11"',
+            'python_version >= "3.12"',
+        ),
+        ('python_version <= "3.9"', 'python_version > "3.9"'),
+        ("python_version < '3.10'", "'3.10' <= python_version"),
+        ('python_version != "3.8"', 'python_version == "3.8"'),
+        ('python_version < "3.0" or python_version >= "3.0"',),
+        (
+            '(python_version >= "3.9" and python_version < "3.12") or python_version < "3.9"',
+            'python_version >= "3.12"',
+        ),
+        ('python_version < "4.0"', 'python_version >= "4.0"'),
+        ('python_version >= "0.0"',),
+    ],
+)
+def test_python_version_markers_covering_every_version_are_recognised(
+    expressions: tuple[str, ...],
+) -> None:
+    assert covers_every_python_version([analyse_marker(e) for e in expressions])
+
+
+@pytest.mark.parametrize(
+    "expressions",
+    [
+        (),
+        ('python_version >= "3.0"',),
+        # The gap is 3.11 alone, or a version past every literal.
+        ('python_version < "3.11"', 'python_version >= "3.12"'),
+        ('python_version < "3.11"', 'python_version > "3.11"'),
+        (
+            'python_version >= "3.9" and python_version < "3.14"',
+            'python_version < "3.9"',
+        ),
+        # 2.x minors above any real one still exist in the domain.
+        ('python_version >= "3.0"', 'python_version < "2.7"'),
+        # Shapes outside the argument: other variables, other operators, other literals.
+        ('python_version < "3.11"', 'python_version >= "3.11" or os_name == "nt"'),
+        ('python_full_version < "3.11.0"', 'python_full_version >= "3.11.0"'),
+        (
+            'python_version < "3.11"',
+            'python_version ~= "3.11"',
+            'python_version > "3.11"',
+        ),
+        ('python_version < "3.11"', 'python_version >= "3.11.0"'),
+        ('python_version < "3.11"', 'python_version in "3.11 3.12"'),
+        ('python_version < "3.11"', 'extra == "x" or python_version >= "3.11"'),
+        # Made of the right tokens, but not a marker at all.
+        ('python_version < "3.11"', '(python_version >= "3.11"'),
+    ],
+)
+def test_python_version_markers_with_a_gap_or_another_shape_are_not(
+    expressions: tuple[str, ...],
+) -> None:
+    assert not covers_every_python_version([analyse_marker(e) for e in expressions])

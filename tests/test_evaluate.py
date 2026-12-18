@@ -28,6 +28,7 @@ from dependency_compat_mcp.domain.claims import (
     ReleaseFacts,
     SourceCheck,
     YankedInfo,
+    analyse_marker,
 )
 from dependency_compat_mcp.domain.diagnostics import (
     CAUSE_KINDS,
@@ -380,6 +381,134 @@ def test_conditional_rejection_also_withholds_corroborated_support() -> None:
     )
     assert isinstance(verdict, Unknown)
     assert causes(verdict) == ("conditional_claim",)
+
+
+def split_gate(
+    expression: str, python_marker: str, evidence_id: str
+) -> InstallationGate:
+    """One line of a requirement written per Python version, as pandas writes numpy."""
+    return gate(
+        expression,
+        about=LIBRARY,
+        condition=analyse_marker(python_marker),
+        evidence_id=evidence_id,
+    )
+
+
+DIST_FACTS = facts(
+    declared_about_released_at=moment(2020), declared_about_eol=EolNotApplicable()
+)
+
+
+def test_python_version_lines_covering_every_version_and_admitting_are_supported() -> (
+    None
+):
+    verdict = evaluate(
+        evaluation(
+            split_gate(">=1.0", 'python_version < "3.11"', "ev-old"),
+            split_gate(">=1.5", 'python_version == "3.11"', "ev-311"),
+            split_gate(">=1.9", 'python_version >= "3.12"', "ev-new"),
+            relation=DIST_RELATION,
+            release_facts=DIST_FACTS,
+        )
+    )
+    assert verdict == Supported(
+        verdict_evidence_ids=("ev-old", "ev-311", "ev-new"), notices=(), limitations=()
+    )
+
+
+def test_python_version_lines_covering_every_version_and_rejecting_are_unsupported() -> (
+    None
+):
+    verdict = evaluate(
+        evaluation(
+            split_gate(">=3.0", 'python_version < "3.11"', "ev-old"),
+            split_gate(">=3.0", 'python_version >= "3.11"', "ev-new"),
+            relation=DIST_RELATION,
+            release_facts=DIST_FACTS,
+        )
+    )
+    assert verdict == Unsupported(
+        verdict_evidence_ids=("ev-old", "ev-new"), notices=(), limitations=()
+    )
+
+
+def test_python_version_lines_that_disagree_stay_conditional() -> None:
+    """2.0 meets the older line and not the newer one, so the answer needs a Python."""
+    verdict = evaluate(
+        evaluation(
+            split_gate(">=1.0", 'python_version < "3.12"', "ev-old"),
+            split_gate(">=3.0", 'python_version >= "3.12"', "ev-new"),
+            relation=DIST_RELATION,
+            release_facts=DIST_FACTS,
+        )
+    )
+    assert isinstance(verdict, Unknown)
+    assert causes(verdict) == ("conditional_claim", "conditional_claim")
+
+
+@pytest.mark.parametrize(
+    "markers",
+    [
+        # 3.11 is covered by neither line, so the dependency is absent there.
+        ('python_version < "3.11"', 'python_version >= "3.12"'),
+        # A single open-ended line leaves every older Python without the dependency.
+        ('python_version >= "3.0"',),
+        # Another variable makes the domain open in a way the argument does not cover.
+        ('python_version < "3.11"', 'python_version >= "3.11" or sys_platform == "x"'),
+    ],
+)
+def test_python_version_lines_that_leave_a_gap_stay_conditional(
+    markers: tuple[str, ...],
+) -> None:
+    verdict = evaluate(
+        evaluation(
+            *(
+                split_gate(">=1.0", expression, f"ev-{index}")
+                for index, expression in enumerate(markers)
+            ),
+            relation=DIST_RELATION,
+            release_facts=DIST_FACTS,
+        )
+    )
+    assert isinstance(verdict, Unknown)
+    assert codes(verdict) == ("marker_guarded_claim",)
+
+
+def test_an_extra_line_does_not_join_a_python_version_partition() -> None:
+    """The partition is complete without it; the extra line stays an unchecked scope."""
+    verdict = evaluate(
+        evaluation(
+            split_gate(">=1.0", 'python_version < "3.11"', "ev-old"),
+            split_gate(">=1.0", 'python_version >= "3.11"', "ev-new"),
+            split_gate("<1.0", 'extra == "legacy"', "ev-extra"),
+            relation=DIST_RELATION,
+            release_facts=DIST_FACTS,
+        )
+    )
+    assert isinstance(verdict, Unknown)
+    assert causes(verdict) == ("conditional_claim",)
+    assert codes(verdict) == ("extra_guarded_claim",)
+
+
+def test_a_partition_with_an_open_line_does_not_close_the_ceiling() -> None:
+    """Against a runtime, an open line still needs the ceiling rules to pass."""
+    verdict = evaluate(
+        evaluation(
+            gate(">=3.10,<3.14", condition=analyse_marker('python_version < "3.12"')),
+            gate(
+                ">=3.10",
+                condition=analyse_marker('python_version >= "3.12"'),
+                evidence_id="ev-open",
+            ),
+            release_facts=facts(
+                declaring_released_at=moment(2023),
+                declared_about_released_at=moment(2024),
+            ),
+        )
+    )
+    assert isinstance(verdict, Unknown)
+    assert causes(verdict) == ("open_upper_bound",)
 
 
 def test_scheme_mismatch_is_indeterminate() -> None:
