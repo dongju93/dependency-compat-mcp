@@ -95,6 +95,41 @@ ENVIRONMENT_VARIABLES: Final[tuple[str, ...]] = (
     "sys_platform",
 )
 _PYTHON_VERSION_RE: Final = re.compile(r"^[0-9]+\.[0-9]+$")
+
+# Environment values one interpreter always reports together. Each row is one platform
+# or one implementation; a key whose value picks out a single row fills the row's other
+# keys, and a stated value that disagrees with that row is a contradiction. `os_name`
+# picks out no row (`posix` is Linux and macOS alike) but is still checked. Only rows
+# CPython's own `sys.platform`, `platform.system()` and `os.name` tie one-to-one are
+# listed: Cygwin, MSYS2, FreeBSD, Android and iOS report other pairings, so those
+# values fill nothing.
+_LINKED_VALUES: Final[tuple[tuple[tuple[tuple[str, str], ...], ...], ...]] = (
+    (
+        (("sys_platform", "linux"), ("platform_system", "Linux"), ("os_name", "posix")),
+        (
+            ("sys_platform", "darwin"),
+            ("platform_system", "Darwin"),
+            ("os_name", "posix"),
+        ),
+        (
+            ("sys_platform", "win32"),
+            ("platform_system", "Windows"),
+            ("os_name", "nt"),
+        ),
+    ),
+    (
+        (
+            ("implementation_name", "cpython"),
+            ("platform_python_implementation", "CPython"),
+        ),
+        (("implementation_name", "pypy"), ("platform_python_implementation", "PyPy")),
+        (
+            ("implementation_name", "graalpy"),
+            ("platform_python_implementation", "GraalVM"),
+        ),
+    ),
+)
+_UNLINKING_KEYS: Final = frozenset({"os_name"})
 NAMESPACE_PATTERN: Final = r"^[a-z][a-z0-9_-]{0,31}$"
 
 type Namespace = Literal["pypi", "npm", "runtime"]
@@ -689,8 +724,11 @@ def parse_extras(raw: Sequence[str]) -> frozenset[CanonicalName]:
 
 
 def parse_environment(raw: Mapping[str, str]) -> tuple[tuple[str, str], ...]:
-    """Check the PEP 508 values an install states, and fill ``python_version`` from
-    ``python_full_version`` when only the latter is given, as the interpreter would.
+    """Check the PEP 508 values an install states, and fill the values the interpreter
+    reports with them: ``python_version`` from ``python_full_version``, ``platform_system``
+    and ``os_name`` from ``sys_platform`` (or the reverse), and one implementation name
+    from the other. torch 2.5.1 requires triton only where ``platform_system == "Linux"``;
+    ``{"sys_platform": "linux"}`` settles that marker as pip on Linux would.
     """
     values: dict[str, str] = {}
     for key, value in raw.items():
@@ -740,7 +778,40 @@ def parse_environment(raw: Mapping[str, str]) -> tuple[tuple[str, str], ...]:
                 "name different Python lines.",
                 field="environment",
             )
+    _fill_linked(values)
     return tuple(sorted(values.items()))
+
+
+def _fill_linked(values: dict[str, str]) -> None:
+    for rows in _LINKED_VALUES:
+        matches = [
+            row
+            for row in rows
+            if any(
+                values.get(key) == value
+                for key, value in row
+                if key not in _UNLINKING_KEYS
+            )
+        ]
+        if not matches:
+            continue
+        (row, *others) = matches
+        conflicts = [
+            f"{key} {values[key]!r}"
+            for key, value in row
+            if key in values and values[key] != value
+        ]
+        if others or conflicts:
+            stated = ", ".join(
+                f"{key} {values[key]!r}" for key, _ in rows[0] if key in values
+            )
+            raise InputError(
+                "environment_inconsistent",
+                f"{stated} cannot all be reported by one interpreter.",
+                field="environment",
+            )
+        for key, value in row:
+            values.setdefault(key, value)
 
 
 def _three_part(release: tuple[int, ...]) -> str:
