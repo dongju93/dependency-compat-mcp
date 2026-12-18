@@ -201,6 +201,54 @@ def test_no_wheel_for_the_runtime_is_noticed_next_to_the_verdict() -> None:
     )
 
 
+def _numpy_on_runtime(environment: dict[str, str]) -> dict[str, Any]:
+    fetcher = FakeFetcher(
+        payloads={
+            pypi_url("numpy", "1.26.4"): pypi_release(
+                "numpy",
+                "1.26.4",
+                requires_python=">=3.9,<3.14",
+                files=_NUMPY_1_26_FILES,
+            )
+        }
+    )
+    return asyncio.run(
+        build_service(fetcher).check_compatibility(
+            parse_target("pypi", "numpy", "1.26.4", None, environment),
+            parse_target("runtime", "python", "3.12.0"),
+        )
+    ).model_dump(mode="json")
+
+
+def test_no_wheel_for_the_runtime_on_the_stated_platform_is_noticed() -> None:
+    """numpy here has a CPython 3.12 wheel for Linux x86_64 only, and no sdist."""
+    result = _numpy_on_runtime({"sys_platform": "darwin", "platform_machine": "arm64"})
+
+    assert result["verdict"] == "supported"
+    (notice,) = result["notices"]
+    assert notice["code"] == "no_distribution_for_runtime"
+    (evidence,) = [e for e in result["evidence"] if e["id"] in notice["evidence_ids"]]
+    assert "CPython 3.12 on macOS arm64" in evidence["substantiates"]
+    assert result["summary"].endswith(
+        "None of pypi:numpy 1.26.4's wheels is built for runtime:python 3.12.0 on macOS "
+        "arm64, and no source distribution is published, so pip cannot install it there."
+    )
+
+
+@pytest.mark.parametrize(
+    "environment",
+    [
+        {},
+        {"sys_platform": "linux"},
+        {"platform_system": "Linux", "platform_machine": "x86_64"},
+    ],
+)
+def test_a_wheel_for_the_runtime_on_the_stated_platform_adds_no_notice(
+    environment: dict[str, str],
+) -> None:
+    assert _numpy_on_runtime(environment)["notices"] == []
+
+
 def test_context_names_the_cpython_versions_the_wheels_cover() -> None:
     """numpy 1.26.4 ships CPython wheels for 3.11 and 3.12 here; PyPy is not CPython."""
     fetcher = FakeFetcher(
