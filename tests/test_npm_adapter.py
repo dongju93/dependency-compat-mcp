@@ -19,7 +19,13 @@ from typing import Any
 
 import pytest
 
-from dependency_compat_mcp.adapters.npm import NpmAdapter, parse_manifest
+from dependency_compat_mcp.adapters.npm import (
+    NpmAdapter,
+    PublishTimes,
+    PublishTimesFailed,
+    parse_manifest,
+    parse_publish_times,
+)
 from dependency_compat_mcp.adapters.protocol import (
     LookupFailed,
     ReleaseDocument,
@@ -450,3 +456,70 @@ def one_statement(document: ReleaseDocument) -> CompatibilityStatement:
     ]
     assert len(statements) == 1
     return statements[0]
+
+
+# --------------------------------------------------------------------------------------
+# Packument time map
+# --------------------------------------------------------------------------------------
+
+SCOPED = CanonicalName("@scope/pkg")
+
+
+def test_publish_times_read_versions_and_skip_package_keys() -> None:
+    parsed = parse_publish_times(
+        SCOPED,
+        {
+            "name": "@scope/pkg",
+            "time": {
+                "created": "2020-01-01T00:00:00.000Z",
+                "modified": "2026-01-01T00:00:00.000Z",
+                "1.0.0": "2021-02-03T04:05:06.789Z",
+                "1.1.0": "not a date",
+                "1.2.0": 7,
+            },
+        },
+    )
+
+    assert parsed == PublishTimes(
+        by_version={"1.0.0": datetime(2021, 2, 3, 4, 5, 6, 789000, tzinfo=UTC)}
+    )
+    assert isinstance(parsed, PublishTimes)
+    assert parsed.at("1.1.0") is None
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        pytest.param([], id="not-an-object"),
+        pytest.param({"time": {}}, id="no-name"),
+        pytest.param({"name": "@scope/other", "time": {}}, id="other-package"),
+        pytest.param({"name": "Not Valid", "time": {}}, id="invalid-name"),
+        pytest.param({"name": "@scope/pkg"}, id="no-time"),
+    ],
+)
+def test_publish_times_refuse_a_document_about_something_else(payload: object) -> None:
+    assert parse_publish_times(SCOPED, payload) == PublishTimesFailed(
+        detail="invalid_document"
+    )
+
+
+def test_publish_times_read_the_scoped_packument_url() -> None:
+    fetcher = ok({"name": "@scope/pkg", "time": {}})
+    run(NpmAdapter(fetcher).fetch_publish_times(SCOPED))
+
+    assert fetcher.requested == ["https://registry.npmjs.org/@scope%2Fpkg"]
+
+
+@pytest.mark.parametrize(
+    ("result", "detail"),
+    [
+        (HttpNotFound(url=SAMPLE_URL), "not_found"),
+        (HttpFailed(url=SAMPLE_URL, detail="timeout"), "timeout"),
+    ],
+)
+def test_publish_times_report_a_failed_packument(
+    result: HttpResult, detail: str
+) -> None:
+    lookup = run(NpmAdapter(FakeFetcher(result)).fetch_publish_times(SCOPED))
+
+    assert lookup == PublishTimesFailed(detail=detail)

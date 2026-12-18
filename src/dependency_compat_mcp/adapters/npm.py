@@ -5,10 +5,14 @@ release, so the adapter fetches that document directly. Nothing else is accepted
 dist-tag and no nearest match. A 404 is :class:`ReleaseNotFound`, including a release that
 has been unpublished and can no longer be installed.
 
-Unlike a full packument, the exact-version document has no ``time`` map. npm
-``released_at`` is therefore unavailable and remains ``None``; the decision procedure
-must keep a date-dependent open-ceiling conclusion unknown rather than fetch a potentially
-unbounded packument or weaken the shared response-size ceiling.
+Unlike a full packument, the exact-version document has no ``time`` map, so
+:meth:`NpmAdapter.fetch_release` leaves ``released_at`` as ``None``. The publication
+instant lives only in the packument (``/<package>``), whose ``time`` map the registry
+documents as the time each version was published. That document grows with every release
+a package has ever had, so it is read by :meth:`NpmAdapter.fetch_publish_times` only when
+a verdict actually waits on release order, and under the same response-size ceiling as
+every other document: a packument too large to read leaves the order unavailable, exactly
+as before, and the ceiling is never raised for it.
 
 The tier split here is the one 03 argues for explicitly:
 
@@ -27,7 +31,7 @@ publisher's message. That is the npm counterpart of a yank notice, so it is carr
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Final, assert_never
 
 from dependency_compat_mcp.adapters.protocol import (
@@ -66,7 +70,14 @@ from dependency_compat_mcp.infra.http import (
     build_url,
 )
 
-__all__ = ["NPM_REGISTRY_HOST", "NpmAdapter"]
+__all__ = [
+    "NPM_REGISTRY_HOST",
+    "NpmAdapter",
+    "PublishTimes",
+    "PublishTimesFailed",
+    "PublishTimesLookup",
+    "parse_publish_times",
+]
 
 NPM_REGISTRY_HOST: Final = "registry.npmjs.org"
 
@@ -105,6 +116,26 @@ class NpmAdapter:
     def __init__(self, fetcher: JsonFetcher) -> None:
         self._fetcher = fetcher
 
+    publish_time_source_id: SourceId = "npm_publish_time"
+
+    async def fetch_publish_times(self, name: CanonicalName) -> PublishTimesLookup:
+        """Read the publication instant of every version of ``name`` from its packument.
+
+        A 404 is a failure here, not an absence: this lookup is only made for a release
+        whose exact-version document was just read, so a missing packument says nothing
+        about the release and everything about the attempt.
+        """
+        result = await self._fetcher.get_json(packument_url(name))
+        match result:
+            case HttpNotFound():
+                return PublishTimesFailed(detail="not_found")
+            case HttpFailed(detail=detail):
+                return PublishTimesFailed(detail=detail)
+            case HttpOk(payload=payload):
+                return parse_publish_times(name, payload)
+            case _:  # pragma: no cover - exhaustive over HttpResult
+                assert_never(result)
+
     async def fetch_release(self, target: Target) -> ReleaseLookup:
         """Look up ``target`` and return a fully parsed document or a failure value."""
         if not isinstance(target, NpmTarget):
@@ -125,6 +156,77 @@ class NpmAdapter:
 def release_url(target: NpmTarget) -> str:
     """The exact-version endpoint; a scoped name stays one encoded path segment."""
     return build_url(NPM_REGISTRY_HOST, str(target.name), str(target.version))
+
+
+def packument_url(name: CanonicalName) -> str:
+    """The full packument; read only for its ``time`` map."""
+    return build_url(NPM_REGISTRY_HOST, str(name))
+
+
+@dataclass(frozen=True, slots=True)
+class PublishTimes:
+    """Publication instants by exact version string, as the packument's ``time`` map has them.
+
+    Only versions are kept: the map's ``created`` and ``modified`` keys describe the
+    package, not a release, and an entry that does not parse is dropped rather than guessed.
+    """
+
+    by_version: Mapping[str, datetime]
+
+    def at(self, version: str) -> datetime | None:
+        return self.by_version.get(version)
+
+
+@dataclass(frozen=True, slots=True)
+class PublishTimesFailed:
+    detail: str
+
+
+type PublishTimesLookup = PublishTimes | PublishTimesFailed
+
+
+def parse_publish_times(name: CanonicalName, payload: object) -> PublishTimesLookup:
+    """Parse a packument's ``time`` map. Pure.
+
+    The document must name the package that was asked for, for the same reason an
+    exact-version manifest must: a successful response must never lend another package's
+    dates to this one.
+    """
+    if not isinstance(payload, dict):
+        return PublishTimesFailed(detail="invalid_document")
+    raw_name = payload.get("name")
+    if not isinstance(raw_name, str):
+        return PublishTimesFailed(detail="invalid_document")
+    try:
+        if parse_npm_name(raw_name) != name:
+            return PublishTimesFailed(detail="invalid_document")
+    except InputError:
+        return PublishTimesFailed(detail="invalid_document")
+    times = payload.get("time")
+    if not isinstance(times, dict):
+        return PublishTimesFailed(detail="invalid_document")
+    by_version: dict[str, datetime] = {}
+    for key, raw in times.items():
+        if not isinstance(key, str) or key in ("created", "modified"):
+            continue
+        moment = _parse_timestamp(raw)
+        if moment is not None:
+            by_version[key] = moment
+    return PublishTimes(by_version=by_version)
+
+
+def _parse_timestamp(raw: object) -> datetime | None:
+    if not isinstance(raw, str) or not raw:
+        return None
+    try:
+        parsed = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    # The registry writes UTC with a `Z`; a naive value is pinned to UTC rather than left
+    # incomparable with the aware runtime release table.
+    return (
+        parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
+    )
 
 
 def package_page_url(target: NpmTarget) -> str:
