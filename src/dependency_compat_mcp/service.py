@@ -84,6 +84,7 @@ from dependency_compat_mcp.domain.claims import (
     EvidenceId,
     InstallationGate,
     LookupRole,
+    NarrativeEvidence,
     ReleaseFacts,
     SourceCheck,
     SourceId,
@@ -97,10 +98,16 @@ from dependency_compat_mcp.domain.context import (
     RuntimeEol,
     build_context,
 )
-from dependency_compat_mcp.domain.diagnostics import Notice, cause_kind, sorted_notices
+from dependency_compat_mcp.domain.diagnostics import (
+    Notice,
+    NoticeCode,
+    cause_kind,
+    sorted_notices,
+)
 from dependency_compat_mcp.domain.errors import InvariantViolation
 from dependency_compat_mcp.domain.evaluate import (
     EvaluationInput,
+    Supported,
     Unknown,
     Verdict,
     evaluate,
@@ -124,6 +131,7 @@ from dependency_compat_mcp.domain.targets import (
     shares_runtime_name,
     version_of,
 )
+from dependency_compat_mcp.domain.wheels import fits_cpython
 from dependency_compat_mcp.infra.cache import TtlCache
 from dependency_compat_mcp.infra.http import DEFAULT_REQUEST_BUDGET, HttpxJsonFetcher
 from dependency_compat_mcp.infra.singleflight import SingleFlight
@@ -356,6 +364,9 @@ class CompatibilityService:
             verdict, relation, declaring_side, declared_side
         )
         verdict = _note_runtime_lookalike(verdict, relation)
+        verdict, wheel_evidence = _note_wheel_coverage(
+            verdict, relation, declaring_side
+        )
         return self._check_result(
             relation,
             declaring_side,
@@ -363,7 +374,7 @@ class CompatibilityService:
             verdict,
             latest,
             no_newer,
-            reverse_evidence,
+            (*reverse_evidence, *wheel_evidence),
         )
 
     def _evaluate(
@@ -1088,6 +1099,83 @@ def _note_runtime_lookalike(verdict: Verdict, relation: ResolvedRelation) -> Ver
         notices=sorted_notices(
             (*verdict.notices, Notice(code="runtime_named_as_package"))
         ),
+    )
+
+
+def _note_wheel_coverage(
+    verdict: Verdict, relation: ResolvedRelation, declaring_side: _Collected
+) -> tuple[Verdict, tuple[Evidence, ...]]:
+    """Say so when no published wheel can be installed on the runtime being asked about.
+
+    ``requires_python`` admitting CPython 3.13 is the release's declaration; whether pip
+    can install it there without a compiler depends on the wheels it actually ships.
+    numpy 1.26.4 declares ``>=3.9`` and publishes none for 3.13. The verdict stays about
+    the declaration, so only a notice is added, with the file listing as its evidence, and
+    only to an answer that weighed the declaration: an exclusion makes the wheels moot, and
+    a missing or unreadable release leaves nothing to add them to. A
+    release that ships no wheel at all (a pure source release) is left alone: building
+    from source is then its only path on every version, not a gap at this one.
+
+    Yanked files follow pip's rule for an exact pin: they are skipped while any file that
+    fits the interpreter is not yanked, and used when every such file is. So a live source
+    distribution outranks a yanked wheel, and a yanked wheel that fits is still installable
+    when nothing live fits.
+    """
+    document = declaring_side.document
+    runtime = relation.declared_about
+    if (
+        not (
+            isinstance(verdict, Supported)
+            or (
+                isinstance(verdict, Unknown)
+                and verdict.reason == "insufficient_evidence"
+            )
+        )
+        or document is None
+        or not (document.wheel_tags or document.yanked_wheel_tags)
+        or not isinstance(relation.declaring, PyPITarget)
+        or not isinstance(runtime, PythonRuntimeTarget)
+        or not document.evidence
+    ):
+        return verdict, ()
+    release = versions.release_tuple(runtime.version)
+    if len(release) < 2:
+        return verdict, ()
+    major, minor = release[0], release[1]
+    if fits_cpython(document.wheel_tags, major, minor):
+        return verdict, ()
+    if not document.has_sdist and fits_cpython(
+        document.yanked_wheel_tags, major, minor
+    ):
+        return verdict, ()
+    builds_from_source = document.has_sdist or document.has_yanked_sdist
+    declaring = relation.declaring
+    fallback = (
+        "pip would have to build it from the source distribution."
+        if builds_from_source
+        else "no source distribution is published either, so pip has nothing to install."
+    )
+    template = document.evidence[0]
+    evidence = NarrativeEvidence(
+        id="pypi:wheels",
+        tier="A",
+        source_type="registry_metadata",
+        title=template.title,
+        url=template.url,
+        substantiates=(
+            f"None of the wheels {declaring.name} {declaring.version} publishes is built "
+            f"for CPython {major}.{minor}; {fallback}"
+        ),
+        provenance=template.provenance,
+    )
+    if any(item.id == evidence.id for item in document.evidence):
+        return verdict, ()
+    code: NoticeCode = (
+        "no_wheel_for_runtime" if builds_from_source else "no_distribution_for_runtime"
+    )
+    notice = Notice(code=code, evidence_ids=(evidence.id,))
+    return replace(verdict, notices=sorted_notices((*verdict.notices, notice))), (
+        evidence,
     )
 
 

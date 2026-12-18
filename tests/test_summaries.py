@@ -89,6 +89,10 @@ EXPECTED_TEMPLATES: tuple[str, ...] = (
     "arguments to have that declaration evaluated.",
     " {lookalike} names a package, not the {runtime} runtime; to check against the "
     'runtime itself, pass namespace "runtime" with name "{runtime}".',
+    " None of {declaring}'s wheels is built for {declared_about}, so pip would build it "
+    "from the source distribution.",
+    " None of {declaring}'s wheels is built for {declared_about}, and no source "
+    "distribution is published, so pip cannot install it there.",
     "{declaring}'s requirement for {declared_about} is conditional on {expression}; "
     "the request carries no environment, so compatibility is unknown.",
     "{declaring}'s requirement for {declared_about} applies only when {expression} is "

@@ -47,6 +47,7 @@ from dependency_compat_mcp.domain.targets import (
     TargetId,
     parse_target,
 )
+from dependency_compat_mcp.domain.wheels import WheelTag
 from dependency_compat_mcp.infra.http import (
     HttpFailed,
     HttpNotFound,
@@ -589,3 +590,60 @@ def test_an_unread_project_document_names_no_latest(
 ) -> None:
     latest = run(PyPIAdapter(FakeFetcher(result)).fetch_latest(SAMPLE_NAME))
     assert latest == LatestReleaseFailed(detail=detail)
+
+
+# --------------------------------------------------------------------------------------
+# Built files
+# --------------------------------------------------------------------------------------
+
+
+def _files_document(files: list[dict[str, object]]) -> ReleaseDocument:
+    target = pypi_target()
+    payload = {
+        "info": {"name": str(target.name), "version": str(target.version)},
+        "urls": files,
+    }
+    document = parse_release(target, payload, retrieved_at=RETRIEVED_AT)
+    assert isinstance(document, ReleaseDocument)
+    return document
+
+
+def test_wheel_tags_and_the_sdist_are_read_from_the_release_files() -> None:
+    document = _files_document(
+        [
+            {
+                "filename": "pkg-1.0-cp312-cp312-win_amd64.whl",
+                "packagetype": "bdist_wheel",
+            },
+            {"filename": "pkg-1.0-py3-none-any.whl", "packagetype": "bdist_wheel"},
+            {"filename": "pkg-1.0.tar.gz", "packagetype": "sdist"},
+        ]
+    )
+    assert document.wheel_tags == (
+        WheelTag("cp312", "cp312"),
+        WheelTag("py3", "none"),
+    )
+    assert document.has_sdist is True
+
+
+def test_yanked_files_are_not_counted_as_installable() -> None:
+    document = _files_document(
+        [
+            {
+                "filename": "pkg-1.0-cp313-cp313-win_amd64.whl",
+                "packagetype": "bdist_wheel",
+                "yanked": True,
+            },
+            {"filename": "pkg-1.0.tar.gz", "packagetype": "sdist", "yanked": True},
+            {
+                "filename": "pkg-1.0-cp312-cp312-win_amd64.whl",
+                "packagetype": "bdist_wheel",
+            },
+        ]
+    )
+    assert document.wheel_tags == (WheelTag("cp312", "cp312"),)
+    assert document.has_sdist is False
+    # Kept apart rather than dropped: an exact pin still installs a yanked file when every
+    # file that fits the interpreter is yanked.
+    assert document.yanked_wheel_tags == (WheelTag("cp313", "cp313"),)
+    assert document.has_yanked_sdist is True

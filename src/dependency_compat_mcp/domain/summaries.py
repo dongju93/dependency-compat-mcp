@@ -173,6 +173,16 @@ _EVIDENCE_NOT_FOUND: Final = (
 _NO_DECLARED_RELATIONSHIP: Final = (
     "{declaring} declares no relationship to {declared_about}."
 )
+# Appended after a verdict on `requires_python` when no published wheel fits the runtime:
+# the declaration may admit it, but installing it there is not what `supported` suggests.
+_NO_WHEEL_FOR_RUNTIME: Final = (
+    " None of {declaring}'s wheels is built for {declared_about}, so pip would build it "
+    "from the source distribution."
+)
+_NO_DISTRIBUTION_FOR_RUNTIME: Final = (
+    " None of {declaring}'s wheels is built for {declared_about}, and no source "
+    "distribution is published, so pip cannot install it there."
+)
 # Appended to any open answer that names `npm:node` or `pypi:python`: the caller almost
 # always meant the runtime, and nothing else in the result says that namespace exists.
 _RUNTIME_LOOKALIKE: Final = (
@@ -234,6 +244,8 @@ TEMPLATES: Final[tuple[str, ...]] = (
     _NO_DECLARED_RELATIONSHIP,
     _COUNTERPART_DECLARES,
     _RUNTIME_LOOKALIKE,
+    _NO_WHEEL_FOR_RUNTIME,
+    _NO_DISTRIBUTION_FOR_RUNTIME,
     _CONDITIONAL_ENVIRONMENT,
     _CONDITIONAL_EXTRA,
     _OPEN_UPPER_BOUND,
@@ -378,9 +390,16 @@ def _resolved_summary(
         rule=relation.rule.name,
         **values,
     )
-    if isinstance(verdict, Unknown) and any(
-        notice.code == "runtime_named_as_package" for notice in verdict.notices
-    ):
+    codes = {notice.code for notice in verdict.notices}
+    if "no_wheel_for_runtime" in codes:
+        summary += _NO_WHEEL_FOR_RUNTIME.format(
+            declaring=declaring, declared_about=declared_about
+        )
+    elif "no_distribution_for_runtime" in codes:
+        summary += _NO_DISTRIBUTION_FOR_RUNTIME.format(
+            declaring=declaring, declared_about=declared_about
+        )
+    if isinstance(verdict, Unknown) and "runtime_named_as_package" in codes:
         lookalike = next(
             target
             for target in (relation.declared_about, relation.declaring)

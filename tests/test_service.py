@@ -8,7 +8,7 @@ caller-visible outcome - verdict, reason, direction, limitations - not as an int
 
 import asyncio
 from collections.abc import Mapping
-from typing import Any, override
+from typing import Any, Final, override
 
 import pytest
 
@@ -161,6 +161,186 @@ def test_closed_upper_bound_admitting_the_version_is_supported() -> None:
     # Every source the answer rests on was read for this request, so an ordinary decided
     # verdict has nothing to disclaim.
     assert result["limitations"] == []
+
+
+_NUMPY_1_26_FILES: Final = (
+    ("numpy-1.26.4-cp312-cp312-manylinux_2_17_x86_64.whl", "bdist_wheel"),
+    ("numpy-1.26.4-cp311-cp311-win_amd64.whl", "bdist_wheel"),
+    ("numpy-1.26.4-pp39-pypy39_pp73-win_amd64.whl", "bdist_wheel"),
+)
+
+
+def test_no_wheel_for_the_runtime_is_noticed_next_to_the_verdict() -> None:
+    """numpy 1.26.4 admits 3.13 by requires_python yet ships no wheel for it."""
+    fetcher = FakeFetcher(
+        payloads={
+            pypi_url("numpy", "1.26.4"): pypi_release(
+                "numpy",
+                "1.26.4",
+                requires_python=">=3.9,<3.14",
+                files=(*_NUMPY_1_26_FILES, ("numpy-1.26.4.tar.gz", "sdist")),
+            )
+        }
+    )
+    result = _check(
+        build_service(fetcher),
+        ("pypi", "numpy", "1.26.4"),
+        ("runtime", "python", "3.13.0"),
+    )
+
+    assert result["verdict"] == "supported"
+    (notice,) = result["notices"]
+    assert notice["code"] == "no_wheel_for_runtime"
+    (evidence,) = [e for e in result["evidence"] if e["id"] in notice["evidence_ids"]]
+    assert "CPython 3.13" in evidence["substantiates"]
+    assert result["summary"].endswith(
+        "None of pypi:numpy 1.26.4's wheels is built for runtime:python 3.13.0, "
+        "so pip would build it from the source distribution."
+    )
+
+
+def test_no_wheel_and_no_sdist_means_nothing_to_install() -> None:
+    fetcher = FakeFetcher(
+        payloads={
+            pypi_url("numpy", "1.26.4"): pypi_release(
+                "numpy",
+                "1.26.4",
+                requires_python=">=3.9,<3.14",
+                files=_NUMPY_1_26_FILES,
+            )
+        }
+    )
+    result = _check(
+        build_service(fetcher),
+        ("runtime", "python", "3.13.0"),
+        ("pypi", "numpy", "1.26.4"),
+    )
+
+    assert [n["code"] for n in result["notices"]] == ["no_distribution_for_runtime"]
+    assert "pip cannot install it there" in result["summary"]
+
+
+def _yank(payload: dict[str, Any], *filenames: str) -> dict[str, Any]:
+    for entry in payload["urls"]:
+        if entry.get("filename") in filenames:
+            entry["yanked"] = True
+    return payload
+
+
+def _check_pkg_on_3_13(payload: dict[str, Any]) -> dict[str, Any]:
+    fetcher = FakeFetcher(payloads={pypi_url("pkg", "1.0"): payload})
+    return _check(
+        build_service(fetcher), ("pypi", "pkg", "1.0"), ("runtime", "python", "3.13.0")
+    )
+
+
+def test_a_yanked_wheel_that_fits_still_installs_on_an_exact_pin() -> None:
+    """pip uses yanked files for `==1.0` when every file that fits is yanked."""
+    payload = pypi_release(
+        "pkg",
+        "1.0",
+        requires_python=">=3.9,<3.14",
+        files=(
+            ("pkg-1.0-cp312-cp312-win_amd64.whl", "bdist_wheel"),
+            ("pkg-1.0-cp313-cp313-win_amd64.whl", "bdist_wheel"),
+        ),
+    )
+    result = _check_pkg_on_3_13(_yank(payload, "pkg-1.0-cp313-cp313-win_amd64.whl"))
+
+    assert result["verdict"] == "supported"
+    assert result["notices"] == []
+
+
+def test_a_live_sdist_outranks_a_yanked_wheel() -> None:
+    """With a live sdist, not every fitting file is yanked, so pip builds from source."""
+    payload = pypi_release(
+        "pkg",
+        "1.0",
+        requires_python=">=3.9,<3.14",
+        files=(
+            ("pkg-1.0-cp313-cp313-win_amd64.whl", "bdist_wheel"),
+            ("pkg-1.0.tar.gz", "sdist"),
+        ),
+    )
+    result = _check_pkg_on_3_13(_yank(payload, "pkg-1.0-cp313-cp313-win_amd64.whl"))
+
+    assert [n["code"] for n in result["notices"]] == ["no_wheel_for_runtime"]
+
+
+def test_a_yanked_sdist_is_still_a_source_to_build_from() -> None:
+    payload = pypi_release(
+        "pkg",
+        "1.0",
+        requires_python=">=3.9,<3.14",
+        files=(
+            ("pkg-1.0-cp312-cp312-win_amd64.whl", "bdist_wheel"),
+            ("pkg-1.0.tar.gz", "sdist"),
+        ),
+    )
+    result = _check_pkg_on_3_13(_yank(payload, "pkg-1.0.tar.gz"))
+
+    assert [n["code"] for n in result["notices"]] == ["no_wheel_for_runtime"]
+
+
+def test_a_debug_abi_wheel_is_no_wheel_for_the_default_build() -> None:
+    payload = pypi_release(
+        "pkg",
+        "1.0",
+        requires_python=">=3.9,<3.14",
+        files=(("pkg-1.0-cp313-cp313d-win_amd64.whl", "bdist_wheel"),),
+    )
+    result = _check_pkg_on_3_13(payload)
+
+    assert [n["code"] for n in result["notices"]] == ["no_distribution_for_runtime"]
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        (("numpy-2.1.0-cp313-cp313-win_amd64.whl", "bdist_wheel"),),
+        (("pkg-1.0-cp39-abi3-manylinux_2_17_x86_64.whl", "bdist_wheel"),),
+        (("pkg-1.0-py3-none-any.whl", "bdist_wheel"),),
+        # A source-only release builds from source on every version alike.
+        (("pkg-1.0.tar.gz", "sdist"),),
+    ],
+)
+def test_a_fitting_wheel_or_no_wheel_at_all_adds_nothing(
+    files: tuple[tuple[str, str], ...],
+) -> None:
+    fetcher = FakeFetcher(
+        payloads={
+            pypi_url("pkg", "1.0"): pypi_release(
+                "pkg", "1.0", requires_python=">=3.9,<3.14", files=files
+            )
+        }
+    )
+    result = _check(
+        build_service(fetcher), ("pypi", "pkg", "1.0"), ("runtime", "python", "3.13.0")
+    )
+
+    assert result["verdict"] == "supported"
+    assert result["notices"] == []
+
+
+def test_an_excluded_runtime_gets_no_wheel_notice() -> None:
+    fetcher = FakeFetcher(
+        payloads={
+            pypi_url("numpy", "1.26.4"): pypi_release(
+                "numpy",
+                "1.26.4",
+                requires_python=">=3.9,<3.13",
+                files=_NUMPY_1_26_FILES,
+            )
+        }
+    )
+    result = _check(
+        build_service(fetcher),
+        ("pypi", "numpy", "1.26.4"),
+        ("runtime", "python", "3.13.0"),
+    )
+
+    assert result["verdict"] == "unsupported"
+    assert result["notices"] == []
 
 
 def test_a_violated_installation_gate_is_unsupported() -> None:

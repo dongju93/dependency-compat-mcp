@@ -27,6 +27,7 @@ from dependency_compat_mcp.domain.claims import (
     YankedInfo,
 )
 from dependency_compat_mcp.domain.targets import Namespace, Target, TargetId
+from dependency_compat_mcp.domain.wheels import WheelTag
 
 __all__ = [
     "LatestRelease",
@@ -66,6 +67,14 @@ class ReleaseDocument:
     # reads metadata from whichever file was uploaded first. Without this flag such a
     # release would be reported as declaring no relationship to its own dependencies.
     dependencies_recorded: bool = True
+    # PyPI only: the interpreter/ABI tags of every wheel that is not yanked, and whether a
+    # source distribution is. Empty for a registry that ships no built files.
+    wheel_tags: tuple[WheelTag, ...] = ()
+    has_sdist: bool = False
+    # The same for yanked files. pip skips them, except for an exact pin when every file
+    # that fits the interpreter is yanked - which is the question this service answers.
+    yanked_wheel_tags: tuple[WheelTag, ...] = ()
+    has_yanked_sdist: bool = False
 
 
 @dataclass(frozen=True, slots=True)

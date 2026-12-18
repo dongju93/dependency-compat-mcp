@@ -72,6 +72,7 @@ from dependency_compat_mcp.domain.targets import (
     TargetId,
     parse_pypi_name,
 )
+from dependency_compat_mcp.domain.wheels import WheelTag, parse_wheel_filename
 from dependency_compat_mcp.infra.http import (
     HttpFailed,
     HttpNotFound,
@@ -225,7 +226,40 @@ def parse_release(
         # `null` is ambiguous on PyPI - no dependencies, or none recorded - so only a list
         # counts as a record. Reading `null` as "no dependencies" is what would be wrong.
         dependencies_recorded=isinstance(info.get("requires_dist"), list),
+        wheel_tags=_wheel_tags(files, yanked=False),
+        has_sdist=_has_sdist(files, yanked=False),
+        yanked_wheel_tags=_wheel_tags(files, yanked=True),
+        has_yanked_sdist=_has_sdist(files, yanked=True),
     )
+
+
+def _file_entries(files: Sequence[object], *, yanked: bool) -> list[dict[str, object]]:
+    """File entries whose ``yanked`` flag is ``yanked``.
+
+    pip skips yanked files unless the requirement is an exact pin and every file that fits
+    the interpreter is yanked, so the two sets are kept apart and weighed per runtime.
+    """
+    return [
+        entry
+        for entry in files
+        if isinstance(entry, dict) and (entry.get("yanked") is True) is yanked
+    ]
+
+
+def _has_sdist(files: Sequence[object], *, yanked: bool) -> bool:
+    return any(
+        entry.get("packagetype") == "sdist"
+        for entry in _file_entries(files, yanked=yanked)
+    )
+
+
+def _wheel_tags(files: Sequence[object], *, yanked: bool) -> tuple[WheelTag, ...]:
+    tags: dict[WheelTag, None] = {}
+    for entry in _file_entries(files, yanked=yanked):
+        filename = entry.get("filename")
+        if entry.get("packagetype") == "bdist_wheel" and isinstance(filename, str):
+            tags.update(dict.fromkeys(parse_wheel_filename(filename)))
+    return tuple(tags)
 
 
 @dataclass(frozen=True, slots=True)

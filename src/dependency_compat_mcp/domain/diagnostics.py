@@ -76,6 +76,8 @@ type NoticeCode = Literal[
     "gate_contradicts_statement",
     "counterpart_declares_subject",
     "runtime_named_as_package",
+    "no_wheel_for_runtime",
+    "no_distribution_for_runtime",
 ]
 
 LIMITATION_CODES: Final[tuple[LimitationCode, ...]] = (
@@ -93,6 +95,8 @@ NOTICE_CODES: Final[tuple[NoticeCode, ...]] = (
     "gate_contradicts_statement",
     "counterpart_declares_subject",
     "runtime_named_as_package",
+    "no_wheel_for_runtime",
+    "no_distribution_for_runtime",
 )
 
 
