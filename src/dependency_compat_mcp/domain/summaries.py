@@ -21,6 +21,7 @@ MCP client, so this text is a machine-readable gloss of the structured result, n
 translation surface.
 """
 
+from collections.abc import Iterable
 from datetime import datetime
 from typing import Final, Literal, assert_never
 
@@ -39,6 +40,7 @@ from dependency_compat_mcp.domain.context import (
 from dependency_compat_mcp.domain.diagnostics import (
     ConditionalClaim,
     DecisionCause,
+    Notice,
     NoticeCode,
     UnprovenClaim,
     UnprovenKind,
@@ -380,6 +382,25 @@ _MISSING_RELEASE_SIDES: Final[
 }
 
 
+def _missing_release_sentences(
+    notices: Iterable[Notice], *, subject: Target, counterpart: Target | None = None
+) -> str:
+    """One sentence per missing release whose registry entry was read."""
+    sentences = ""
+    for notice in notices:
+        missing = _MISSING_RELEASE_SIDES.get(notice.code)
+        if missing is None:
+            continue
+        side, package_missing = missing
+        target = subject if side == "subject" or counterpart is None else counterpart
+        names = {"registry": namespace_of(target), "package": name_of(target)}
+        if package_missing:
+            sentences += _PACKAGE_NOT_FOUND.format(**names)
+        elif notice.detail:
+            sentences += _LATEST_RELEASE.format(latest=notice.detail, **names)
+    return sentences
+
+
 def _resolved_summary(
     verdict: Verdict,
     relation: ResolvedRelation,
@@ -416,17 +437,9 @@ def _resolved_summary(
         **values,
     )
     codes = {notice.code for notice in verdict.notices}
-    for notice in verdict.notices:
-        missing = _MISSING_RELEASE_SIDES.get(notice.code)
-        if missing is None:
-            continue
-        side, package_missing = missing
-        target = relation.subject if side == "subject" else relation.counterpart
-        names = {"registry": namespace_of(target), "package": name_of(target)}
-        if package_missing:
-            summary += _PACKAGE_NOT_FOUND.format(**names)
-        elif notice.detail:
-            summary += _LATEST_RELEASE.format(latest=notice.detail, **names)
+    summary += _missing_release_sentences(
+        verdict.notices, subject=relation.subject, counterpart=relation.counterpart
+    )
     if "no_wheel_for_runtime" in codes:
         summary += _NO_WHEEL_FOR_RUNTIME.format(
             declaring=declaring, declared_about=declared_about
@@ -545,10 +558,12 @@ def summarise_context(outcome: ContextOutcome, target: Target) -> str:
                     "an available context must carry a constraint or a lifecycle"
                 )
             return _lifecycle_summary(lifecycle, rendered)
-        case ContextUnknown(reason=reason):
+        case ContextUnknown(reason=reason, notices=notices):
             match reason:
                 case "release_not_found":
-                    template = _CONTEXT_RELEASE_NOT_FOUND
+                    return _CONTEXT_RELEASE_NOT_FOUND.format(
+                        target=rendered
+                    ) + _missing_release_sentences(notices, subject=target)
                 case "lookup_failed":
                     template = _CONTEXT_LOOKUP_FAILED
                 case "evidence_not_found":

@@ -27,7 +27,7 @@ import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 from datetime import datetime
-from typing import Final, assert_never
+from typing import Final, Literal, assert_never
 
 from dependency_compat_mcp.adapters.npm import (
     NpmAdapter,
@@ -538,89 +538,111 @@ class CompatibilityService:
         declared_side: _Collected,
         deadline: float,
     ) -> tuple[_Collected, _Collected, tuple[Notice, ...]]:
-        """Read the registry's latest release for each package whose release was not found.
+        """Run :meth:`_missing_release_pointer` for each side whose release was not found.
 
-        A 404 there means the registry has no package by that name at all; an answer means
-        the package exists and only the version is wrong, and names the release to try.
-        Optional like every other pointer: it runs inside what is left of the call's
-        budget, a failure only leaves the notice out, and the verdict stays
-        ``release_not_found`` either way.
+        Notices speak of the caller's argument order, so a reversed relation still points
+        at the argument the caller has to correct.
         """
         sides: tuple[tuple[LookupRole, Target, _Collected], ...] = (
             ("declaring", relation.declaring, declaring_side),
             ("declared_about", relation.declared_about, declared_side),
         )
-        missing: list[tuple[LookupRole, PyPITarget | NpmTarget, _Collected]] = [
-            (role, target, side)
-            for role, target, side in sides
-            if not side.found and isinstance(target, PyPITarget | NpmTarget)
+        missing = [
+            (role, target, side) for role, target, side in sides if not side.found
         ]
-        if not missing:
-            return declaring_side, declared_side, ()
-
-        async def look_up(target: PyPITarget | NpmTarget) -> LatestReleaseLookup:
-            try:
-                async with asyncio.timeout_at(deadline):
-                    return await self._latest_lookup(target)
-            except TimeoutError:
-                return LatestReleaseFailed(detail="timeout")
-
-        lookups = await asyncio.gather(*(look_up(target) for _, target, _ in missing))
+        pointers = await asyncio.gather(
+            *(
+                self._missing_release_pointer(
+                    target,
+                    role=role,
+                    argument="subject" if target == relation.subject else "counterpart",
+                    deadline=deadline,
+                )
+                for role, target, _ in missing
+            )
+        )
         updated: dict[LookupRole, _Collected] = {
             "declaring": declaring_side,
             "declared_about": declared_side,
         }
         notices: list[Notice] = []
-        for (role, target, side), lookup in zip(missing, lookups, strict=True):
-            is_subject = target == relation.subject
-            version_code: NoticeCode = (
-                "subject_version_not_found"
-                if is_subject
-                else "counterpart_version_not_found"
-            )
-            package_code: NoticeCode = (
-                "subject_package_not_found"
-                if is_subject
-                else "counterpart_package_not_found"
-            )
-            source = (
-                self.pypi.latest_source_id
-                if isinstance(target, PyPITarget)
-                else self.npm.latest_source_id
-            )
-            match lookup:
-                case LatestRelease(version=version):
-                    check = SourceCheck(
-                        source=source,
-                        target=target,
-                        role=role,
-                        outcome="ok",
-                        required=False,
-                    )
-                    if version != target.version:
-                        notices.append(Notice(code=version_code, detail=version))
-                case LatestReleaseFailed(detail="not_found"):
-                    check = SourceCheck(
-                        source=source,
-                        target=target,
-                        role=role,
-                        outcome="not_found",
-                        required=False,
-                    )
-                    notices.append(Notice(code=package_code))
-                case LatestReleaseFailed(detail=detail):
-                    check = SourceCheck(
-                        source=source,
-                        target=target,
-                        role=role,
-                        outcome="failed",
-                        required=False,
-                        detail=detail,
-                    )
-                case _:
-                    assert_never(lookup)
-            updated[role] = replace(side, checks=(*side.checks, check))
+        for (role, _, side), (check, notice) in zip(missing, pointers, strict=True):
+            if check is not None:
+                updated[role] = replace(side, checks=(*side.checks, check))
+            if notice is not None:
+                notices.append(notice)
         return updated["declaring"], updated["declared_about"], tuple(notices)
+
+    async def _missing_release_pointer(
+        self,
+        target: Target,
+        *,
+        role: LookupRole,
+        argument: Literal["subject", "counterpart"],
+        deadline: float,
+    ) -> tuple[SourceCheck | None, Notice | None]:
+        """Read the registry's latest release for a package whose release was not found.
+
+        A 404 there means the registry has no package by that name at all; an answer means
+        the package exists and only the version is wrong, and names the release to try.
+        Optional like every other pointer: it runs inside what is left of the call's
+        budget, a failure only leaves the notice out, and the answer stays
+        ``release_not_found`` either way. A runtime has no registry entry to point at.
+        """
+        if not isinstance(target, PyPITarget | NpmTarget):
+            return None, None
+        try:
+            async with asyncio.timeout_at(deadline):
+                lookup = await self._latest_lookup(target)
+        except TimeoutError:
+            lookup = LatestReleaseFailed(detail="timeout")
+        source = (
+            self.pypi.latest_source_id
+            if isinstance(target, PyPITarget)
+            else self.npm.latest_source_id
+        )
+        match lookup:
+            case LatestRelease(version=version):
+                check = SourceCheck(
+                    source=source,
+                    target=target,
+                    role=role,
+                    outcome="ok",
+                    required=False,
+                )
+                if version == target.version:
+                    return check, None
+                code: NoticeCode = (
+                    "subject_version_not_found"
+                    if argument == "subject"
+                    else "counterpart_version_not_found"
+                )
+                return check, Notice(code=code, detail=version)
+            case LatestReleaseFailed(detail="not_found"):
+                check = SourceCheck(
+                    source=source,
+                    target=target,
+                    role=role,
+                    outcome="not_found",
+                    required=False,
+                )
+                code = (
+                    "subject_package_not_found"
+                    if argument == "subject"
+                    else "counterpart_package_not_found"
+                )
+                return check, Notice(code=code)
+            case LatestReleaseFailed(detail=detail):
+                return SourceCheck(
+                    source=source,
+                    target=target,
+                    role=role,
+                    outcome="failed",
+                    required=False,
+                    detail=detail,
+                ), None
+            case _:
+                assert_never(lookup)
 
     async def _latest_lookup(
         self, target: PyPITarget | NpmTarget
@@ -761,9 +783,23 @@ class CompatibilityService:
         publisher does state, assembled by :func:`_lifecycle_of`. That is why the support
         schedule is fetched here as well as on the verdict path.
         """
+        deadline = asyncio.get_running_loop().time() + self.request_budget_seconds
         side = await self._collect_one_with_budget(
             target, role="declaring", with_lifecycle=True
         )
+        state_notices = release_state_notices("subject", side.yanked, side.deprecated)
+        if not side.found and not any(
+            check.required and check.outcome == "failed" for check in side.checks
+        ):
+            # Same pointer as the verdict path: say whether the version or the name is
+            # the thing to correct.
+            check, notice = await self._missing_release_pointer(
+                target, role="declaring", argument="subject", deadline=deadline
+            )
+            if check is not None:
+                side = replace(side, checks=(*side.checks, check))
+            if notice is not None:
+                state_notices.append(notice)
         checks = side.checks
 
         evidence: list[Evidence] = []
@@ -790,9 +826,7 @@ class CompatibilityService:
                 lookups=checks,
                 marker_guarded=marker_guarded,
                 extra_guarded=extra_guarded,
-                notices=tuple(
-                    release_state_notices("subject", side.yanked, side.deprecated)
-                ),
+                notices=tuple(state_notices),
                 dependencies_recorded=(
                     side.document is None or side.document.dependencies_recorded
                 ),
