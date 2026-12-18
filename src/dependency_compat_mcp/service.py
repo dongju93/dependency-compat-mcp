@@ -113,6 +113,7 @@ from dependency_compat_mcp.domain.targets import (
 )
 from dependency_compat_mcp.infra.cache import TtlCache
 from dependency_compat_mcp.infra.http import DEFAULT_REQUEST_BUDGET, HttpxJsonFetcher
+from dependency_compat_mcp.infra.singleflight import SingleFlight
 
 __all__ = ["DEFAULT_CACHE_TTL_SECONDS", "CompatibilityService"]
 
@@ -193,6 +194,16 @@ class CompatibilityService:
     _lifecycle_cache: TtlCache[SourceId, RuntimeLifecycleLookup] = field(
         init=False, repr=False
     )
+    # One in-flight lookup per document, shared by every concurrent request for it.
+    _release_flights: SingleFlight[ReleaseCacheKey, ReleaseLookup] = field(
+        init=False, repr=False
+    )
+    _index_flights: SingleFlight[SourceId, RuntimeIndexLookup] = field(
+        init=False, repr=False
+    )
+    _lifecycle_flights: SingleFlight[SourceId, RuntimeLifecycleLookup] = field(
+        init=False, repr=False
+    )
 
     def __post_init__(self) -> None:
         if self.request_budget_seconds <= 0:
@@ -204,6 +215,9 @@ class CompatibilityService:
         self._lifecycle_cache = TtlCache(
             ttl_seconds=self.cache_ttl_seconds, max_entries=_RUNTIME_CACHE_ENTRIES
         )
+        self._release_flights = SingleFlight()
+        self._index_flights = SingleFlight()
+        self._lifecycle_flights = SingleFlight()
 
     # ----------------------------------------------------------------------------------
     # check_compatibility
@@ -556,6 +570,7 @@ class CompatibilityService:
     async def _runtime_index(self, target: Target) -> RuntimeIndexLookup:
         return await self._cached_document(
             self._index_cache,
+            self._index_flights,
             index_source_id(target),
             lambda: self.runtimes.fetch_index(target),
         )
@@ -563,6 +578,7 @@ class CompatibilityService:
     async def _runtime_lifecycle(self, target: Target) -> RuntimeLifecycleLookup:
         return await self._cached_document(
             self._lifecycle_cache,
+            self._lifecycle_flights,
             lifecycle_source_id(target),
             lambda: self.runtimes.fetch_lifecycle(target),
         )
@@ -570,6 +586,7 @@ class CompatibilityService:
     @staticmethod
     async def _cached_document[T](
         cache: TtlCache[SourceId, T],
+        flights: SingleFlight[SourceId, T],
         key: SourceId,
         fetch: Callable[[], Awaitable[T]],
     ) -> T:
@@ -581,15 +598,20 @@ class CompatibilityService:
         failure to the one release that failed.
 
         ``fetch`` is a factory rather than an awaitable so that a cache hit costs nothing:
-        the request is never even constructed.
+        the request is never even constructed. A miss joins any fetch of the same document
+        already in flight, so a cold cache costs one request however many callers arrive.
         """
         cached = cache.get(key)
         if cached is not None:
             return cached
-        document = await fetch()
-        if not isinstance(document, RuntimeSourceFailed):
-            cache.set(key, document)
-        return document
+
+        async def fetch_and_store() -> T:
+            document = await fetch()
+            if not isinstance(document, RuntimeSourceFailed):
+                cache.set(key, document)
+            return document
+
+        return await flights.run(key, fetch_and_store)
 
     async def _collect_registry(
         self, target: Target, *, role: LookupRole
@@ -601,15 +623,26 @@ class CompatibilityService:
             str(name_of(target)),
             str(version_of(target)),
         )
+
+        async def fetch_and_store() -> ReleaseLookup:
+            fetched = await adapter.fetch_release(target)
+            if not isinstance(fetched, LookupFailed):
+                # A document and a 404 are answers the registry gave about this exact
+                # release. A failure is not: it is a fact about one attempt - a timeout, a
+                # 503, a rate limit - and caching it would replay that attempt as
+                # `lookup_failed` to every caller asking about the same release for the
+                # whole TTL, on a server whose whole promise is to consult the source at
+                # request time.
+                self._cache.set(key, fetched)
+            return fetched
+
         cached = self._cache.get(key)
-        lookup = cached if cached is not None else await adapter.fetch_release(target)
-        if cached is None and not isinstance(lookup, LookupFailed):
-            # A document and a 404 are answers the registry gave about this exact release.
-            # A failure is not: it is a fact about one attempt - a timeout, a 503, a
-            # rate limit - and caching it would replay that attempt as `lookup_failed`
-            # to every caller asking about the same release for the whole TTL, on a
-            # server whose whole promise is to consult the source at request time.
-            self._cache.set(key, lookup)
+        lookup = (
+            cached
+            if cached is not None
+            # Concurrent requests for the same release share one fetch.
+            else await self._release_flights.run(key, fetch_and_store)
+        )
 
         match lookup:
             case ReleaseDocument():
