@@ -29,7 +29,9 @@ from dependency_compat_mcp.domain.claims import (
     EolPublished,
     EolUnavailable,
     EolUnpublished,
+    SourceCheck,
     official_day,
+    source_check_sort_key,
 )
 from dependency_compat_mcp.domain.context import (
     ContextAvailable,
@@ -231,6 +233,11 @@ _CONTEXT_LOOKUP_FAILED: Final = (
     "so no compatibility context was collected."
 )
 _CONTEXT_EVIDENCE_NOT_FOUND: Final = "No compatibility context was found for {target}."
+# Appended after either tool's `lookup_failed` sentence, once per required lookup that
+# failed. `source` is the id the matching `sources_checked` row carries, so a caller can
+# find that row; `failure` is a fixed phrase per stable failure code, never prose read
+# from the network.
+_SOURCE_FAILED: Final = " The {source} lookup for {target} failed: {failure}."
 
 # One sentence per end-of-life case, rather than one sentence with the date left out when
 # there is none. "Upstream announced no date" and "the schedule could not be read" are the
@@ -285,6 +292,7 @@ TEMPLATES: Final[tuple[str, ...]] = (
     _CONTEXT_RELEASE_NOT_FOUND,
     _CONTEXT_LOOKUP_FAILED,
     _CONTEXT_EVIDENCE_NOT_FOUND,
+    _SOURCE_FAILED,
     _CONTEXT_LIFECYCLE_EOL_PUBLISHED,
     _CONTEXT_LIFECYCLE_EOL_UNPUBLISHED,
     _CONTEXT_LIFECYCLE_EOL_UNAVAILABLE,
@@ -407,6 +415,44 @@ def _missing_release_sentences(
     return sentences
 
 
+# What each stable failure code means, in words a caller can act on. The codes are the
+# ones `infra.http` and the adapters produce; one the table does not know is named as is
+# rather than dropped, so a new code is never silently hidden from the summary.
+_FAILURE_PHRASES: Final[dict[str, str]] = {
+    "timeout": "the request timed out",
+    "transport_error": "the host could not be reached",
+    "rate_limited": "the source rate-limited the request, so a later retry may succeed",
+    "unexpected_status": "the source answered with an unexpected HTTP status",
+    "response_too_large": "the response exceeded the size limit",
+    "invalid_json": "the response was not valid JSON",
+    "invalid_document": "the document was not in the shape the source documents",
+    "host_not_allowed": "a redirect pointed outside the allowed hosts",
+    "too_many_redirects": "the request was redirected too many times",
+}
+
+
+def _failure_phrase(detail: str | None) -> str:
+    if detail is None:
+        return "no failure code was recorded"
+    return _FAILURE_PHRASES.get(detail, f"failure code {detail}")
+
+
+def _failed_source_sentences(sources: Iterable[SourceCheck]) -> str:
+    """One sentence per required lookup that failed, in ``sources_checked`` order."""
+    failed = sorted(
+        (check for check in sources if check.required and check.outcome == "failed"),
+        key=source_check_sort_key,
+    )
+    return "".join(
+        _SOURCE_FAILED.format(
+            source=check.source,
+            target=render_target(check.target),
+            failure=_failure_phrase(check.detail),
+        )
+        for check in failed
+    )
+
+
 def _resolved_summary(
     verdict: Verdict,
     relation: ResolvedRelation,
@@ -414,6 +460,7 @@ def _resolved_summary(
     declaring_is_latest: bool,
     declaring_found: bool,
     declared_found: bool,
+    sources: Iterable[SourceCheck],
 ) -> str:
     declaring = render_target(relation.declaring)
     declared_about = render_target(relation.declared_about)
@@ -442,6 +489,8 @@ def _resolved_summary(
         rule=relation.rule.name,
         **values,
     )
+    if isinstance(verdict, Unknown) and verdict.reason == "lookup_failed":
+        summary += _failed_source_sentences(sources)
     codes = {notice.code for notice in verdict.notices}
     summary += _missing_release_sentences(
         verdict.notices, subject=relation.subject, counterpart=relation.counterpart
@@ -481,6 +530,7 @@ def summarise_verdict(
     declaring_is_latest: bool = False,
     declaring_found: bool = False,
     declared_found: bool = False,
+    sources: Iterable[SourceCheck] = (),
 ) -> str:
     """Render the one-line summary for a ``check_compatibility`` result.
 
@@ -491,6 +541,10 @@ def summarise_verdict(
     ``declaring_found`` and ``declared_found`` say which releases were found, so that a
     ``release_not_found`` summary names the one that was not. Left at their defaults the
     sentence names both, which is never wrong, only less precise.
+
+    ``sources`` are the lookups the verdict was computed from. Under ``lookup_failed``
+    each required one that failed gets a sentence naming the source, the release and
+    why; under any other reason they add nothing.
     """
     match resolution:
         case ResolvedRelation():
@@ -500,6 +554,7 @@ def summarise_verdict(
                 declaring_is_latest=declaring_is_latest,
                 declaring_found=declaring_found,
                 declared_found=declared_found,
+                sources=sources,
             )
         case UnsupportedRelation(subject=subject, counterpart=counterpart):
             match verdict:
@@ -546,8 +601,14 @@ def _lifecycle_summary(lifecycle: ReleaseLifecycle, rendered: str) -> str:
             assert_never(never)
 
 
-def summarise_context(outcome: ContextOutcome, target: Target) -> str:
-    """Render the one-line summary for a ``get_compatibility_context`` result."""
+def summarise_context(
+    outcome: ContextOutcome, target: Target, *, sources: Iterable[SourceCheck] = ()
+) -> str:
+    """Render the one-line summary for a ``get_compatibility_context`` result.
+
+    ``sources`` matter only under ``lookup_failed``, where each required lookup that
+    failed gets a sentence naming the source and why.
+    """
     rendered = render_target(target)
     match outcome:
         case ContextAvailable(constraints=constraints, lifecycle=lifecycle):
@@ -571,7 +632,9 @@ def summarise_context(outcome: ContextOutcome, target: Target) -> str:
                         target=rendered
                     ) + _missing_release_sentences(notices, subject=target)
                 case "lookup_failed":
-                    template = _CONTEXT_LOOKUP_FAILED
+                    return _CONTEXT_LOOKUP_FAILED.format(
+                        target=rendered
+                    ) + _failed_source_sentences(sources)
                 case "evidence_not_found":
                     template = _CONTEXT_EVIDENCE_NOT_FOUND
                 case never:
