@@ -322,6 +322,12 @@ _SUBJECT_PLATFORM_REFUSED: Final = (
     " {declaring} installs only on {platforms}, so npm refuses it on the stated "
     "platform, {stated}."
 )
+# Appended when nodejs.org publishes no official build of the Node.js release for the
+# platform the npm install states.
+_RUNTIME_NO_BUILD: Final = (
+    " nodejs.org publishes no official build of {declared_about} for the stated "
+    "platform, {stated}."
+)
 # Appended to `unsupported` when npm's pre-release rule is the whole reason: without it the
 # answer reads as if the version number itself fell outside the range.
 _PRERELEASE_EXCLUDED: Final = (
@@ -578,6 +584,7 @@ TEMPLATES: Final[tuple[str, ...]] = (
     _PLATFORM_RESTRICTED,
     _STATED_PLATFORM_REFUSED,
     _SUBJECT_PLATFORM_REFUSED,
+    _RUNTIME_NO_BUILD,
     _YANKED,
     _DEPRECATED,
     _CONDITIONAL_ENVIRONMENT,
@@ -1123,6 +1130,10 @@ def _resolved_summary(
         )
         if "counterpart_platform_excludes_environment" in codes:
             summary += _STATED_PLATFORM_REFUSED.format(stated=stated)
+    if "runtime_no_build_for_environment" in codes:
+        summary += _RUNTIME_NO_BUILD.format(
+            declared_about=declared_about, stated=stated
+        )
     if "engines_node_mismatch" in codes:
         summary += _ENGINES_NODE_MISMATCH.format(
             declaring=declaring, declared_about=declared_about

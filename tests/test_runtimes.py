@@ -183,6 +183,46 @@ def test_a_node_release_is_read_without_the_upstream_v_prefix() -> None:
     assert found.released_at == datetime(2026, 5, 6, tzinfo=UTC)
 
 
+def test_a_node_release_carries_the_builds_its_index_row_lists() -> None:
+    target = _node("16.0.0")
+    payloads = {
+        NODE_RELEASE_INDEX_URL: [
+            {
+                "version": "v16.0.0",
+                "date": "2021-04-20",
+                "files": ["linux-x64", "osx-arm64-tar", "src"],
+            },
+            {"version": "v15.14.0", "date": "2021-04-06", "files": "linux-x64"},
+            {"version": "v15.13.0", "date": "2021-03-31", "files": ["linux-x64", 7]},
+        ]
+    }
+    index = _index(target, payloads)
+
+    found = select_release(index, target)
+
+    assert isinstance(found, RuntimeReleaseFound)
+    assert found.builds is not None
+    assert found.builds.files == frozenset({"linux-x64", "osx-arm64-tar", "src"})
+    assert found.builds.version == "16.0.0"
+    # A row whose files cannot be read states nothing about its builds.
+    for version in ("15.14.0", "15.13.0"):
+        other = select_release(index, _node(version))
+        assert isinstance(other, RuntimeReleaseFound)
+        assert other.builds is None
+
+
+def test_a_python_release_carries_no_builds() -> None:
+    target = _python("3.13.0")
+    payloads = {
+        PYTHON_RELEASE_INDEX_URL: python_release_index({"3.13.0": "2024-10-07"})
+    }
+
+    found = select_release(_index(target, payloads), target)
+
+    assert isinstance(found, RuntimeReleaseFound)
+    assert found.builds is None
+
+
 def test_a_version_missing_from_a_readable_index_is_absent_not_failed() -> None:
     target = _python("3.13.99")
     payloads = {

@@ -19,6 +19,7 @@ from dependency_compat_mcp.adapters.protocol import (
 from dependency_compat_mcp.adapters.pypi import (
     project_page_url,
 )
+from dependency_compat_mcp.adapters.runtimes import NODE_RELEASE_INDEX_URL
 from dependency_compat_mcp.domain import npm_platform, versions
 from dependency_compat_mcp.domain.claims import (
     CompatibilityStatement,
@@ -41,6 +42,11 @@ from dependency_compat_mcp.domain.evaluate import (
     Unknown,
     Unsupported,
     Verdict,
+)
+from dependency_compat_mcp.domain.node_builds import (
+    NodeBuilds,
+    has_build,
+    render_builds,
 )
 from dependency_compat_mcp.domain.relations import (
     ResolvedRelation,
@@ -768,6 +774,47 @@ def _note_platform_environment(
     return verdict, tuple(added)
 
 
+def _note_runtime_build(
+    verdict: Verdict, relation: ResolvedRelation, builds: NodeBuilds | None
+) -> tuple[Verdict, tuple[Evidence, ...]]:
+    """Say so when nodejs.org publishes no official build of the Node.js release for the
+    platform the npm install states.
+
+    Node.js 15.14.0 lists no ``osx-arm64`` file, so with ``{"os": "darwin", "cpu":
+    "arm64"}`` there is no official binary to run it natively: it has to be built from
+    source or run under Rosetta. ``engines.node`` cannot say that, and the verdict, which
+    answers the declaration, stands.
+    """
+    subject, runtime = relation.declaring, relation.declared_about
+    if (
+        builds is None
+        or not isinstance(subject, NpmTarget)
+        or not isinstance(runtime, NodeRuntimeTarget)
+        or subject.environment is None
+        or has_build(builds.files, dict(subject.environment)) is not False
+    ):
+        return verdict, ()
+    published = render_builds(builds.files)
+    evidence = NarrativeEvidence(
+        id="node:builds",
+        tier="A",
+        source_type="official_release_index",
+        title="Node.js release index",
+        url=NODE_RELEASE_INDEX_URL,
+        substantiates=(
+            f"The Node.js release index lists official builds of Node.js "
+            f"{builds.version} for {published}."
+        ),
+        provenance=Fetched(retrieved_at=builds.retrieved_at),
+    )
+    notice = Notice(
+        code="runtime_no_build_for_environment",
+        evidence_ids=(evidence.id,),
+        detail=published,
+    )
+    return _with_notice(verdict, notice), (evidence,)
+
+
 def _note_prerelease_exclusion(
     verdict: Verdict,
     relation: ResolvedRelation,
@@ -1222,6 +1269,8 @@ def annotate(
     relation: ResolvedRelation,
     declaring: ReleaseDocument | None,
     declared: ReleaseDocument | None,
+    *,
+    runtime_builds: NodeBuilds | None = None,
 ) -> tuple[Verdict, tuple[Evidence, ...]]:
     """Add every notice a decided verdict carries, with the evidence those notices cite.
 
@@ -1264,6 +1313,7 @@ def annotate(
     verdict, environment_wheel_evidence = _note_environment_wheels(
         verdict, relation, declaring, declared
     )
+    verdict, build_evidence = _note_runtime_build(verdict, relation, runtime_builds)
     return verdict, (
         *reverse_evidence,
         *wheel_evidence,
@@ -1276,4 +1326,5 @@ def annotate(
         *platform_environment_evidence,
         *python_evidence,
         *environment_wheel_evidence,
+        *build_evidence,
     )
