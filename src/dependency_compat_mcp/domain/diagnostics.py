@@ -75,6 +75,7 @@ type NoticeCode = Literal[
     "counterpart_deprecated",
     "gate_contradicts_statement",
     "counterpart_declares_subject",
+    "runtime_named_as_package",
 ]
 
 LIMITATION_CODES: Final[tuple[LimitationCode, ...]] = (
@@ -91,6 +92,7 @@ NOTICE_CODES: Final[tuple[NoticeCode, ...]] = (
     "counterpart_deprecated",
     "gate_contradicts_statement",
     "counterpart_declares_subject",
+    "runtime_named_as_package",
 )
 
 

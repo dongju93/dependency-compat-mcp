@@ -121,6 +121,7 @@ from dependency_compat_mcp.domain.targets import (
     TargetId,
     name_of,
     namespace_of,
+    shares_runtime_name,
     version_of,
 )
 from dependency_compat_mcp.infra.cache import TtlCache
@@ -354,6 +355,7 @@ class CompatibilityService:
         verdict, reverse_evidence = _note_reverse_declaration(
             verdict, relation, declaring_side, declared_side
         )
+        verdict = _note_runtime_lookalike(verdict, relation)
         return self._check_result(
             relation,
             declaring_side,
@@ -1069,6 +1071,24 @@ def _selected_claims(
     if declaring_side.document is None:
         return ()
     return select_claims(declaring_side.document, TargetId.of(relation.declared_about))
+
+
+def _note_runtime_lookalike(verdict: Verdict, relation: ResolvedRelation) -> Verdict:
+    """Point at the runtime namespace when an open answer names a package called like one.
+
+    Only an ``Unknown`` gets it: a decided verdict means the package itself was the
+    subject of a real declaration, and the caller asked about the package it meant.
+    """
+    if not isinstance(verdict, Unknown) or not any(
+        shares_runtime_name(t) for t in (relation.declaring, relation.declared_about)
+    ):
+        return verdict
+    return replace(
+        verdict,
+        notices=sorted_notices(
+            (*verdict.notices, Notice(code="runtime_named_as_package"))
+        ),
+    )
 
 
 def _note_reverse_declaration(

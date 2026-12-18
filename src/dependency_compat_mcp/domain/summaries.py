@@ -59,6 +59,7 @@ from dependency_compat_mcp.domain.targets import (
     Target,
     name_of,
     namespace_of,
+    shares_runtime_name,
     version_of,
 )
 
@@ -172,6 +173,12 @@ _EVIDENCE_NOT_FOUND: Final = (
 _NO_DECLARED_RELATIONSHIP: Final = (
     "{declaring} declares no relationship to {declared_about}."
 )
+# Appended to any open answer that names `npm:node` or `pypi:python`: the caller almost
+# always meant the runtime, and nothing else in the result says that namespace exists.
+_RUNTIME_LOOKALIKE: Final = (
+    " {lookalike} names a package, not the {runtime} runtime; to check against the "
+    'runtime itself, pass namespace "runtime" with name "{runtime}".'
+)
 _COUNTERPART_DECLARES: Final = (
     " {declared_about} does declare a requirement on {declaring}; swap the two "
     "arguments to have that declaration evaluated."
@@ -226,6 +233,7 @@ TEMPLATES: Final[tuple[str, ...]] = (
     _EVIDENCE_NOT_FOUND,
     _NO_DECLARED_RELATIONSHIP,
     _COUNTERPART_DECLARES,
+    _RUNTIME_LOOKALIKE,
     _CONDITIONAL_ENVIRONMENT,
     _CONDITIONAL_EXTRA,
     _OPEN_UPPER_BOUND,
@@ -370,6 +378,17 @@ def _resolved_summary(
         rule=relation.rule.name,
         **values,
     )
+    if isinstance(verdict, Unknown) and any(
+        notice.code == "runtime_named_as_package" for notice in verdict.notices
+    ):
+        lookalike = next(
+            target
+            for target in (relation.declared_about, relation.declaring)
+            if shares_runtime_name(target)
+        )
+        summary += _RUNTIME_LOOKALIKE.format(
+            lookalike=render_target(lookalike), runtime=name_of(lookalike)
+        )
     if relation.direction == "reversed":
         # Without this the caller cannot tell that the server answered by reading the other
         # argument's declaration, which is the one mistake 04 wants surfaced.

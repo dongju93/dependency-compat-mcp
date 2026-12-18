@@ -87,6 +87,8 @@ EXPECTED_TEMPLATES: tuple[str, ...] = (
     "{declaring} declares no relationship to {declared_about}.",
     " {declared_about} does declare a requirement on {declaring}; swap the two "
     "arguments to have that declaration evaluated.",
+    " {lookalike} names a package, not the {runtime} runtime; to check against the "
+    'runtime itself, pass namespace "runtime" with name "{runtime}".',
     "{declaring}'s requirement for {declared_about} is conditional on {expression}; "
     "the request carries no environment, so compatibility is unknown.",
     "{declaring}'s requirement for {declared_about} applies only when {expression} is "
@@ -460,6 +462,8 @@ def _template_skeletons() -> set[str]:
                 change_count=0,
                 additional_count=0,
                 expression='sys_platform == "win32"',
+                lookalike="pypi:example-library 2.0",
+                runtime="requires_python",
             )
         )
         for template in TEMPLATES
