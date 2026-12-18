@@ -34,6 +34,7 @@ publisher's message. That is the npm counterpart of a yank notice, so it is carr
 :class:`~dependency_compat_mcp.domain.claims.DeprecatedInfo` rather than dropped.
 """
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -43,6 +44,7 @@ from dependency_compat_mcp.adapters.protocol import (
     AliasedDependency,
     BundledDependency,
     LookupFailed,
+    PlatformRestriction,
     ReleaseDocument,
     ReleaseLookup,
     ReleaseNotFound,
@@ -313,6 +315,7 @@ def parse_manifest(
         aliases=_aliases(payload, context),
         unranged_optional_peers=_unranged_optional_peers(payload, context),
         bundled=_bundled(payload, context),
+        platform=_platform(payload, context),
     )
 
 
@@ -579,6 +582,70 @@ def _bundled(
             )
         )
     return tuple(found)
+
+
+# A platform entry is one of npm's platform names (`darwin`, `x64`, `musl`), optionally
+# negated. Anything else is not an entry npm could match, and keeping it out means only such
+# tokens reach a summary.
+_PLATFORM_ENTRY: Final = re.compile(r"!?[a-z0-9_]{1,32}")
+
+
+def _platform(
+    manifest: Mapping[str, object], context: _Context
+) -> PlatformRestriction | None:
+    """The ``os``, ``cpu`` and ``libc`` fields, when any of them restricts installation.
+
+    npm reads each as a list, accepts a lone string as a one-entry list, and treats a list
+    whose only entry is ``any`` as no restriction (``npm-install-checks``). Entries that are
+    not platform names are dropped, and an ``os`` or ``cpu`` field left empty restricts
+    nothing. A ``libc`` field always restricts to Linux, so it is kept as ``any`` then.
+    """
+    fields = {
+        key: _platform_entries(manifest.get(key)) for key in ("os", "cpu", "libc")
+    }
+    raw_libc = manifest.get("libc")
+    if not fields["libc"] and (
+        isinstance(raw_libc, list) or (isinstance(raw_libc, str) and raw_libc)
+    ):
+        # Unlike `os` and `cpu`, any `libc` field fails where npm detects no C library,
+        # which is everywhere but Linux - `["any"]` included (`checkPlatform`).
+        fields["libc"] = ("any",)
+    if not any(fields.values()):
+        return None
+    listed = "; ".join(
+        f"{key} {', '.join(values)}" for key, values in fields.items() if values
+    )
+    return PlatformRestriction(
+        os=fields["os"],
+        cpu=fields["cpu"],
+        libc=fields["libc"],
+        evidence=NarrativeEvidence(
+            id="npm:platform",
+            tier="A",
+            source_type="registry_metadata",
+            title=context.title,
+            url=context.url,
+            substantiates=(
+                f"{context.target.name} {context.target.version} limits the platforms "
+                f"it installs on: {listed}."
+            ),
+            provenance=context.provenance,
+        ),
+    )
+
+
+def _platform_entries(raw: object) -> tuple[str, ...]:
+    values = [raw] if isinstance(raw, str) else raw
+    if not isinstance(values, list):
+        return ()
+    entries = tuple(
+        value
+        for value in values
+        if isinstance(value, str) and _PLATFORM_ENTRY.fullmatch(value)
+    )
+    if entries == ("any",):
+        return ()
+    return entries
 
 
 def _installs_own_name(

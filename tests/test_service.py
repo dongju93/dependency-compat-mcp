@@ -1086,6 +1086,41 @@ def test_context_marks_a_requirement_the_release_bundles() -> None:
     assert len(abbrev["evidence_ids"]) == 1
 
 
+def test_context_names_the_platforms_an_npm_release_installs_on() -> None:
+    """fsevents 2.3.3 installs on macOS only; npm refuses it elsewhere."""
+    fetcher = FakeFetcher(
+        payloads={
+            npm_url("fsevents", "2.3.3"): {
+                **npm_manifest("fsevents", "2.3.3", engines={"node": ">=11.0.0"}),
+                "os": ["darwin"],
+            },
+        }
+    )
+    result = _context(build_service(fetcher), ("npm", "fsevents", "2.3.3"))
+
+    (notice,) = [n for n in result["notices"] if n["code"] == "platform_restricted"]
+    assert notice["detail"] == "os: darwin"
+    evidence = {e["id"]: e for e in result["evidence"]}
+    (evidence_id,) = notice["evidence_ids"]
+    assert (
+        "limits the platforms it installs on: os darwin."
+        in (evidence[evidence_id]["substantiates"])
+    )
+    assert result["summary"].endswith(
+        " Its manifest limits installation to os darwin; npm refuses to install it on "
+        "other platforms, and skips it when it is an optional dependency."
+    )
+
+
+def test_context_gives_no_platform_notice_to_an_unrestricted_release() -> None:
+    fetcher = FakeFetcher(
+        payloads={npm_url("chalk", "5.3.0"): npm_manifest("chalk", "5.3.0")}
+    )
+    result = _context(build_service(fetcher), ("npm", "chalk", "5.3.0"))
+    assert not result["notices"]
+    assert "limits installation" not in result["summary"]
+
+
 def test_an_alias_alone_is_still_no_declared_relationship() -> None:
     fetcher = FakeFetcher(
         payloads={

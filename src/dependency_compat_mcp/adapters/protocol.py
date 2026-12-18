@@ -41,6 +41,7 @@ __all__ = [
     "LatestReleaseFailed",
     "LatestReleaseLookup",
     "LookupFailed",
+    "PlatformRestriction",
     "RegistryAdapter",
     "ReleaseDocument",
     "ReleaseLookup",
@@ -94,6 +95,33 @@ class BundledDependency:
 
 
 @dataclass(frozen=True, slots=True)
+class PlatformRestriction:
+    """The platforms an npm release's manifest lets it install on (``os``, ``cpu``, ``libc``).
+
+    fsevents 2.3.3 lists ``"os": ["darwin"]``: npm refuses it elsewhere with
+    ``EBADPLATFORM``, and skips it when it is an optional dependency. Each field keeps the
+    publisher's entries, negations (``!win32``) included; an empty field restricts nothing.
+    """
+
+    os: tuple[str, ...]
+    cpu: tuple[str, ...]
+    libc: tuple[str, ...]
+    evidence: Evidence
+
+    def render(self) -> str:
+        """``os: darwin; cpu: x64, arm64`` - the fields that restrict, in npm's order."""
+        return "; ".join(
+            f"{field}: {', '.join(values)}"
+            for field, values in (
+                ("os", self.os),
+                ("cpu", self.cpu),
+                ("libc", self.libc),
+            )
+            if values
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class ReleaseDocument:
     """One exact release, fully parsed.
 
@@ -135,6 +163,8 @@ class ReleaseDocument:
     unranged_optional_peers: tuple[UnrangedOptionalPeer, ...] = ()
     # npm only: dependencies shipped inside the package (`bundleDependencies`).
     bundled: tuple[BundledDependency, ...] = ()
+    # npm only: the `os`, `cpu` and `libc` fields, when any of them restricts.
+    platform: PlatformRestriction | None = None
 
 
 @dataclass(frozen=True, slots=True)
