@@ -975,6 +975,43 @@ def test_a_repeated_lookup_is_served_from_cache() -> None:
     assert first["verdict"] == second["verdict"] == "supported"
 
 
+def test_concurrent_requests_share_one_fetch_per_document() -> None:
+    """A cold cache costs one request per document, however many callers arrive."""
+
+    class YieldingFetcher(FakeFetcher):
+        # A real fetch suspends while waiting on the network; without that, each caller
+        # would finish before the next one started and nothing would overlap.
+        @override
+        async def get_json(self, url: str) -> HttpResult:
+            await asyncio.sleep(0.01)
+            return await super().get_json(url)
+
+    fetcher = YieldingFetcher(
+        payloads={
+            npm_url("react", "19.1.1"): npm_manifest(
+                "react", "19.1.1", engines={"node": ">=18 <23"}
+            )
+        }
+    )
+    service = build_service(fetcher)
+
+    async def five_at_once() -> list[str]:
+        results = await asyncio.gather(
+            *(
+                service.check_compatibility(
+                    parse_target("npm", "react", "19.1.1"),
+                    parse_target("runtime", "node", "22.17.0"),
+                )
+                for _ in range(5)
+            )
+        )
+        return [result.model_dump(mode="json")["verdict"] for result in results]
+
+    assert asyncio.run(five_at_once()) == ["supported"] * 5
+    assert fetcher.calls.count(npm_url("react", "19.1.1")) == 1
+    assert fetcher.calls.count(NODE_RELEASE_INDEX_URL) == 1
+
+
 def test_a_failed_registry_lookup_is_not_cached() -> None:
     """One timeout must not be replayed as `lookup_failed` for the whole TTL."""
     url = pypi_url("django", "5.2")
