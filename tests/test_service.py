@@ -2489,6 +2489,8 @@ def test_a_closed_branch_of_an_engines_union_states_its_own_versions(
     )
 
     assert result["verdict"] == verdict
+    # Both releases fall inside the range, so npm has nothing to warn about.
+    assert all(n["code"] != "engines_node_mismatch" for n in result["notices"])
 
 
 @pytest.mark.parametrize(
@@ -2519,6 +2521,12 @@ def test_an_engines_range_that_misses_node_names_the_side(
     [cause] = result["decision_causes"]
     assert cause["kind"] == "claim_outside_range"
     assert cause["position"] == position
+    (notice,) = [n for n in result["notices"] if n["code"] == "engines_node_mismatch"]
+    assert notice["evidence_ids"] == cause["evidence_ids"]
+    assert (
+        f" npm warns (EBADENGINE) when installing npm:lint 9.0.0 on runtime:node {node}, "
+        "which its engines.node range leaves out, and refuses when engine-strict is set."
+    ) in result["summary"]
     if position == "below":
         assert result["summary"].startswith(
             f"runtime:node {node} is older than every version"

@@ -413,6 +413,7 @@ class CompatibilityService:
         )
         verdict = _note_runtime_lookalike(verdict, relation)
         verdict = _note_same_package(verdict, relation)
+        verdict = _note_engines_node_mismatch(verdict, relation, declaring_side)
         verdict, wheel_evidence = _note_wheel_coverage(
             verdict, relation, declaring_side
         )
@@ -1736,6 +1737,41 @@ def _note_prerelease_exclusion(
 
 
 _NODE_RUNTIME: Final = TargetId(namespace="runtime", name=CanonicalName("node"))
+
+
+def _note_engines_node_mismatch(
+    verdict: Verdict,
+    relation: ResolvedRelation,
+    declaring_side: _Collected,
+) -> Verdict:
+    """Say what npm does when the Node.js release falls outside ``engines.node``.
+
+    ``engines.node`` is a support statement, so a Node.js outside it is not proven
+    incompatible and the answer stays open: eslint 9.17.0 states
+    ``^18.18.0 || ^20.9.0 || >=21.1.0`` and Node.js 18.17.0 is ``unknown``. npm still acts
+    on the range, though: it warns with EBADENGINE, and refuses under engine-strict. That
+    is an installer fact, not a compatibility verdict, so it is a notice on the statements
+    that leave the release out, matched with npm's own ``satisfies``.
+    """
+    document = declaring_side.document
+    if (
+        document is None
+        or not isinstance(relation.declaring, NpmTarget)
+        or not isinstance(relation.declared_about, NodeRuntimeTarget)
+    ):
+        return verdict
+    version = relation.declared_about.version
+    outside = tuple(
+        claim.evidence_id
+        for claim in document.claims
+        if isinstance(claim, CompatibilityStatement)
+        and claim.declared_about == _NODE_RUNTIME
+        and versions.admits(claim.expression, claim.scheme, version) is False
+    )
+    if not outside:
+        return verdict
+    notice = Notice(code="engines_node_mismatch", evidence_ids=outside)
+    return replace(verdict, notices=sorted_notices((*verdict.notices, notice)))
 
 
 def _statement_explanation(statement: CompatibilityStatement) -> str:

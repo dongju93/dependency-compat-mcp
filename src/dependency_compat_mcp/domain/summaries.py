@@ -322,6 +322,10 @@ _DEV_DEPENDENCY: Final = (
     "{declaring} itself is the project being installed, never for a project that "
     "depends on it, so its range there is not a requirement."
 )
+_ENGINES_NODE_MISMATCH: Final = (
+    " npm warns (EBADENGINE) when installing {declaring} on {declared_about}, which its "
+    "engines.node range leaves out, and refuses when engine-strict is set."
+)
 _COUNTERPART_DECLARES: Final = (
     " {declared_about} does declare a requirement on {declaring}; swap the two "
     "arguments to have that declaration evaluated."
@@ -441,6 +445,7 @@ TEMPLATES: Final[tuple[str, ...]] = (
     _INSTALLED_UNDER_ALIAS,
     _OPTIONAL_PEER_WITHOUT_RANGE,
     _DEV_DEPENDENCY,
+    _ENGINES_NODE_MISMATCH,
     _BUNDLED,
     _PLATFORM_RESTRICTED,
     _YANKED,
@@ -869,6 +874,10 @@ def _resolved_summary(
     if platform_detail:
         summary += _PLATFORM_RESTRICTED.format(
             declared_about=declared_about, platforms=_render_platforms(platform_detail)
+        )
+    if "engines_node_mismatch" in codes:
+        summary += _ENGINES_NODE_MISMATCH.format(
+            declaring=declaring, declared_about=declared_about
         )
     if "counterpart_optional_peer_without_range" in codes:
         summary += _OPTIONAL_PEER_WITHOUT_RANGE.format(

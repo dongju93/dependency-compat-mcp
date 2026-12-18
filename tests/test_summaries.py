@@ -124,6 +124,8 @@ EXPECTED_TEMPLATES: tuple[str, ...] = (
     " {declaring} lists {package} in devDependencies, which npm installs only when "
     "{declaring} itself is the project being installed, never for a project that "
     "depends on it, so its range there is not a requirement.",
+    " npm warns (EBADENGINE) when installing {declaring} on {declared_about}, which its "
+    "engines.node range leaves out, and refuses when engine-strict is set.",
     " {declaring} ships its own copy of {package} (bundleDependencies), so npm uses that "
     "copy rather than installing a {package} release from the registry.",
     " {declared_about} installs only on {platforms}; npm refuses it on other platforms, "
