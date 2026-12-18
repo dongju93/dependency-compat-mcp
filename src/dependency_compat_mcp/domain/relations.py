@@ -35,6 +35,7 @@ __all__ = [
     "ResolvedRelation",
     "RuleName",
     "UnsupportedRelation",
+    "comparable_classes",
     "direction_of",
     "requires_declared_relationship",
     "resolve_relation",
@@ -121,6 +122,21 @@ class UnsupportedRelation:
 
 
 type RelationResolution = ResolvedRelation | UnsupportedRelation
+
+
+def comparable_classes(target_class: TargetClass) -> tuple[TargetClass, ...]:
+    """Every class a rule pairs ``target_class`` with, in either argument position.
+
+    A directional rule pairs a class with itself, so either order reaches it; a
+    canonicalizable rule may be asked from either side. So both keys of every rule count,
+    and the order is the rule table's, for byte-stable output.
+    """
+    found: list[TargetClass] = []
+    for declaring, declared_about in RULES:
+        for side, other in ((declaring, declared_about), (declared_about, declaring)):
+            if side == target_class and other not in found:
+                found.append(other)
+    return tuple(found)
 
 
 def resolve_relation(subject: Target, counterpart: Target) -> RelationResolution:

@@ -16,6 +16,7 @@ from dependency_compat_mcp.domain.relations import (
     RelationResolution,
     ResolvedRelation,
     UnsupportedRelation,
+    comparable_classes,
     resolve_relation,
 )
 from dependency_compat_mcp.domain.targets import (
@@ -25,6 +26,8 @@ from dependency_compat_mcp.domain.targets import (
     Pep440Version,
     PyPITarget,
     PythonRuntimeTarget,
+    RegistryClass,
+    RuntimeClass,
     SemverVersion,
     Target,
     classify,
@@ -248,3 +251,17 @@ def test_property_resolve_relation_is_total_and_self_consistent() -> None:
                 # Only a canonicalizable rule may be read backwards.
                 assert resolution.rule.policy == "canonicalizable"
                 assert resolution.declaring is counterpart
+
+
+def test_comparable_classes_read_both_positions_of_every_rule() -> None:
+    """A canonicalizable rule may be asked from either side, so a runtime has a partner."""
+    assert set(comparable_classes(RegistryClass("pypi"))) == {
+        RegistryClass("pypi"),
+        RuntimeClass("python"),
+    }
+    assert comparable_classes(RuntimeClass("python")) == (RegistryClass("pypi"),)
+    assert set(comparable_classes(RegistryClass("npm"))) == {
+        RegistryClass("npm"),
+        RuntimeClass("node"),
+    }
+    assert comparable_classes(RuntimeClass("node")) == (RegistryClass("npm"),)
