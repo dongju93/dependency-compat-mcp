@@ -228,6 +228,12 @@ _INSTALLED_UNDER_ALIAS: Final = (
     " {declaring} also installs a separate copy of {package} under an alias; the "
     "package reaches that copy only by the alias, so it does not answer this check."
 )
+# Appended to `no_declared_relationship` when the subject names the counterpart only in
+# `peerDependenciesMeta`: "no relationship" alone would hide that the publisher mentions it.
+_OPTIONAL_PEER_WITHOUT_RANGE: Final = (
+    " {declaring} marks {package} as an optional peer in peerDependenciesMeta but gives "
+    "it no range in peerDependencies, so npm checks no version of it."
+)
 _COUNTERPART_DECLARES: Final = (
     " {declared_about} does declare a requirement on {declaring}; swap the two "
     "arguments to have that declaration evaluated."
@@ -294,6 +300,7 @@ TEMPLATES: Final[tuple[str, ...]] = (
     _NO_WHEEL_FOR_RUNTIME,
     _NO_DISTRIBUTION_FOR_RUNTIME,
     _INSTALLED_UNDER_ALIAS,
+    _OPTIONAL_PEER_WITHOUT_RANGE,
     _CONDITIONAL_ENVIRONMENT,
     _CONDITIONAL_EXTRA,
     _OPEN_UPPER_BOUND,
@@ -549,6 +556,10 @@ def _resolved_summary(
         )
     if "counterpart_installed_under_alias" in codes:
         summary += _INSTALLED_UNDER_ALIAS.format(
+            declaring=declaring, package=name_of(relation.declared_about)
+        )
+    if "counterpart_optional_peer_without_range" in codes:
+        summary += _OPTIONAL_PEER_WITHOUT_RANGE.format(
             declaring=declaring, package=name_of(relation.declared_about)
         )
     if isinstance(verdict, Unknown) and "runtime_named_as_package" in codes:

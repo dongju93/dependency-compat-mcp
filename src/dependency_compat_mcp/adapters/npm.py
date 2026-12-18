@@ -45,6 +45,7 @@ from dependency_compat_mcp.adapters.protocol import (
     ReleaseDocument,
     ReleaseLookup,
     ReleaseNotFound,
+    UnrangedOptionalPeer,
 )
 from dependency_compat_mcp.domain import versions
 from dependency_compat_mcp.domain.claims import (
@@ -55,6 +56,7 @@ from dependency_compat_mcp.domain.claims import (
     EvidenceId,
     Fetched,
     InstallationGate,
+    NarrativeEvidence,
     SourceId,
     VersionConstraintEvidence,
 )
@@ -308,6 +310,7 @@ def parse_manifest(
         evidence=tuple(evidence),
         deprecated=_deprecated_info(payload),
         aliases=_aliases(payload, context),
+        unranged_optional_peers=_unranged_optional_peers(payload, context),
     )
 
 
@@ -518,6 +521,47 @@ def _aliases(
             )
         )
     return tuple(aliases)
+
+
+def _unranged_optional_peers(
+    manifest: Mapping[str, object], context: _Context
+) -> tuple[UnrangedOptionalPeer, ...]:
+    """Optional peers that ``peerDependenciesMeta`` names and ``peerDependencies`` omits.
+
+    npm reads peer edges from ``peerDependencies`` only, so such a name constrains nothing;
+    it is kept apart from the claims and reported, never evaluated.
+    """
+    peers = manifest.get("peerDependencies")
+    ranged = frozenset(
+        name
+        for name in (peers if isinstance(peers, dict) else {})
+        if isinstance(name, str)
+    )
+    found: list[UnrangedOptionalPeer] = []
+    for raw_name in sorted(_optional_peers(manifest) - ranged):
+        try:
+            package = parse_npm_name(raw_name)
+        except InputError:
+            continue
+        found.append(
+            UnrangedOptionalPeer(
+                package=package,
+                evidence=NarrativeEvidence(
+                    id=f"npm:peerDependenciesMeta:{package}",
+                    tier="A",
+                    source_type="registry_metadata",
+                    title=context.title,
+                    url=context.url,
+                    substantiates=(
+                        f"{context.target.name} {context.target.version} marks "
+                        f'"{raw_name}" optional in peerDependenciesMeta and gives it no '
+                        "range in peerDependencies."
+                    ),
+                    provenance=context.provenance,
+                ),
+            )
+        )
+    return tuple(found)
 
 
 def _parse_alias(spec: str) -> tuple[CanonicalName, str] | None:

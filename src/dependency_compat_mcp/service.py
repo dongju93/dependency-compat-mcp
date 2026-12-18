@@ -383,6 +383,9 @@ class CompatibilityService:
             declaring_side,
             taken={item.id for item in (*reverse_evidence, *wheel_evidence)},
         )
+        verdict, peer_evidence = _note_unranged_optional_peer(
+            verdict, relation, declaring_side
+        )
         return self._check_result(
             relation,
             declaring_side,
@@ -390,7 +393,7 @@ class CompatibilityService:
             verdict,
             latest,
             no_newer,
-            (*reverse_evidence, *wheel_evidence, *alias_evidence),
+            (*reverse_evidence, *wheel_evidence, *alias_evidence, *peer_evidence),
         )
 
     def _evaluate(
@@ -1360,6 +1363,42 @@ def _note_aliased_copy(
         return verdict, ()
     notice = Notice(
         code="counterpart_installed_under_alias",
+        evidence_ids=tuple(item.id for item in evidence),
+    )
+    return (
+        replace(verdict, notices=sorted_notices((*verdict.notices, notice))),
+        evidence,
+    )
+
+
+def _note_unranged_optional_peer(
+    verdict: Verdict,
+    relation: ResolvedRelation,
+    declaring_side: _Collected,
+) -> tuple[Verdict, tuple[Evidence, ...]]:
+    """Say so when the subject names the counterpart only as a rangeless optional peer.
+
+    typescript-eslint 8.15.0 against typescript stays ``no_declared_relationship``: the name sits
+    in ``peerDependenciesMeta`` alone, which npm never turns into a version check. Only that
+    answer gets the notice; any other verdict already rests on a real declaration.
+    """
+    document = declaring_side.document
+    if (
+        document is None
+        or not isinstance(verdict, Unknown)
+        or verdict.reason != "no_declared_relationship"
+        or not isinstance(relation.declared_about, NpmTarget)
+    ):
+        return verdict, ()
+    evidence = tuple(
+        peer.evidence
+        for peer in document.unranged_optional_peers
+        if peer.package == relation.declared_about.name
+    )
+    if not evidence:
+        return verdict, ()
+    notice = Notice(
+        code="counterpart_optional_peer_without_range",
         evidence_ids=tuple(item.id for item in evidence),
     )
     return (
