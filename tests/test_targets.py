@@ -593,10 +593,46 @@ def test_an_environment_is_kept_sorted_and_fills_python_version() -> None:
 
     assert isinstance(target, PyPITarget)
     assert target.environment == (
+        ("os_name", "posix"),
+        ("platform_system", "Linux"),
         ("python_full_version", "3.12.4"),
         ("python_version", "3.12"),
         ("sys_platform", "linux"),
     )
+
+
+@pytest.mark.parametrize(
+    ("stated", "filled"),
+    [
+        (
+            {"platform_system": "Windows"},
+            {"sys_platform": "win32", "platform_system": "Windows", "os_name": "nt"},
+        ),
+        (
+            {"sys_platform": "darwin", "os_name": "posix"},
+            {"sys_platform": "darwin", "platform_system": "Darwin", "os_name": "posix"},
+        ),
+        (
+            {"implementation_name": "pypy"},
+            {"implementation_name": "pypy", "platform_python_implementation": "PyPy"},
+        ),
+        # Values that pair with more than one platform fill nothing.
+        ({"os_name": "posix"}, {"os_name": "posix"}),
+        ({"sys_platform": "cygwin"}, {"sys_platform": "cygwin"}),
+        ({"sys_platform": "freebsd14"}, {"sys_platform": "freebsd14"}),
+        (
+            {"sys_platform": "android", "platform_system": "Android"},
+            {"sys_platform": "android", "platform_system": "Android"},
+        ),
+    ],
+)
+def test_an_environment_fills_the_values_its_interpreter_reports_with_them(
+    stated: dict[str, str], filled: dict[str, str]
+) -> None:
+    target = parse_target("pypi", "pandas", "2.2.3", environment=stated)
+
+    assert isinstance(target, PyPITarget)
+    assert dict(target.environment or ()) == filled
 
 
 def test_unstated_and_empty_environments_stay_distinct() -> None:
@@ -622,6 +658,24 @@ def test_unstated_and_empty_environments_stay_distinct() -> None:
             "different Python lines",
         ),
         ({"sys_platform": " linux"}, "surrounding_whitespace", ""),
+        (
+            {"sys_platform": "linux", "platform_system": "Darwin"},
+            "environment_inconsistent",
+            "one interpreter",
+        ),
+        (
+            {"sys_platform": "win32", "os_name": "posix"},
+            "environment_inconsistent",
+            "os_name 'posix'",
+        ),
+        (
+            {
+                "implementation_name": "cpython",
+                "platform_python_implementation": "PyPy",
+            },
+            "environment_inconsistent",
+            "one interpreter",
+        ),
     ],
 )
 def test_malformed_environments_are_input_errors(

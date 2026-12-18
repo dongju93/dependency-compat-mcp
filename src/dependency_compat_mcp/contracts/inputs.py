@@ -100,7 +100,8 @@ class TargetInput(BaseModel):
                 "them; comparisons on values left out stay open. Accepted keys: "
                 + ", ".join(ENVIRONMENT_VARIABLES)
                 + ". python_version is filled from python_full_version when only the "
-                "latter is given. Only the declaring side's environment is read; it "
+                "latter is given, and sys_platform, platform_system and os_name, or "
+                "the two implementation names, fill each other. Only the declaring side's environment is read; it "
                 "applies to the whole install, so a stated Python is also checked "
                 "against both releases' Requires-Python and wheels, and a stated "
                 "sys_platform or platform_machine narrows the wheels counted. Against "
