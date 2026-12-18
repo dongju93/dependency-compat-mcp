@@ -15,6 +15,7 @@ from typing import Annotated
 from pydantic import BaseModel, ConfigDict, Field
 
 from dependency_compat_mcp.domain.targets import (
+    ENVIRONMENT_VARIABLES,
     MAX_EXTRAS,
     MAX_NAME_LENGTH,
     MAX_NAMESPACE_LENGTH,
@@ -87,7 +88,25 @@ class TargetInput(BaseModel):
             ),
         ),
     ] = None
+    environment: Annotated[
+        dict[str, str] | None,
+        Field(
+            default=None,
+            max_length=len(ENVIRONMENT_VARIABLES),
+            description=(
+                "PyPI only: PEP 508 environment values of the install, for example "
+                "{'python_version': '3.12', 'sys_platform': 'linux'}. Requirements whose "
+                "environment marker compares a stated value are settled as pip settles "
+                "them; comparisons on values left out stay open. Accepted keys: "
+                + ", ".join(ENVIRONMENT_VARIABLES)
+                + ". python_version is filled from python_full_version when only the "
+                "latter is given. Only the declaring side's environment is read."
+            ),
+        ),
+    ] = None
 
     def parse(self) -> Target:
         """Promote this DTO to the domain sum type, or raise ``InputError``."""
-        return parse_target(self.namespace, self.name, self.version, self.extras)
+        return parse_target(
+            self.namespace, self.name, self.version, self.extras, self.environment
+        )

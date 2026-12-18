@@ -165,7 +165,8 @@ _CONFLICTING_EVIDENCE: Final = (
 # rather than the cause is precisely what this list replaced.
 _CONDITIONAL_ENVIRONMENT: Final = (
     "{declaring}'s requirement for {declared_about} is conditional on {expression}; "
-    "the request carries no environment, so compatibility is unknown."
+    "the request does not state the environment it reads, so compatibility is "
+    "unknown."
 )
 _CONDITIONAL_EXTRA: Final = (
     "{declaring}'s requirement for {declared_about} applies only when {expression} is "
@@ -367,6 +368,10 @@ _EXTRA_NOT_SELECTED: Final = (
     " {declaring} requires {package} only where {marker}; the extras this install "
     "selects do not satisfy that, so pip does not install {package} for it."
 )
+_ENVIRONMENT_EXCLUDED: Final = (
+    " {declaring} requires {package} only where {marker}; that does not hold in the "
+    "stated environment, so pip does not install {package} for it."
+)
 _ENGINES_NODE_MISMATCH: Final = (
     " npm warns (EBADENGINE) when installing {declaring} on {declared_about}, which its "
     "engines.node range leaves out, and refuses when engine-strict is set."
@@ -510,6 +515,7 @@ TEMPLATES: Final[tuple[str, ...]] = (
     _OPTIONAL_PEER_WITHOUT_RANGE,
     _DEV_DEPENDENCY,
     _EXTRA_NOT_SELECTED,
+    _ENVIRONMENT_EXCLUDED,
     _ENGINES_NODE_MISMATCH,
     _BUNDLED,
     _PLATFORM_RESTRICTED,
@@ -1053,20 +1059,17 @@ def _resolved_summary(
         summary += _DEV_DEPENDENCY.format(
             declaring=declaring, package=name_of(relation.declared_about)
         )
-    extra_marker = next(
-        (
-            notice.detail
-            for notice in verdict.notices
-            if notice.code == "counterpart_extra_not_selected"
-        ),
-        None,
-    )
-    if extra_marker is not None:
-        summary += _EXTRA_NOT_SELECTED.format(
-            declaring=declaring,
-            package=name_of(relation.declared_about),
-            marker=extra_marker,
-        )
+    for notice in verdict.notices:
+        template = {
+            "counterpart_extra_not_selected": _EXTRA_NOT_SELECTED,
+            "counterpart_environment_excluded": _ENVIRONMENT_EXCLUDED,
+        }.get(notice.code)
+        if template is not None:
+            summary += template.format(
+                declaring=declaring,
+                package=name_of(relation.declared_about),
+                marker=notice.detail,
+            )
     if isinstance(verdict, Unknown) and "runtime_named_as_package" in codes:
         lookalike = next(
             target

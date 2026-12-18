@@ -194,6 +194,7 @@ def test_stdio_publishes_every_argument_with_a_type_and_a_description(
             assert node["type"] == "object"
             assert node["description"] == ARGUMENT_DESCRIPTIONS[tool["name"]][argument]
             assert sorted(node["properties"]) == [
+                "environment",
                 "extras",
                 "name",
                 "namespace",

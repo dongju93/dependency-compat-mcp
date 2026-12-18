@@ -98,8 +98,8 @@ from dependency_compat_mcp.domain.claims import (
     SourceCheck,
     SourceId,
     YankedInfo,
-    apply_extras,
     claim_evidence_id,
+    settle_marker,
 )
 from dependency_compat_mcp.domain.context import (
     ContextConstraint,
@@ -821,7 +821,9 @@ class CompatibilityService:
             case CoreMetadata():
                 return replace(
                     side,
-                    document=_with_extras(with_core_metadata(document, lookup), target),
+                    document=_with_install(
+                        with_core_metadata(document, lookup), target
+                    ),
                     checks=(
                         *side.checks,
                         SourceCheck(
@@ -1318,7 +1320,7 @@ class CompatibilityService:
         match lookup:
             case ReleaseDocument():
                 return _Collected(
-                    document=_with_extras(lookup, requested),
+                    document=_with_install(lookup, requested),
                     released_at=lookup.released_at,
                     eol=EolNotApplicable(),
                     yanked=lookup.yanked,
@@ -1425,25 +1427,39 @@ def _statement_explanation(statement: CompatibilityStatement) -> str:
 
 
 def _release_of(target: Target) -> Target:
-    """The release a registry document is about: the target without its extras."""
-    if isinstance(target, PyPITarget) and target.extras is not None:
-        return replace(target, extras=None)
+    """The release a registry document is about: the target without its install choices."""
+    if isinstance(target, PyPITarget) and (
+        target.extras is not None or target.environment is not None
+    ):
+        return replace(target, extras=None, environment=None)
     return target
 
 
-def _with_extras(document: ReleaseDocument, target: Target) -> ReleaseDocument:
-    """``document`` with its extra-guarded markers settled for ``target``'s extras.
+def _with_install(document: ReleaseDocument, target: Target) -> ReleaseDocument:
+    """``document`` with its markers settled for what ``target`` states about the install.
 
     Applied to every document a side is given, including one rebuilt from core metadata,
     so the decision procedure, the notices and the context all read the same claims.
     """
-    if not isinstance(target, PyPITarget) or target.extras is None:
+    if not isinstance(target, PyPITarget) or (
+        target.extras is None and target.environment is None
+    ):
         return document
-    extras = frozenset(str(extra) for extra in target.extras)
+    extras = (
+        None
+        if target.extras is None
+        else frozenset(str(extra) for extra in target.extras)
+    )
+    environment = dict(target.environment or ())
     return replace(
         document,
         claims=tuple(
-            replace(claim, condition=apply_extras(claim.condition, extras))
+            replace(
+                claim,
+                condition=settle_marker(
+                    claim.condition, extras=extras, environment=environment
+                ),
+            )
             if isinstance(claim, InstallationGate) and claim.condition is not None
             else claim
             for claim in document.claims

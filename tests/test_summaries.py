@@ -140,6 +140,8 @@ EXPECTED_TEMPLATES: tuple[str, ...] = (
     "depends on it, so its range there is not a requirement.",
     " {declaring} requires {package} only where {marker}; the extras this install "
     "selects do not satisfy that, so pip does not install {package} for it.",
+    " {declaring} requires {package} only where {marker}; that does not hold in the "
+    "stated environment, so pip does not install {package} for it.",
     " npm warns (EBADENGINE) when installing {declaring} on {declared_about}, which its "
     "engines.node range leaves out, and refuses when engine-strict is set.",
     " {declaring} ships its own copy of {package} (bundleDependencies), so npm uses that "
@@ -150,7 +152,8 @@ EXPECTED_TEMPLATES: tuple[str, ...] = (
     "is pinned.",
     " {target} is marked deprecated by its publisher, and npm warns when installing it.",
     "{declaring}'s requirement for {declared_about} is conditional on {expression}; "
-    "the request carries no environment, so compatibility is unknown.",
+    "the request does not state the environment it reads, so compatibility is "
+    "unknown.",
     "{declaring}'s requirement for {declared_about} applies only when {expression} is "
     "selected; the request does not state its extras, so compatibility is unknown.",
     " Where it applies, its declared range {range} admits {declared_about}.",
@@ -573,8 +576,8 @@ def test_an_environment_marker_cause_quotes_the_marker() -> None:
     )
     assert summary == (
         "pypi:example-framework 5.2's requirement for runtime:python 3.13.0 is conditional "
-        'on sys_platform == "win32"; the request carries no environment, so '
-        "compatibility is unknown."
+        'on sys_platform == "win32"; the request does not state the environment it '
+        "reads, so compatibility is unknown."
     )
 
 

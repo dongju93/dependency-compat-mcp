@@ -114,6 +114,18 @@ class TargetOut(_Out):
             ),
         ),
     ] = None
+    environment: Annotated[
+        dict[str, str] | None,
+        Field(
+            default=None,
+            exclude_if=lambda value: value is None,
+            description=(
+                "The PEP 508 environment values the install was evaluated with, "
+                "including a python_version filled from python_full_version. Absent "
+                "when none were stated."
+            ),
+        ),
+    ] = None
 
 
 class TargetIdOut(_Out):

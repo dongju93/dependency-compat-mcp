@@ -2388,7 +2388,7 @@ def test_a_conditional_requirement_rejecting_the_release_withholds_supported() -
     """The unconditional entry admits 2.5; the guarded one rejects it on older Pythons.
 
     Reading only the unconditional line would answer `supported`, which is false
-    wherever `python_version < "3.9"` holds, and the request carries no environment.
+    wherever `python_version < "3.9"` holds, and the request does not state the environment.
     """
     fetcher = FakeFetcher(
         payloads={
@@ -4360,3 +4360,118 @@ def test_context_reads_extra_guarded_constraints_with_the_stated_extras() -> Non
     }
     assert socks(selected)["holds"] is True
     assert selected["target"]["extras"] == ["socks"]
+
+
+def _environment_check(
+    service: CompatibilityService,
+    environment: dict[str, str] | None,
+    extras: list[str] | None = None,
+) -> dict[str, Any]:
+    return asyncio.run(
+        service.check_compatibility(
+            parse_target("pypi", "app", "1.0", extras, environment),
+            parse_target("pypi", "pysocks", "1.7.1"),
+        )
+    ).model_dump(mode="json")
+
+
+def test_a_stated_environment_makes_a_marked_requirement_decide() -> None:
+    _, service = _extras_service('PySocks<2; python_version < "3.11"')
+
+    result = _environment_check(service, {"python_full_version": "3.10.14"})
+
+    assert result["verdict"] == "supported"
+    assert result["subject"]["environment"] == {
+        "python_full_version": "3.10.14",
+        "python_version": "3.10",
+    }
+    assert "extras" not in result["subject"]
+
+
+def test_an_environment_outside_the_marker_names_the_condition() -> None:
+    _, service = _extras_service('PySocks<2; python_version < "3.11"')
+
+    result = _environment_check(service, {"python_version": "3.12"})
+
+    assert result["verdict"] == "unknown"
+    assert result["reason"] == "no_declared_relationship"
+    (notice,) = result["notices"]
+    assert notice["code"] == "counterpart_environment_excluded"
+    assert notice["detail"] == 'python_version < "3.11"'
+    assert set(notice["evidence_ids"]) <= {item["id"] for item in result["evidence"]}
+    assert result["summary"].endswith(
+        ' pypi:app 1.0 requires pysocks only where python_version < "3.11"; that '
+        "does not hold in the stated environment, so pip does not install pysocks "
+        "for it."
+    )
+
+
+def test_an_unstated_environment_leaves_a_marked_requirement_open() -> None:
+    _, service = _extras_service('PySocks<2; python_version < "3.11"')
+
+    result = _environment_check(service, None)
+
+    assert result["verdict"] == "unknown"
+    assert "environment" not in result["subject"]
+    (cause,) = result["decision_causes"]
+    assert cause["condition"]["kind"] == "environment_marker"
+
+
+def test_an_environment_that_leaves_a_variable_open_keeps_it_open() -> None:
+    _, service = _extras_service(
+        'PySocks<2; python_version < "3.11" and sys_platform == "win32"'
+    )
+
+    result = _environment_check(service, {"python_version": "3.10"})
+
+    assert result["verdict"] == "unknown"
+    (cause,) = result["decision_causes"]
+    assert cause["condition"]["variables"] == ["sys_platform"]
+
+
+def test_extras_and_environment_settle_one_marker_together() -> None:
+    _, service = _extras_service('PySocks<2; extra == "socks" and os_name == "nt"')
+
+    windows = _environment_check(service, {"os_name": "nt"}, ["socks"])
+    posix = _environment_check(service, {"os_name": "posix"}, ["socks"])
+    plain = _environment_check(service, {"os_name": "nt"}, [])
+
+    assert windows["verdict"] == "supported"
+    assert [notice["code"] for notice in posix["notices"]] == [
+        "counterpart_environment_excluded"
+    ]
+    assert [notice["code"] for notice in plain["notices"]] == [
+        "counterpart_extra_not_selected"
+    ]
+
+
+def test_an_environment_does_not_split_the_release_cache() -> None:
+    fetcher, service = _extras_service('PySocks<2; python_version < "3.11"')
+
+    _environment_check(service, {"python_version": "3.10"})
+    _environment_check(service, {"python_version": "3.12"})
+    result = _environment_check(service, None)
+
+    assert fetcher.calls.count(pypi_url("app", "1.0")) == 1
+    assert all("environment" not in row["target"] for row in result["sources_checked"])
+
+
+def test_context_reads_marked_constraints_with_the_stated_environment() -> None:
+    _, service = _extras_service('PySocks<2; python_version < "3.11"')
+
+    result = asyncio.run(
+        service.get_compatibility_context(
+            parse_target("pypi", "app", "1.0", None, {"python_version": "3.12"})
+        )
+    ).model_dump(mode="json")
+
+    assert result["target"]["environment"] == {"python_version": "3.12"}
+    assert next(
+        item["condition"]
+        for item in result["constraints"]
+        if item["counterpart"]["name"] == "pysocks"
+    ) == {
+        "kind": "decided_marker",
+        "expression": 'python_version < "3.11"',
+        "holds": False,
+    }

@@ -14,8 +14,8 @@ from dependency_compat_mcp.domain.claims import (
     MarkerCondition,
     MarkerDecidability,
     analyse_marker,
-    apply_extras,
     covers_every_python_version,
+    settle_marker,
 )
 from dependency_compat_mcp.domain.diagnostics import guard_of
 
@@ -320,7 +320,9 @@ def test_stated_extras_settle_only_the_extra_part_of_a_marker(
 ) -> None:
     """pip applies a requirement when its marker holds for the base install or for any
     selected extra; every other variable stays as open as it was."""
-    settled = apply_extras(analyse_marker(expression), frozenset(extras))
+    settled = settle_marker(
+        analyse_marker(expression), extras=frozenset(extras), environment={}
+    )
 
     assert settled.decidability == decidability
     assert settled.variables == variables
@@ -328,8 +330,10 @@ def test_stated_extras_settle_only_the_extra_part_of_a_marker(
 
 
 def test_an_extra_compared_other_than_by_equality_stays_open() -> None:
-    settled = apply_extras(
-        analyse_marker('python_version > "3" and extra in "abc"'), frozenset({"a"})
+    settled = settle_marker(
+        analyse_marker('python_version > "3" and extra in "abc"'),
+        extras=frozenset({"a"}),
+        environment={},
     )
 
     assert settled.decidability == "environment_dependent"
@@ -339,7 +343,9 @@ def test_an_extra_compared_other_than_by_equality_stays_open() -> None:
 def test_extras_leave_a_marker_without_an_extra_untouched() -> None:
     condition = analyse_marker('python_version < "3.10"')
 
-    assert apply_extras(condition, frozenset({"all"})) is condition
+    assert (
+        settle_marker(condition, extras=frozenset({"all"}), environment={}) is condition
+    )
 
 
 @pytest.mark.parametrize(
@@ -349,4 +355,85 @@ def test_a_marker_extras_cannot_read_is_left_guarded(expression: str) -> None:
     """Unsettled is weaker than the evidence, never stronger, so it is the fallback."""
     condition = analyse_marker(expression)
 
-    assert apply_extras(condition, frozenset({"a"})) is condition
+    assert (
+        settle_marker(condition, extras=frozenset({"a"}), environment={}) is condition
+    )
+
+
+@pytest.mark.parametrize(
+    ("expression", "extras", "environment", "decidability", "variables"),
+    [
+        (
+            'python_version < "3.11"',
+            None,
+            {"python_version": "3.12"},
+            "always_false",
+            (),
+        ),
+        (
+            'python_version < "3.11"',
+            None,
+            {"python_version": "3.10"},
+            "always_true",
+            (),
+        ),
+        (
+            'python_version < "3.11" and sys_platform == "win32"',
+            None,
+            {"python_version": "3.10"},
+            "environment_dependent",
+            ("sys_platform",),
+        ),
+        (
+            'sys_platform == "win32" and extra == "a"',
+            frozenset({"a"}),
+            {"sys_platform": "linux"},
+            "always_false",
+            (),
+        ),
+        (
+            'sys_platform == "win32" and extra == "a"',
+            None,
+            {"sys_platform": "win32"},
+            "extra_guarded",
+            ("extra",),
+        ),
+        ('platform_machine == ""', None, {"platform_machine": ""}, "always_true", ()),
+        (
+            'python_full_version >= "3.14"',
+            None,
+            {"python_full_version": "3.14.0+"},
+            "always_true",
+            (),
+        ),
+        (
+            'platform_release >= "5.10"',
+            None,
+            {"platform_release": "6.8.0"},
+            "always_true",
+            (),
+        ),
+        (
+            'platform_release >= "5.10"',
+            None,
+            {"platform_release": "6.8.0-generic"},
+            "always_false",
+            (),
+        ),
+    ],
+)
+def test_a_stated_environment_settles_the_variables_it_names(
+    expression: str,
+    extras: frozenset[str] | None,
+    environment: dict[str, str],
+    decidability: MarkerDecidability,
+    variables: tuple[str, ...],
+) -> None:
+    """Each stated comparison is evaluated by packaging, as pip evaluates it."""
+    settled = settle_marker(
+        analyse_marker(expression), extras=extras, environment=environment
+    )
+
+    assert settled.decidability == decidability
+    assert settled.variables == variables
+    assert settled.expression == expression
