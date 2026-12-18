@@ -78,13 +78,24 @@ class TtlCache[K: Hashable, V]:
         self._entries[key] = entry
         return value
 
-    def set(self, key: K, value: V) -> None:
-        """Store ``value`` under ``key``, refreshing its TTL and its recency."""
+    def set(self, key: K, value: V, *, ttl_seconds: float | None = None) -> None:
+        """Store ``value`` under ``key``, refreshing its TTL and its recency.
+
+        ``ttl_seconds`` shortens (or lengthens) this one entry's life; it defaults to the
+        cache's own TTL.
+        """
+        ttl = self._ttl_seconds if ttl_seconds is None else ttl_seconds
+        if ttl <= 0:
+            raise ValueError("ttl_seconds must be positive.")
         self._entries.pop(key, None)
-        self._entries[key] = (self._clock() + self._ttl_seconds, value)
+        self._entries[key] = (self._clock() + ttl, value)
         while len(self._entries) > self._max_entries:
             oldest = next(iter(self._entries))
             del self._entries[oldest]
+
+    def discard(self, key: K) -> None:
+        """Drop ``key`` if present; a missing key is not an error."""
+        self._entries.pop(key, None)
 
     def clear(self) -> None:
         """Drop every entry. Used by tests, and by anything that invalidates wholesale."""

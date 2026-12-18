@@ -23,6 +23,7 @@ the MCP layer:
 
 import asyncio
 import logging
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -135,6 +136,13 @@ type ReleaseCacheKey = tuple[SourceId, str, str, str]
 # Two release indexes and two support schedules; nothing else can enter these caches.
 _RUNTIME_CACHE_ENTRIES: Final = 2
 
+# How long an answer of absence may be replayed from memory. A release published a minute
+# ago must not stay "not found" for the whole TTL, so a registry 404 lives this long, and a
+# cached document that does not list the release asked about is read again - at most once
+# per document in this window, so a stream of questions about versions that do not exist
+# cannot turn every request into a fresh download.
+ABSENCE_RECHECK_SECONDS: Final = 60.0
+
 
 @dataclass(frozen=True, slots=True)
 class _Collected:
@@ -196,6 +204,8 @@ class CompatibilityService:
     fetcher: HttpxJsonFetcher | None = None
     cache_ttl_seconds: float = DEFAULT_CACHE_TTL_SECONDS
     request_budget_seconds: float = DEFAULT_REQUEST_BUDGET
+    # Elapsed-time source for every cache; monotonic, and replaceable only by tests.
+    clock: Callable[[], float] = time.monotonic
     _cache: TtlCache[ReleaseCacheKey, ReleaseLookup] = field(init=False, repr=False)
     _index_cache: TtlCache[SourceId, RuntimeIndexLookup] = field(init=False, repr=False)
     _lifecycle_cache: TtlCache[SourceId, RuntimeLifecycleLookup] = field(
@@ -216,22 +226,41 @@ class CompatibilityService:
     _publish_time_flights: SingleFlight[str, PublishTimesLookup] = field(
         init=False, repr=False
     )
+    # Documents re-read because they lacked a release, keyed like their own caches.
+    _rechecked: TtlCache[str, bool] = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
         if self.request_budget_seconds <= 0:
             raise ValueError("request_budget_seconds must be positive.")
-        self._cache = TtlCache(ttl_seconds=self.cache_ttl_seconds)
+        self._cache = TtlCache(ttl_seconds=self.cache_ttl_seconds, clock=self.clock)
         self._index_cache = TtlCache(
-            ttl_seconds=self.cache_ttl_seconds, max_entries=_RUNTIME_CACHE_ENTRIES
+            ttl_seconds=self.cache_ttl_seconds,
+            clock=self.clock,
+            max_entries=_RUNTIME_CACHE_ENTRIES,
         )
         self._lifecycle_cache = TtlCache(
-            ttl_seconds=self.cache_ttl_seconds, max_entries=_RUNTIME_CACHE_ENTRIES
+            ttl_seconds=self.cache_ttl_seconds,
+            clock=self.clock,
+            max_entries=_RUNTIME_CACHE_ENTRIES,
         )
         self._release_flights = SingleFlight()
         self._index_flights = SingleFlight()
         self._lifecycle_flights = SingleFlight()
-        self._publish_time_cache = TtlCache(ttl_seconds=self.cache_ttl_seconds)
+        self._publish_time_cache = TtlCache(
+            ttl_seconds=self.cache_ttl_seconds, clock=self.clock
+        )
         self._publish_time_flights = SingleFlight()
+        self._rechecked = TtlCache(ttl_seconds=self._absence_ttl(), clock=self.clock)
+
+    def _absence_ttl(self) -> float:
+        return min(ABSENCE_RECHECK_SECONDS, self.cache_ttl_seconds)
+
+    def _may_recheck(self, document_key: str) -> bool:
+        """Claim this window's one re-read of a document that lacked a release."""
+        if self._rechecked.get(document_key) is not None:
+            return False
+        self._rechecked.set(document_key, True)
+        return True
 
     # ----------------------------------------------------------------------------------
     # check_compatibility
@@ -393,30 +422,45 @@ class CompatibilityService:
         ]
         return settled[0], settled[1]
 
+    async def _publish_times(self, target: NpmTarget) -> PublishTimesLookup:
+        name = str(target.name)
+        cached = self._publish_time_cache.get(name)
+        if cached is not None:
+            return cached
+
+        async def fetch_and_store() -> PublishTimesLookup:
+            fetched = await self.npm.fetch_publish_times(target.name)
+            if isinstance(fetched, PublishTimes):
+                self._publish_time_cache.set(name, fetched)
+            return fetched
+
+        return await self._publish_time_flights.run(name, fetch_and_store)
+
     async def _with_publish_time(
         self, side: _Collected, target: Target, role: LookupRole
     ) -> _Collected:
         if not _wants_publish_time(side, target) or not isinstance(target, NpmTarget):
             return side
-        name = str(target.name)
-        times = self._publish_time_cache.get(name)
-        if times is None:
-
-            async def fetch_and_store() -> PublishTimesLookup:
-                fetched = await self.npm.fetch_publish_times(target.name)
-                if isinstance(fetched, PublishTimes):
-                    self._publish_time_cache.set(name, fetched)
-                return fetched
-
-            lookup = await self._publish_time_flights.run(name, fetch_and_store)
-            match lookup:
-                case PublishTimesFailed(detail=detail):
-                    return _publish_time_failed(side, target, role, detail)
-                case PublishTimes():
-                    times = lookup
-                case _:
-                    assert_never(lookup)
-        released_at = times.at(str(target.version))
+        version = str(target.version)
+        was_cached = self._publish_time_cache.get(str(target.name)) is not None
+        lookup = await self._publish_times(target)
+        if (
+            was_cached
+            and isinstance(lookup, PublishTimes)
+            and lookup.at(version) is None
+            and self._may_recheck(f"npm-time:{target.name}")
+        ):
+            # A packument cached before this version was published cannot date it.
+            self._publish_time_cache.discard(str(target.name))
+            lookup = await self._publish_times(target)
+        match lookup:
+            case PublishTimesFailed(detail=detail):
+                return _publish_time_failed(side, target, role, detail)
+            case PublishTimes():
+                times = lookup
+            case _:
+                assert_never(lookup)
+        released_at = times.at(version)
         if released_at is None:
             # The packument was read but holds no instant for this version; nothing
             # orders it, and saying so is a narrower coverage, not a missing release.
@@ -689,12 +733,29 @@ class CompatibilityService:
         return _runtime_collected(target, index=index, lifecycle=lifecycle, role=role)
 
     async def _runtime_index(self, target: Target) -> RuntimeIndexLookup:
-        return await self._cached_document(
+        source = index_source_id(target)
+        was_cached = self._index_cache.get(source) is not None
+        index = await self._cached_document(
             self._index_cache,
             self._index_flights,
-            index_source_id(target),
+            source,
             lambda: self.runtimes.fetch_index(target),
         )
+        if (
+            was_cached
+            and isinstance(select_release(index, target), RuntimeReleaseAbsent)
+            and self._may_recheck(f"runtime:{source}")
+        ):
+            # The cached index may predate the release; absence is only stated from a
+            # copy fresh enough to have listed it.
+            self._index_cache.discard(source)
+            index = await self._cached_document(
+                self._index_cache,
+                self._index_flights,
+                source,
+                lambda: self.runtimes.fetch_index(target),
+            )
+        return index
 
     async def _runtime_lifecycle(self, target: Target) -> RuntimeLifecycleLookup:
         return await self._cached_document(
@@ -747,7 +808,10 @@ class CompatibilityService:
 
         async def fetch_and_store() -> ReleaseLookup:
             fetched = await adapter.fetch_release(target)
-            if not isinstance(fetched, LookupFailed):
+            if isinstance(fetched, ReleaseNotFound):
+                # Absence is an answer, but one that a publish can overturn any minute.
+                self._cache.set(key, fetched, ttl_seconds=self._absence_ttl())
+            elif not isinstance(fetched, LookupFailed):
                 # A document and a 404 are answers the registry gave about this exact
                 # release. A failure is not: it is a fact about one attempt - a timeout, a
                 # 503, a rate limit - and caching it would replay that attempt as
