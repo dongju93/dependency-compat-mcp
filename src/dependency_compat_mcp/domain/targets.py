@@ -16,6 +16,7 @@ Two rules drive every parser here:
 """
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import ClassVar, Final, Literal, Self, assert_never
 
@@ -28,6 +29,7 @@ from packaging.version import InvalidVersion, Version
 from dependency_compat_mcp.domain.errors import InputError
 
 __all__ = [
+    "MAX_EXTRAS",
     "MAX_NAMESPACE_LENGTH",
     "MAX_NAME_LENGTH",
     "MAX_VERSION_LENGTH",
@@ -52,6 +54,7 @@ __all__ = [
     "classify",
     "name_of",
     "namespace_of",
+    "parse_extras",
     "parse_namespace",
     "parse_npm_name",
     "parse_pep440_version",
@@ -71,6 +74,7 @@ __all__ = [
 MAX_NAMESPACE_LENGTH: Final = 32
 MAX_NAME_LENGTH: Final = 200
 MAX_VERSION_LENGTH: Final = 100
+MAX_EXTRAS: Final = 16
 NAMESPACE_PATTERN: Final = r"^[a-z][a-z0-9_-]{0,31}$"
 
 type Namespace = Literal["pypi", "npm", "runtime"]
@@ -182,6 +186,11 @@ def scheme_of(version: ExactVersion) -> VersionScheme:
 class PyPITarget:
     name: CanonicalName
     version: Pep440Version
+    # The extras the install selects, as in `pip install fastapi[all]==0.115.6`, each
+    # normalised per PEP 685. `None` means the caller did not say, which leaves every
+    # extra-guarded requirement open; an empty set means a plain install, which settles
+    # them all as not applying. Only the declaring side's selection is ever read.
+    extras: frozenset[CanonicalName] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -384,10 +393,15 @@ def _requirement_hint(raw: str) -> str:
         requirement.name == raw
     ):  # pragma: no cover - the name grammar already accepted it
         return ""
+    extras = (
+        f" Pass its extras as extras: {sorted(requirement.extras)!r}."
+        if requirement.extras
+        else ""
+    )
     return (
         f" It reads as a requirement for {requirement.name!r}; pass the project name "
-        "alone in name and its exact release in version. Extras, version specifiers "
-        "and environment markers are not accepted."
+        "alone in name and its exact release in version. Version specifiers and "
+        f"environment markers are not accepted.{extras}"
     )
 
 
@@ -625,18 +639,58 @@ def _parse_node_runtime_version(raw: str) -> SemverVersion:
     return parse_semver_version(raw)
 
 
-def parse_target(namespace: str, name: str, version: str) -> Target:
+def parse_extras(raw: Sequence[str]) -> frozenset[CanonicalName]:
+    """Normalise the extras an install selects, as pip does (PEP 685).
+
+    An extra name follows the project-name grammar, so the same pattern and the same
+    normalisation apply: ``Standard`` and ``standard`` select one extra.
+    """
+    if len(raw) > MAX_EXTRAS:
+        raise InputError(
+            "value_too_long",
+            f"extras lists {len(raw)} names; at most {MAX_EXTRAS} are accepted.",
+            field="extras",
+        )
+    extras: set[CanonicalName] = set()
+    for item in raw:
+        _reject_untrimmed("extras", item, maximum=MAX_NAME_LENGTH)
+        if not _PYPI_NAME_RE.match(item):
+            raise InputError(
+                "name_syntax",
+                f"{item!r} is not a valid extra name. Pass each extra alone, as in "
+                "'standard' for fastapi[standard].",
+                field="extras",
+            )
+        extras.add(CanonicalName(str(canonicalize_name(item))))
+    return frozenset(extras)
+
+
+def parse_target(
+    namespace: str,
+    name: str,
+    version: str,
+    extras: Sequence[str] | None = None,
+) -> Target:
     """Parse one ``TargetInput`` into the domain sum type.
 
-    The three fields are checked in the 02 order (namespace grammar and registration,
-    then the namespace's name parser, then its exact-version parser) so the reported
-    error names the first field that actually failed.
+    The fields are checked in the 02 order (namespace grammar and registration, then the
+    namespace's name parser, then its exact-version parser, then the extras) so the
+    reported error names the first field that actually failed.
     """
     parsed_namespace = parse_namespace(namespace)
+    if extras is not None and parsed_namespace != "pypi":
+        raise InputError(
+            "extras_not_applicable",
+            "extras select optional dependency groups of a PyPI release; "
+            f"a {parsed_namespace} target has none. Leave extras out.",
+            field="extras",
+        )
     match parsed_namespace:
         case "pypi":
             return PyPITarget(
-                name=parse_pypi_name(name), version=parse_pep440_version(version)
+                name=parse_pypi_name(name),
+                version=parse_pep440_version(version),
+                extras=None if extras is None else parse_extras(extras),
             )
         case "npm":
             return NpmTarget(

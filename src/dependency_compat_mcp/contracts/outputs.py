@@ -101,6 +101,19 @@ class TargetOut(_Out):
     namespace: Namespace
     name: str
     version: str
+    # Present only on a PyPI target whose extras the caller stated, normalised and sorted;
+    # absent otherwise, so a response about a plain target is unchanged.
+    extras: Annotated[
+        list[str] | None,
+        Field(
+            default=None,
+            exclude_if=lambda value: value is None,
+            description=(
+                "The extras the install was evaluated with, normalised per PEP 685. "
+                "Absent when none were stated."
+            ),
+        ),
+    ] = None
 
 
 class TargetIdOut(_Out):

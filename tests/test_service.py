@@ -3262,7 +3262,7 @@ def test_an_extra_guard_is_reported_as_an_extra_not_an_environment() -> None:
     (cause,) = result["decision_causes"]
     assert cause["condition"]["kind"] == "extra_marker"
     assert cause["condition"]["expression"] == 'extra == "argon2"'
-    assert "selects no extra" in result["summary"]
+    assert "does not state its extras" in result["summary"]
 
 
 @pytest.mark.parametrize(
@@ -4236,3 +4236,127 @@ def test_a_cached_packument_is_read_again_for_a_version_it_lacks() -> None:
 
     assert _check(service, ("npm", "pkg", "1.1.0"), node)["verdict"] == "supported"
     assert fetcher.calls.count(npm_packument_url("pkg")) == 2
+
+
+def _extras_service(requirement: str) -> tuple[FakeFetcher, CompatibilityService]:
+    fetcher = FakeFetcher(
+        payloads={
+            pypi_url("app", "1.0"): pypi_release(
+                "app", "1.0", requires_dist=["base>=1", requirement]
+            ),
+            **{
+                pypi_url("pysocks", version): pypi_release(
+                    "pysocks", version, requires_dist=[]
+                )
+                for version in ("1.5.7", "1.7.1")
+            },
+        }
+    )
+    return fetcher, build_service(fetcher)
+
+
+def _extras_check(
+    service: CompatibilityService, extras: list[str] | None, version: str = "1.7.1"
+) -> dict[str, Any]:
+    return asyncio.run(
+        service.check_compatibility(
+            parse_target("pypi", "app", "1.0", extras),
+            parse_target("pypi", "pysocks", version),
+        )
+    ).model_dump(mode="json")
+
+
+def test_a_selected_extra_makes_its_requirement_decide() -> None:
+    _, service = _extras_service('PySocks!=1.5.7,>=1.5.6,<2; extra == "socks"')
+
+    allowed = _extras_check(service, ["Socks"])
+    refused = _extras_check(service, ["socks"], version="1.5.7")
+
+    assert allowed["verdict"] == "supported"
+    assert allowed["subject"]["extras"] == ["socks"]
+    assert refused["verdict"] == "unsupported"
+
+
+def test_unstated_extras_leave_an_extra_guarded_requirement_open() -> None:
+    _, service = _extras_service('PySocks!=1.5.7,>=1.5.6,<2; extra == "socks"')
+
+    result = _extras_check(service, None)
+
+    assert result["verdict"] == "unknown"
+    (cause,) = result["decision_causes"]
+    assert cause["condition"]["kind"] == "extra_marker"
+    assert "the request does not state its extras" in result["summary"]
+    assert "extras" not in result["subject"]
+
+
+def test_a_plain_install_names_the_extra_that_would_bring_the_counterpart() -> None:
+    _, service = _extras_service('PySocks!=1.5.7,>=1.5.6,<2; extra == "socks"')
+
+    result = _extras_check(service, [])
+
+    assert result["verdict"] == "unknown"
+    assert result["reason"] == "no_declared_relationship"
+    assert result["subject"]["extras"] == []
+    (notice,) = result["notices"]
+    assert notice["code"] == "counterpart_extra_not_selected"
+    assert notice["detail"] == 'extra == "socks"'
+    assert set(notice["evidence_ids"]) <= {item["id"] for item in result["evidence"]}
+    assert result["summary"].endswith(
+        ' pypi:app 1.0 requires pysocks only where extra == "socks"; the extras this '
+        "install selects do not satisfy that, so pip does not install pysocks for it."
+    )
+
+
+def test_an_extra_with_an_environment_condition_stays_environment_dependent() -> None:
+    _, service = _extras_service(
+        'PySocks<2; extra == "socks" and sys_platform == "win32"'
+    )
+
+    result = _extras_check(service, ["socks"])
+
+    assert result["verdict"] == "unknown"
+    (cause,) = result["decision_causes"]
+    assert cause["condition"] == {
+        "kind": "environment_marker",
+        "expression": 'extra == "socks" and sys_platform == "win32"',
+        "variables": ["sys_platform"],
+    }
+
+
+def test_extras_do_not_split_the_release_cache() -> None:
+    """The registry document is about the release; extras only change how it is read."""
+    fetcher, service = _extras_service('PySocks<2; extra == "socks"')
+
+    _extras_check(service, ["socks"])
+    _extras_check(service, [])
+    _extras_check(service, None)
+
+    assert fetcher.calls.count(pypi_url("app", "1.0")) == 1
+    result = _extras_check(service, ["socks"])
+    assert all("extras" not in row["target"] for row in result["sources_checked"])
+
+
+def test_context_reads_extra_guarded_constraints_with_the_stated_extras() -> None:
+    _, service = _extras_service('PySocks<2; extra == "socks"')
+
+    plain = asyncio.run(
+        service.get_compatibility_context(parse_target("pypi", "app", "1.0", []))
+    ).model_dump(mode="json")
+    selected = asyncio.run(
+        service.get_compatibility_context(parse_target("pypi", "app", "1.0", ["socks"]))
+    ).model_dump(mode="json")
+
+    def socks(result: dict[str, Any]) -> dict[str, Any]:
+        return next(
+            item["condition"]
+            for item in result["constraints"]
+            if item["counterpart"]["name"] == "pysocks"
+        )
+
+    assert socks(plain) == {
+        "kind": "decided_marker",
+        "expression": 'extra == "socks"',
+        "holds": False,
+    }
+    assert socks(selected)["holds"] is True
+    assert selected["target"]["extras"] == ["socks"]

@@ -193,7 +193,12 @@ def test_stdio_publishes_every_argument_with_a_type_and_a_description(
         for argument, node in schema["properties"].items():
             assert node["type"] == "object"
             assert node["description"] == ARGUMENT_DESCRIPTIONS[tool["name"]][argument]
-            assert sorted(node["properties"]) == ["name", "namespace", "version"]
+            assert sorted(node["properties"]) == [
+                "extras",
+                "name",
+                "namespace",
+                "version",
+            ]
 
 
 @pytest.mark.slow

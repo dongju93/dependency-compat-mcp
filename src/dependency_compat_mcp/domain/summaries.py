@@ -169,7 +169,7 @@ _CONDITIONAL_ENVIRONMENT: Final = (
 )
 _CONDITIONAL_EXTRA: Final = (
     "{declaring}'s requirement for {declared_about} applies only when {expression} is "
-    "selected; the request selects no extra, so compatibility is unknown."
+    "selected; the request does not state its extras, so compatibility is unknown."
 )
 # Appended to a conditional lead cause: what the declaration's range says where the
 # condition holds. The range is quoted verbatim; the open-ended case says only that, since
@@ -361,6 +361,12 @@ _DEV_DEPENDENCY: Final = (
     "{declaring} itself is the project being installed, never for a project that "
     "depends on it, so its range there is not a requirement."
 )
+# Appended to `no_declared_relationship` when the stated extras rule out the only
+# requirement: "no relationship" alone would hide that another extra brings it in.
+_EXTRA_NOT_SELECTED: Final = (
+    " {declaring} requires {package} only where {marker}; the extras this install "
+    "selects do not satisfy that, so pip does not install {package} for it."
+)
 _ENGINES_NODE_MISMATCH: Final = (
     " npm warns (EBADENGINE) when installing {declaring} on {declared_about}, which its "
     "engines.node range leaves out, and refuses when engine-strict is set."
@@ -503,6 +509,7 @@ TEMPLATES: Final[tuple[str, ...]] = (
     _INSTALLED_UNDER_ALIAS,
     _OPTIONAL_PEER_WITHOUT_RANGE,
     _DEV_DEPENDENCY,
+    _EXTRA_NOT_SELECTED,
     _ENGINES_NODE_MISMATCH,
     _BUNDLED,
     _PLATFORM_RESTRICTED,
@@ -1045,6 +1052,20 @@ def _resolved_summary(
     if "counterpart_dev_dependency" in codes:
         summary += _DEV_DEPENDENCY.format(
             declaring=declaring, package=name_of(relation.declared_about)
+        )
+    extra_marker = next(
+        (
+            notice.detail
+            for notice in verdict.notices
+            if notice.code == "counterpart_extra_not_selected"
+        ),
+        None,
+    )
+    if extra_marker is not None:
+        summary += _EXTRA_NOT_SELECTED.format(
+            declaring=declaring,
+            package=name_of(relation.declared_about),
+            marker=extra_marker,
         )
     if isinstance(verdict, Unknown) and "runtime_named_as_package" in codes:
         lookalike = next(

@@ -138,6 +138,8 @@ EXPECTED_TEMPLATES: tuple[str, ...] = (
     " {declaring} lists {package} in devDependencies, which npm installs only when "
     "{declaring} itself is the project being installed, never for a project that "
     "depends on it, so its range there is not a requirement.",
+    " {declaring} requires {package} only where {marker}; the extras this install "
+    "selects do not satisfy that, so pip does not install {package} for it.",
     " npm warns (EBADENGINE) when installing {declaring} on {declared_about}, which its "
     "engines.node range leaves out, and refuses when engine-strict is set.",
     " {declaring} ships its own copy of {package} (bundleDependencies), so npm uses that "
@@ -150,7 +152,7 @@ EXPECTED_TEMPLATES: tuple[str, ...] = (
     "{declaring}'s requirement for {declared_about} is conditional on {expression}; "
     "the request carries no environment, so compatibility is unknown.",
     "{declaring}'s requirement for {declared_about} applies only when {expression} is "
-    "selected; the request selects no extra, so compatibility is unknown.",
+    "selected; the request does not state its extras, so compatibility is unknown.",
     " Where it applies, its declared range {range} admits {declared_about}.",
     " Where it applies, its declared range {range} includes {declared_about} but has "
     "no upper bound.",
@@ -582,7 +584,7 @@ def test_an_extra_marker_cause_says_it_is_an_extra() -> None:
         PYTHON_RELATION,
     )
     assert 'extra == "argon2"' in summary
-    assert "selects no extra" in summary
+    assert "does not state its extras" in summary
 
 
 def test_the_summary_narrates_the_first_cause_and_counts_the_rest() -> None:

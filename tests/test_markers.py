@@ -14,6 +14,7 @@ from dependency_compat_mcp.domain.claims import (
     MarkerCondition,
     MarkerDecidability,
     analyse_marker,
+    apply_extras,
     covers_every_python_version,
 )
 from dependency_compat_mcp.domain.diagnostics import guard_of
@@ -277,3 +278,75 @@ def test_python_version_markers_with_a_gap_or_another_shape_are_not(
     expressions: tuple[str, ...],
 ) -> None:
     assert not covers_every_python_version([analyse_marker(e) for e in expressions])
+
+
+@pytest.mark.parametrize(
+    ("expression", "extras", "decidability", "variables"),
+    [
+        ('extra == "socks"', {"socks"}, "always_true", ()),
+        ('extra == "socks"', set(), "always_false", ()),
+        ('extra == "socks"', {"all"}, "always_false", ()),
+        ('extra == "Socks"', {"socks"}, "always_true", ()),
+        ('"socks" == extra', {"socks"}, "always_true", ()),
+        ('extra != "dev"', set(), "always_true", ()),
+        ('extra == "a" or extra == "b"', {"b"}, "always_true", ()),
+        (
+            'python_version < "3.10" and extra == "all"',
+            {"all"},
+            "environment_dependent",
+            ("python_version",),
+        ),
+        ('python_version < "3.10" and extra == "all"', set(), "always_false", ()),
+        (
+            'extra == "a" or sys_platform == "win32"',
+            set(),
+            "environment_dependent",
+            ("sys_platform",),
+        ),
+        ('extra == "a" or sys_platform == "win32"', {"a"}, "always_true", ()),
+        (
+            '(extra == "a" or extra == "b") and os_name == "nt"',
+            {"b"},
+            "environment_dependent",
+            ("os_name",),
+        ),
+    ],
+)
+def test_stated_extras_settle_only_the_extra_part_of_a_marker(
+    expression: str,
+    extras: set[str],
+    decidability: MarkerDecidability,
+    variables: tuple[str, ...],
+) -> None:
+    """pip applies a requirement when its marker holds for the base install or for any
+    selected extra; every other variable stays as open as it was."""
+    settled = apply_extras(analyse_marker(expression), frozenset(extras))
+
+    assert settled.decidability == decidability
+    assert settled.variables == variables
+    assert settled.expression == expression
+
+
+def test_an_extra_compared_other_than_by_equality_stays_open() -> None:
+    settled = apply_extras(
+        analyse_marker('python_version > "3" and extra in "abc"'), frozenset({"a"})
+    )
+
+    assert settled.decidability == "environment_dependent"
+    assert settled.variables == ("python_version",)
+
+
+def test_extras_leave_a_marker_without_an_extra_untouched() -> None:
+    condition = analyse_marker('python_version < "3.10"')
+
+    assert apply_extras(condition, frozenset({"all"})) is condition
+
+
+@pytest.mark.parametrize(
+    "expression", ['extra == "a" and', '"x" == "x" and extra == "a"']
+)
+def test_a_marker_extras_cannot_read_is_left_guarded(expression: str) -> None:
+    """Unsettled is weaker than the evidence, never stronger, so it is the fallback."""
+    condition = analyse_marker(expression)
+
+    assert apply_extras(condition, frozenset({"a"})) is condition
