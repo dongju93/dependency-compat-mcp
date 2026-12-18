@@ -442,6 +442,7 @@ def _add_dependencies(
                 evidence_id=identifier,
                 optional_peer=optional_peer,
                 optional_dependency=section == "optionalDependencies",
+                peer=section == "peerDependencies",
                 not_a_range=not_a_range,
             )
         )

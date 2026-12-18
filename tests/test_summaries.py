@@ -85,6 +85,9 @@ EXPECTED_TEMPLATES: tuple[str, ...] = (
     " {declared_about} is a pre-release; its version number is within the range, but npm "
     "matches a pre-release only against a range that names a pre-release of the same "
     "major.minor.patch.",
+    " {declaring} lists {package} as a regular dependency rather than a peer, so npm "
+    "installs a {package} release within that range for {declaring} alone, nested "
+    "beside a different {package} the project uses; the two do not share one copy.",
     "No release was found for {declaring} or {declared_about}, "
     "so the pair was not evaluated.",
     "No release was found for {declaring}, so the pair was not evaluated.",
