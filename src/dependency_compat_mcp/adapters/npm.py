@@ -532,7 +532,9 @@ def _bundled(
 
     npm accepts the field under either spelling, as a list of names or as ``true`` for
     every entry of ``dependencies``. A listed name only counts when ``dependencies`` or
-    ``optionalDependencies`` declares it too, since that is the copy npm packs.
+    ``optionalDependencies`` declares it too, since that is the copy npm packs. A name whose
+    specifier is an alias for another package (``"semver": "npm:chalk@^5"``) packs that
+    other package under the name, so it is left out: it is not a copy of ``semver``.
     """
     raw = manifest.get("bundleDependencies")
     if raw is None:
@@ -555,6 +557,8 @@ def _bundled(
             package = parse_npm_name(raw_name)
         except InputError:
             continue
+        if not _installs_own_name(manifest, raw_name, package):
+            continue
         found.append(
             BundledDependency(
                 package=package,
@@ -574,6 +578,24 @@ def _bundled(
             )
         )
     return tuple(found)
+
+
+def _installs_own_name(
+    manifest: Mapping[str, object], raw_name: str, package: CanonicalName
+) -> bool:
+    """Does the entry npm reads for ``raw_name`` install the package of that name?
+
+    ``optionalDependencies`` overrides ``dependencies`` for the same key, as in
+    ``_add_dependencies``; an alias to a different package installs that package instead.
+    """
+    for section in ("optionalDependencies", "dependencies"):
+        entries = manifest.get(section)
+        if isinstance(entries, dict) and isinstance(entries.get(raw_name), str):
+            aliased = _parse_alias(entries[raw_name])
+            if aliased is not None:
+                return aliased[0] == package
+            return not entries[raw_name].strip().startswith(_ALIAS_PREFIX)
+    return False
 
 
 def _unranged_optional_peers(

@@ -317,6 +317,23 @@ def test_bundle_dependencies_true_bundles_every_dependency() -> None:
     )
 
 
+def test_a_bundled_alias_is_not_a_copy_of_its_key() -> None:
+    """`"semver": "npm:chalk@^5"` bundles chalk under the name semver."""
+    payload = load("npm_sample_package.json")["versions"]["4.19.2"]
+    payload["dependencies"] = {
+        "semver": "npm:chalk@^5.0.0",
+        "debug": "npm:debug@^4.3.0",
+        "ms": "^2.1.0",
+    }
+    payload["optionalDependencies"] = {"ms": "npm:other@^1.0.0"}
+    payload["bundleDependencies"] = ["semver", "debug", "ms"]
+    document = parse_manifest(npm_target(), payload, retrieved_at=RETRIEVED_AT)
+    assert isinstance(document, ReleaseDocument)
+
+    # A same-name alias installs debug itself; the optional override of ms does not.
+    assert [item.package.value for item in document.bundled] == ["debug"]
+
+
 @pytest.mark.parametrize("value", [False, "semver", {"semver": True}])
 def test_a_malformed_bundle_field_bundles_nothing(value: object) -> None:
     payload = load("npm_sample_package.json")["versions"]["4.19.2"]
