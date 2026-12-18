@@ -571,18 +571,18 @@ def test_an_unsupported_relation_costs_no_lookup() -> None:
 
 
 def test_the_summary_names_the_release_that_was_not_found() -> None:
-    """`pypi:python` is no PyPI project; the summary says which argument to correct."""
+    """Only one side is missing; the summary says which argument to correct."""
     fetcher = FakeFetcher(
         payloads={pypi_url("requests", "2.32.3"): pypi_release("requests", "2.32.3")}
     )
     service = build_service(fetcher)
 
     result = _check(
-        service, ("pypi", "requests", "2.32.3"), ("pypi", "python", "3.12.0")
+        service, ("pypi", "requests", "2.32.3"), ("pypi", "missing", "3.12.0")
     )
     assert result["reason"] == "release_not_found"
     assert result["summary"] == (
-        "No release was found for pypi:python 3.12.0, so the pair was not evaluated."
+        "No release was found for pypi:missing 3.12.0, so the pair was not evaluated."
     )
 
     result = _check(service, ("pypi", "missing", "1.0"), ("pypi", "requests", "2.32.3"))
@@ -599,6 +599,62 @@ def test_the_summary_names_both_releases_when_neither_was_found() -> None:
         "No release was found for pypi:a 1.0 or pypi:b 1.0, "
         "so the pair was not evaluated."
     )
+
+
+def test_npm_node_in_an_open_answer_points_at_the_runtime() -> None:
+    """`npm:node` is a package; a caller asking about engines.node meant the runtime."""
+    fetcher = FakeFetcher(
+        payloads={
+            npm_url("webpack", "5.96.1"): npm_manifest(
+                "webpack", "5.96.1", engines={"node": ">=10.13.0"}
+            ),
+            npm_url("node", "20.0.0"): npm_manifest("node", "20.0.0"),
+        }
+    )
+    result = _check(
+        build_service(fetcher), ("npm", "webpack", "5.96.1"), ("npm", "node", "20.0.0")
+    )
+
+    assert result["reason"] == "no_declared_relationship"
+    assert [n["code"] for n in result["notices"]] == ["runtime_named_as_package"]
+    assert result["summary"].endswith(
+        "npm:node 20.0.0 names a package, not the node runtime; to check against "
+        'the runtime itself, pass namespace "runtime" with name "node".'
+    )
+
+
+def test_pypi_python_that_is_not_found_points_at_the_runtime() -> None:
+    fetcher = FakeFetcher(
+        payloads={pypi_url("requests", "2.32.3"): pypi_release("requests", "2.32.3")}
+    )
+    result = _check(
+        build_service(fetcher),
+        ("pypi", "requests", "2.32.3"),
+        ("pypi", "python", "3.12.0"),
+    )
+
+    assert result["reason"] == "release_not_found"
+    assert [n["code"] for n in result["notices"]] == ["runtime_named_as_package"]
+    assert 'pass namespace "runtime" with name "python"' in result["summary"]
+
+
+def test_a_decided_verdict_on_the_node_package_gets_no_pointer() -> None:
+    """A package that really depends on `npm:node` was asked about correctly."""
+    fetcher = FakeFetcher(
+        payloads={
+            npm_url("app", "1.0.0"): npm_manifest(
+                "app", "1.0.0", dependencies={"node": "^20.0.0"}
+            ),
+            npm_url("node", "20.1.0"): npm_manifest("node", "20.1.0"),
+        }
+    )
+    result = _check(
+        build_service(fetcher), ("npm", "app", "1.0.0"), ("npm", "node", "20.1.0")
+    )
+
+    assert result["verdict"] == "supported"
+    assert result["notices"] == []
+    assert "runtime" not in result["summary"]
 
 
 def test_a_missing_release_is_reported_apart_from_a_failed_lookup() -> None:

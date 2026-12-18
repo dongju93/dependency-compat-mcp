@@ -57,6 +57,7 @@ __all__ = [
     "parse_semver_version",
     "parse_target",
     "scheme_of",
+    "shares_runtime_name",
     "target_id",
     "version_of",
 ]
@@ -238,6 +239,18 @@ def name_of(target: Target) -> CanonicalName:
             return target.name
         case _:
             assert_never(target)
+
+
+def shares_runtime_name(target: Target) -> bool:
+    """Whether a package argument carries a registered runtime's name.
+
+    ``npm:node`` is a real package (a Node.js binary distribution) and ``pypi:python`` is
+    no project at all, but both are what a caller writes when it means the runtime.
+    """
+    return (
+        isinstance(target, PyPITarget | NpmTarget)
+        and str(target.name) in REGISTERED_RUNTIME_NAMES
+    )
 
 
 @dataclass(frozen=True, slots=True)
