@@ -1464,6 +1464,7 @@ def test_context_reports_the_release_own_yank() -> None:
     ]
     assert result["summary"] == (
         "pypi:django 5.2: 1 declared constraint(s) from registry metadata. "
+        "It requires runtime:python >=3.10,<3.14. "
         "pypi:django 5.2 has been yanked from PyPI; pip installs it only when that "
         "exact version is pinned."
     )
