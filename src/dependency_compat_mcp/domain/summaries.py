@@ -85,6 +85,14 @@ _RELEASE_NOT_FOUND: Final = (
     "No release was found for {declaring} or {declared_about}, "
     "so the pair was not evaluated."
 )
+# One sentence per missing side, rather than "A or B" for every case: the caller has to
+# know which argument to correct, and `sources_checked` is the only other place that says.
+_DECLARING_NOT_FOUND: Final = (
+    "No release was found for {declaring}, so the pair was not evaluated."
+)
+_DECLARED_ABOUT_NOT_FOUND: Final = (
+    "No release was found for {declared_about}, so the pair was not evaluated."
+)
 _LOOKUP_FAILED: Final = (
     "A required source could not be read, so {declaring} and {declared_about} "
     "were not evaluated."
@@ -210,6 +218,8 @@ TEMPLATES: Final[tuple[str, ...]] = (
     _SUPPORTED,
     _UNSUPPORTED,
     _RELEASE_NOT_FOUND,
+    _DECLARING_NOT_FOUND,
+    _DECLARED_ABOUT_NOT_FOUND,
     _LOOKUP_FAILED,
     _RELATION_NOT_SUPPORTED,
     _CONFLICTING_EVIDENCE,
@@ -268,8 +278,21 @@ def _counterpart_pointer(verdict: Unknown) -> str:
     return ""
 
 
+def _release_not_found_template(*, declaring_found: bool, declared_found: bool) -> str:
+    if declaring_found and not declared_found:
+        return _DECLARED_ABOUT_NOT_FOUND
+    if declared_found and not declaring_found:
+        return _DECLARING_NOT_FOUND
+    # Both missing, or a caller that did not say which: the sentence names both.
+    return _RELEASE_NOT_FOUND
+
+
 def _unknown_template(
-    verdict: Unknown, *, declaring_is_latest: bool = False
+    verdict: Unknown,
+    *,
+    declaring_is_latest: bool = False,
+    declaring_found: bool = False,
+    declared_found: bool = False,
 ) -> tuple[str, dict[str, str]]:
     match verdict.reason:
         case "relation_not_supported":
@@ -279,7 +302,9 @@ def _unknown_template(
                 "relation_not_supported cannot describe a resolved relation"
             )
         case "release_not_found":
-            return _RELEASE_NOT_FOUND, {}
+            return _release_not_found_template(
+                declaring_found=declaring_found, declared_found=declared_found
+            ), {}
         case "lookup_failed":
             return _LOOKUP_FAILED, {}
         case "conflicting_evidence":
@@ -311,7 +336,12 @@ def _unknown_template(
 
 
 def _resolved_summary(
-    verdict: Verdict, relation: ResolvedRelation, *, declaring_is_latest: bool
+    verdict: Verdict,
+    relation: ResolvedRelation,
+    *,
+    declaring_is_latest: bool,
+    declaring_found: bool,
+    declared_found: bool,
 ) -> str:
     declaring = render_target(relation.declaring)
     declared_about = render_target(relation.declared_about)
@@ -325,7 +355,10 @@ def _resolved_summary(
             values = {"evidence_count": len(ids)}
         case Unknown():
             template, cause_values = _unknown_template(
-                verdict, declaring_is_latest=declaring_is_latest
+                verdict,
+                declaring_is_latest=declaring_is_latest,
+                declaring_found=declaring_found,
+                declared_found=declared_found,
             )
             values = dict(cause_values)
         case _:
@@ -349,17 +382,27 @@ def summarise_verdict(
     resolution: RelationResolution,
     *,
     declaring_is_latest: bool = False,
+    declaring_found: bool = False,
+    declared_found: bool = False,
 ) -> str:
     """Render the one-line summary for a ``check_compatibility`` result.
 
     ``declaring_is_latest`` is the registry's word, read at request time, that the
     declaring release is the newest one it lists. It only adds a sentence after an open
     upper bound; it never changes which cause is narrated or what the verdict is.
+
+    ``declaring_found`` and ``declared_found`` say which releases were found, so that a
+    ``release_not_found`` summary names the one that was not. Left at their defaults the
+    sentence names both, which is never wrong, only less precise.
     """
     match resolution:
         case ResolvedRelation():
             return _resolved_summary(
-                verdict, resolution, declaring_is_latest=declaring_is_latest
+                verdict,
+                resolution,
+                declaring_is_latest=declaring_is_latest,
+                declaring_found=declaring_found,
+                declared_found=declared_found,
             )
         case UnsupportedRelation(subject=subject, counterpart=counterpart):
             match verdict:
