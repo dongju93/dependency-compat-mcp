@@ -424,6 +424,11 @@ class InstallationGate:
     lower_bound: BoundedVersion | None
     condition: MarkerCondition | None
     evidence_id: EvidenceId
+    # An npm peer the publisher marked optional in `peerDependenciesMeta`. npm does not
+    # install it, but a copy that is installed beside the package must still satisfy the
+    # range, so the gate decides a pair exactly as any other peer does. The flag only keeps
+    # the response from calling it something the package needs.
+    optional_peer: bool = False
 
 
 @dataclass(frozen=True, slots=True)

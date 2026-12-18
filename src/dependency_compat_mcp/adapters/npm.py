@@ -378,6 +378,9 @@ def _add_dependencies(
     entries = manifest.get(section)
     if not isinstance(entries, dict):
         return
+    optional = (
+        _optional_peers(manifest) if section == "peerDependencies" else frozenset()
+    )
     # Sorted so the output does not depend on the registry's key order.
     for raw_name in sorted(key for key in entries if isinstance(key, str)):
         raw_range = entries[raw_name]
@@ -395,6 +398,7 @@ def _add_dependencies(
             continue
 
         identifier: EvidenceId = f"npm:{section}:{dependency}"
+        optional_peer = raw_name in optional
         claims.append(
             InstallationGate(
                 declared_about=TargetId(namespace="npm", name=dependency),
@@ -402,10 +406,11 @@ def _add_dependencies(
                 scheme="semver",
                 bounded_above=versions.bounded_above(raw_range, "semver") is True,
                 lower_bound=versions.lower_bound(raw_range, "semver"),
-                # npm dependency ranges carry no environment condition. Optionality lives
-                # in a separate section, which this adapter does not read.
+                # npm dependency ranges carry no environment condition. An optional peer
+                # is still checked against a copy that is installed, so it stays a gate.
                 condition=None,
                 evidence_id=identifier,
+                optional_peer=optional_peer,
             )
         )
         evidence.append(
@@ -417,13 +422,36 @@ def _add_dependencies(
                 url=context.url,
                 substantiates=(
                     f"{context.target.name} {context.target.version} declares "
-                    f'{section}["{dependency}"] = "{raw_range}".'
+                    f'{section}["{dependency}"] = "{raw_range}"'
+                    + (
+                        ", marked optional in peerDependenciesMeta."
+                        if optional_peer
+                        else "."
+                    )
                 ),
                 expression=raw_range,
                 scheme="semver",
                 provenance=context.provenance,
             )
         )
+
+
+def _optional_peers(manifest: Mapping[str, object]) -> frozenset[str]:
+    """Peer names whose ``peerDependenciesMeta`` entry sets ``optional`` to ``true``.
+
+    Only a literal ``true`` counts, the value npm itself acts on; anything else leaves the
+    peer an ordinary one.
+    """
+    meta = manifest.get("peerDependenciesMeta")
+    if not isinstance(meta, dict):
+        return frozenset()
+    return frozenset(
+        name
+        for name, entry in meta.items()
+        if isinstance(name, str)
+        and isinstance(entry, dict)
+        and entry.get("optional") is True
+    )
 
 
 def _is_non_registry_specifier(raw_range: str) -> bool:

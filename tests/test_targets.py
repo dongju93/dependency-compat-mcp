@@ -224,6 +224,7 @@ def test_node_line_detection_does_not_swallow_a_genuinely_malformed_version(
         ("pypi", "django", "1.0.0-alpha"),
         ("runtime", "python", "v3.13"),
         ("npm", "react", "v19.1.1"),
+        ("npm", "react", "19.1.1+build.5"),
     ],
 )
 def test_non_canonical_version_error_says_the_server_does_not_normalise(

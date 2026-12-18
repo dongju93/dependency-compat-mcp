@@ -956,6 +956,31 @@ def test_a_release_declaring_constraints_has_an_available_context() -> None:
         assert constraint["evidence_ids"]
 
 
+def test_an_optional_peer_is_explained_as_optional_and_still_decides_a_pair() -> None:
+    fetcher = FakeFetcher(
+        payloads={
+            npm_url("vite", "5.4.0"): npm_manifest(
+                "vite",
+                "5.4.0",
+                peer_dependencies={"terser": "^5.4.0", "lightningcss": "^1.21.0"},
+                optional_peers=("terser",),
+            ),
+            npm_url("terser", "4.8.1"): npm_manifest("terser", "4.8.1"),
+        }
+    )
+    service = build_service(fetcher)
+    context = _context(service, ("npm", "vite", "5.4.0"))
+    explanations = {
+        c["counterpart"]["name"]: c["explanation"] for c in context["constraints"]
+    }
+    assert explanations["terser"].startswith("Declared as an optional peer")
+    assert explanations["lightningcss"].startswith("Declared as a required constraint")
+
+    # An installed copy outside the range is still a conflict npm reports.
+    result = _check(service, ("npm", "vite", "5.4.0"), ("npm", "terser", "4.8.1"))
+    assert result["verdict"] == "unsupported"
+
+
 def test_a_context_lookup_failure_is_a_normal_unknown() -> None:
     fetcher = FakeFetcher(failures={pypi_url("example-framework", "5.2"): "timeout"})
     result = _context(build_service(fetcher), ("pypi", "example-framework", "5.2"))
