@@ -65,6 +65,7 @@ from dependency_compat_mcp.domain.wheels import (
 __all__ = [
     "NODE_RUNTIME",
     "annotate",
+    "environment_wheel_notice",
     "looks_for_reverse_declaration",
     "requires_python_notice",
     "wheel_coverage_notice",
@@ -366,6 +367,55 @@ def wheel_coverage_notice(
     return Notice(code=code, evidence_ids=(evidence.id,), detail=coverage.render()), (
         evidence,
     )
+
+
+def environment_wheel_notice(
+    target: Target, document: ReleaseDocument
+) -> tuple[Notice | None, tuple[Evidence, ...]]:
+    """For ``get_compatibility_context``: no wheel fits the CPython, and the platform if
+    named, that the release's stated install environment names.
+
+    The same test as the PyPI pair's environment notice, for one release: vllm
+    0.6.3.post1 on ``{"python_version": "3.12", "sys_platform": "darwin"}`` ships only
+    Linux wheels, so pip builds it from source. A release whose Requires-Python rules
+    the interpreter out is left to that notice.
+    """
+    if not isinstance(target, PyPITarget):
+        return None, ()
+    line = _stated_cpython_line(target.environment)
+    if line is None or _excluding_requires_python(document, target.environment):
+        return None, ()
+    major, minor = line
+    platform = stated_platform(dict(target.environment or ()))
+    builds_from_source = _wheel_gap(document, major, minor, platform)
+    if builds_from_source is None:
+        return None, ()
+    where = f"CPython {major}.{minor}" + (
+        "" if platform is None else f" on {platform.render()}"
+    )
+    fallback = (
+        "pip would have to build it from the source distribution."
+        if builds_from_source
+        else "no source distribution is published either, so pip has nothing to "
+        "install."
+    )
+    evidence = _wheels_evidence(
+        document,
+        target,
+        f"None of the wheels {target.name} {target.version} publishes is built for "
+        f"{where}; {fallback}",
+    )
+    if evidence is None:
+        return None, ()
+    # The coverage notice cites the same file list under `pypi:wheels`; this reading of
+    # it says something else, so it gets an id of its own.
+    evidence = replace(evidence, id="pypi:wheels:environment")
+    code: NoticeCode = (
+        "no_wheel_for_environment"
+        if builds_from_source
+        else "no_distribution_for_environment"
+    )
+    return Notice(code=code, evidence_ids=(evidence.id,)), (evidence,)
 
 
 def _wheel_gap(

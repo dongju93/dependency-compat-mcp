@@ -4857,6 +4857,64 @@ def test_a_counterpart_the_marker_leaves_out_gets_no_file_notices() -> None:
     ]
 
 
+def _lib_context(environment: dict[str, str], *, sdist: bool = True) -> dict[str, Any]:
+    return asyncio.run(
+        _wheel_service(sdist=sdist).get_compatibility_context(
+            parse_target("pypi", "lib", "2.2", None, environment)
+        )
+    ).model_dump(mode="json")
+
+
+def test_context_names_a_missing_wheel_for_the_stated_environment() -> None:
+    result = _lib_context(
+        {"python_version": "3.12", "sys_platform": "win32"}, sdist=False
+    )
+
+    (notice,) = [
+        notice
+        for notice in result["notices"]
+        if notice["code"] == "no_distribution_for_environment"
+    ]
+    (cited,) = [
+        item for item in result["evidence"] if item["id"] in notice["evidence_ids"]
+    ]
+    assert "built for CPython 3.12 on Windows" in cited["substantiates"]
+    assert result["summary"].endswith(
+        " None of its wheels is built for the stated CPython 3.12 on Windows, and no "
+        "source distribution is published, so pip cannot install it there."
+    )
+
+
+def test_context_names_a_source_build_for_the_stated_cpython() -> None:
+    result = _lib_context({"python_version": "3.13"})
+
+    codes = [notice["code"] for notice in result["notices"]]
+    assert "no_wheel_for_environment" in codes
+    assert result["summary"].endswith(
+        " None of its wheels is built for the stated CPython 3.13, so pip would build "
+        "it from the source distribution there."
+    )
+
+
+@pytest.mark.parametrize(
+    "environment",
+    [
+        {"python_version": "3.12", "sys_platform": "linux"},
+        {"sys_platform": "win32"},
+        # Requires-Python >=3.11 already rules 3.10 out; that notice says so.
+        {"python_version": "3.10"},
+        {"python_version": "3.13", "implementation_name": "pypy"},
+    ],
+)
+def test_context_adds_no_environment_wheel_notice_where_it_adds_nothing(
+    environment: dict[str, str],
+) -> None:
+    codes = [notice["code"] for notice in _lib_context(environment)["notices"]]
+
+    assert "no_wheel_for_environment" not in codes
+    assert "no_distribution_for_environment" not in codes
+
+
 def test_a_subject_without_a_wheel_for_the_stated_cpython_is_named() -> None:
     result = asyncio.run(
         _wheel_service().check_compatibility(

@@ -146,6 +146,7 @@ from dependency_compat_mcp.infra.singleflight import SingleFlight
 from dependency_compat_mcp.notes import (
     NODE_RUNTIME,
     annotate,
+    environment_wheel_notice,
     looks_for_reverse_declaration,
     requires_python_notice,
     wheel_coverage_notice,
@@ -983,6 +984,12 @@ class CompatibilityService:
             python_notice = requires_python_notice(target, side.document)
             if python_notice is not None:
                 state_notices.append(python_notice)
+            environment_notice, environment_evidence = environment_wheel_notice(
+                target, side.document
+            )
+            if environment_notice is not None:
+                state_notices.append(environment_notice)
+                evidence.extend(environment_evidence)
             platform = side.document.platform
             if platform is not None:
                 # npm refuses the release on any other platform (EBADPLATFORM), which no
