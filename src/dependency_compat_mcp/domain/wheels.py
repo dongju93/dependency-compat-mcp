@@ -303,6 +303,9 @@ def pip_pick(
     release is never named on a reading this module did not make. Pre-releases are left
     out, as pip leaves them out while any final release qualifies.
     """
+    # pip checks Requires-Python against ``sys.version_info[:3]``, so 3.14.0rc1 counts
+    # as 3.14.0 there.
+    interpreter = Version(".".join(str(part) for part in (*python.release, 0, 0)[:3]))
     best: Version | None = None
     for file in files:
         if file.yanked:
@@ -316,7 +319,7 @@ def pip_pick(
         if file.requires_python:
             try:
                 admitted = SpecifierSet(file.requires_python).contains(
-                    python, prereleases=True
+                    interpreter, prereleases=True
                 )
             except InvalidSpecifier:
                 continue

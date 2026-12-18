@@ -305,3 +305,9 @@ def test_each_version_is_dated_by_its_first_upload() -> None:
         _index_file("2.0"),
     ]
     assert earliest_uploads(files) == {"1.0": first}
+
+
+def test_a_prerelease_interpreter_is_matched_as_its_numeric_release() -> None:
+    """pip compares Requires-Python with ``sys.version_info[:3]``."""
+    files = [_index_file("1.0"), _index_file("2.0", requires_python=">=3.14")]
+    assert pip_pick(files, Version("3.14.0rc1")) == "2.0"
