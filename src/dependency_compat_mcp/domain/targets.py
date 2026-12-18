@@ -462,7 +462,8 @@ def parse_semver_version(raw: str) -> SemverVersion:
         raise InputError(
             "version_not_canonical",
             f"{raw!r} is not written in canonical SemVer form ({canonical_text!r}); "
-            "the server does not strip prefixes such as 'v'.",
+            "the server does not normalise versions on the caller's behalf, so a 'v' "
+            "or '=' prefix or '+' build metadata is refused rather than dropped.",
             field="version",
         )
     return SemverVersion(raw=raw, parsed=nodesemver.make_semver(raw, loose=False))

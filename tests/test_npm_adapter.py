@@ -237,6 +237,41 @@ def test_peer_dependencies_become_gates_with_their_own_id_prefix() -> None:
     assert gate.bounded_above is True
 
 
+def test_an_optional_peer_stays_a_gate_and_says_it_is_optional() -> None:
+    """npm skips installing it but still checks a copy that is installed."""
+    payload = load("npm_sample_package.json")["versions"]["4.19.2"]
+    payload["peerDependencies"] = {"sass": "^1.70.0", "less": "^4.0.0"}
+    payload["peerDependenciesMeta"] = {
+        "sass": {"optional": True},
+        "less": {"optional": "yes"},
+        "absent": {"optional": True},
+    }
+    document = parse_manifest(npm_target(), payload, retrieved_at=RETRIEVED_AT)
+    assert isinstance(document, ReleaseDocument)
+
+    sass = one_gate(document, "npm:peerDependencies:sass")
+    assert sass.optional_peer is True
+    assert sass.expression == "^1.70.0"
+    # Only a literal `true` makes a peer optional, as it does for npm.
+    assert one_gate(document, "npm:peerDependencies:less").optional_peer is False
+    # A meta entry with no range is not a gate.
+    assert not any(
+        claim_evidence_id(claim) == "npm:peerDependencies:absent"
+        for claim in document.claims
+    )
+    (evidence,) = [e for e in document.evidence if e.id == "npm:peerDependencies:sass"]
+    assert evidence.substantiates.endswith(", marked optional in peerDependenciesMeta.")
+
+
+def test_a_dependency_is_never_an_optional_peer() -> None:
+    payload = load("npm_sample_package.json")["versions"]["4.19.2"]
+    payload["dependencies"] = {"sass": "^1.70.0"}
+    payload["peerDependenciesMeta"] = {"sass": {"optional": True}}
+    document = parse_manifest(npm_target(), payload, retrieved_at=RETRIEVED_AT)
+    assert isinstance(document, ReleaseDocument)
+    assert one_gate(document, "npm:dependencies:sass").optional_peer is False
+
+
 def test_an_open_ended_range_is_recorded_as_unbounded_above() -> None:
     payload = load("npm_scoped_package.json")["versions"]["3.1.0"]
     document = parse_manifest(
