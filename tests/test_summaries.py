@@ -166,6 +166,10 @@ EXPECTED_TEMPLATES: tuple[str, ...] = (
     "{declared_about} is not ruled out.",
     " PyPI's metadata for {target} records no dependency list, so its package "
     "requirements are missing here.",
+    " Its wheels are built for CPython {versions} on at least one platform; other "
+    "CPython versions build it from the source distribution.",
+    " Its wheels are built for CPython {versions} on at least one platform, and no "
+    "source distribution is published for other CPython versions.",
     " The {source} lookup for {target} failed: {failure}.",
     "{target} was released on {released_at}; "
     "its release line reaches end of life on {eol_at}.",
@@ -937,6 +941,7 @@ def _template_skeletons() -> set[str]:
                 range='sys_platform == "win32"',
                 marker='sys_platform == "win32"',
                 clauses='sys_platform == "win32"',
+                versions='sys_platform == "win32"',
                 source="pypi_json",
                 failure="the request timed out",
             )

@@ -46,7 +46,7 @@ from dependency_compat_mcp.adapters.protocol import (
     ReleaseNotFound,
     select_claims,
 )
-from dependency_compat_mcp.adapters.pypi import PyPIAdapter
+from dependency_compat_mcp.adapters.pypi import PyPIAdapter, project_page_url
 from dependency_compat_mcp.adapters.runtimes import (
     RuntimeIndexLookup,
     RuntimeLifecycleLookup,
@@ -83,6 +83,7 @@ from dependency_compat_mcp.domain.claims import (
     EolUnpublished,
     Evidence,
     EvidenceId,
+    Fetched,
     InstallationGate,
     LookupOutcome,
     LookupRole,
@@ -137,7 +138,7 @@ from dependency_compat_mcp.domain.targets import (
     shares_runtime_name,
     version_of,
 )
-from dependency_compat_mcp.domain.wheels import fits_cpython
+from dependency_compat_mcp.domain.wheels import cpython_coverage, fits_cpython
 from dependency_compat_mcp.infra.cache import TtlCache
 from dependency_compat_mcp.infra.http import DEFAULT_REQUEST_BUDGET, HttpxJsonFetcher
 from dependency_compat_mcp.infra.singleflight import SingleFlight
@@ -893,6 +894,10 @@ class CompatibilityService:
                 constraints, side.document.bundled
             )
             evidence.extend(bundled_evidence)
+            wheel_notice, wheel_evidence = _wheel_coverage_notice(target, side.document)
+            if wheel_notice is not None:
+                state_notices.append(wheel_notice)
+                evidence.extend(wheel_evidence)
 
         outcome = build_context(
             ContextInput(
@@ -1321,6 +1326,65 @@ def _note_runtime_lookalike(verdict: Verdict, relation: ResolvedRelation) -> Ver
     )
 
 
+def _wheels_evidence(
+    document: ReleaseDocument, target: PyPITarget, substantiates: str
+) -> NarrativeEvidence | None:
+    """Evidence about a PyPI release's file list, citing the fetch that read it."""
+    if document.files_retrieved_at is None:
+        return None
+    return NarrativeEvidence(
+        id="pypi:wheels",
+        tier="A",
+        source_type="registry_metadata",
+        title=f"Distribution metadata for {target.name} {target.version}",
+        url=project_page_url(target),
+        substantiates=substantiates,
+        provenance=Fetched(retrieved_at=document.files_retrieved_at),
+    )
+
+
+def _wheel_coverage_notice(
+    target: Target, document: ReleaseDocument
+) -> tuple[Notice | None, tuple[Evidence, ...]]:
+    """Name the CPython versions a PyPI release's live wheels are built for.
+
+    ``requires_python`` says where a release may be installed; the wheels say where pip
+    can install it without a compiler. numpy 1.26.4 declares ``>=3.9`` and ships wheels for
+    3.9-3.12 only. The list goes in the notice's ``detail``; whether a source distribution
+    backs the other versions picks the code. Yanked wheels are left out: pip skips them
+    while any live file fits. A pure (``py3-none``) or wheel-less release gets nothing.
+    """
+    if not isinstance(target, PyPITarget):
+        return None, ()
+    coverage = cpython_coverage(document.wheel_tags)
+    if coverage is None:
+        return None, ()
+    # A yanked sdist still builds an exact pin wherever no live file fits, as
+    # `_note_wheel_coverage` counts it, so it backs the other versions too.
+    builds_from_source = document.has_sdist or document.has_yanked_sdist
+    fallback = (
+        "other CPython versions build it from the source distribution."
+        if builds_from_source
+        else "no source distribution is published for other CPython versions."
+    )
+    evidence = _wheels_evidence(
+        document,
+        target,
+        f"The wheels {target.name} {target.version} publishes are built for CPython "
+        f"{coverage.render()}; {fallback}",
+    )
+    if evidence is None:
+        return None, ()
+    code: NoticeCode = (
+        "wheels_built_for_cpython"
+        if builds_from_source
+        else "wheels_built_for_cpython_only"
+    )
+    return Notice(code=code, evidence_ids=(evidence.id,), detail=coverage.render()), (
+        evidence,
+    )
+
+
 def _note_wheel_coverage(
     verdict: Verdict, relation: ResolvedRelation, declaring_side: _Collected
 ) -> tuple[Verdict, tuple[Evidence, ...]]:
@@ -1354,7 +1418,6 @@ def _note_wheel_coverage(
         or not (document.wheel_tags or document.yanked_wheel_tags)
         or not isinstance(relation.declaring, PyPITarget)
         or not isinstance(runtime, PythonRuntimeTarget)
-        or not document.evidence
     ):
         return verdict, ()
     release = versions.release_tuple(runtime.version)
@@ -1374,20 +1437,13 @@ def _note_wheel_coverage(
         if builds_from_source
         else "no source distribution is published either, so pip has nothing to install."
     )
-    template = document.evidence[0]
-    evidence = NarrativeEvidence(
-        id="pypi:wheels",
-        tier="A",
-        source_type="registry_metadata",
-        title=template.title,
-        url=template.url,
-        substantiates=(
-            f"None of the wheels {declaring.name} {declaring.version} publishes is built "
-            f"for CPython {major}.{minor}; {fallback}"
-        ),
-        provenance=template.provenance,
+    evidence = _wheels_evidence(
+        document,
+        declaring,
+        f"None of the wheels {declaring.name} {declaring.version} publishes is built "
+        f"for CPython {major}.{minor}; {fallback}",
     )
-    if any(item.id == evidence.id for item in document.evidence):
+    if evidence is None or any(item.id == evidence.id for item in document.evidence):
         return verdict, ()
     code: NoticeCode = (
         "no_wheel_for_runtime" if builds_from_source else "no_distribution_for_runtime"

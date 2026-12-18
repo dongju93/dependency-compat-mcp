@@ -200,6 +200,135 @@ def test_no_wheel_for_the_runtime_is_noticed_next_to_the_verdict() -> None:
     )
 
 
+def test_context_names_the_cpython_versions_the_wheels_cover() -> None:
+    """numpy 1.26.4 ships CPython wheels for 3.11 and 3.12 here; PyPy is not CPython."""
+    fetcher = FakeFetcher(
+        payloads={
+            pypi_url("numpy", "1.26.4"): pypi_release(
+                "numpy",
+                "1.26.4",
+                requires_python=">=3.9,<3.14",
+                files=(*_NUMPY_1_26_FILES, ("numpy-1.26.4.tar.gz", "sdist")),
+            )
+        }
+    )
+    result = _context(build_service(fetcher), ("pypi", "numpy", "1.26.4"))
+
+    (notice,) = result["notices"]
+    assert notice["code"] == "wheels_built_for_cpython"
+    assert notice["detail"] == "3.11, 3.12"
+    (evidence,) = [e for e in result["evidence"] if e["id"] in notice["evidence_ids"]]
+    assert "CPython 3.11, 3.12" in evidence["substantiates"]
+    assert result["summary"].endswith(
+        " Its wheels are built for CPython 3.11 and 3.12 on at least one platform; "
+        "other CPython versions build it from the source distribution."
+    )
+
+
+def test_context_says_when_no_sdist_backs_the_other_versions() -> None:
+    payload = pypi_release(
+        "pkg",
+        "1.0",
+        requires_python=">=3.7",
+        files=(
+            ("pkg-1.0-cp37-cp37m-win_amd64.whl", "bdist_wheel"),
+            ("pkg-1.0-cp39-abi3-win_amd64.whl", "bdist_wheel"),
+        ),
+    )
+    fetcher = FakeFetcher(payloads={pypi_url("pkg", "1.0"): payload})
+    result = _context(build_service(fetcher), ("pypi", "pkg", "1.0"))
+
+    assert [(n["code"], n["detail"]) for n in result["notices"]] == [
+        ("wheels_built_for_cpython_only", "3.7, 3.9+")
+    ]
+    assert result["summary"].endswith(
+        " Its wheels are built for CPython 3.7, plus 3.9 and later on at least one "
+        "platform, and no source distribution is published for other CPython versions."
+    )
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        (("pkg-1.0-py3-none-any.whl", "bdist_wheel"), ("pkg-1.0.tar.gz", "sdist")),
+        (("pkg-1.0.tar.gz", "sdist"),),
+    ],
+)
+def test_context_lists_no_versions_for_pure_or_source_only_releases(
+    files: tuple[tuple[str, str], ...],
+) -> None:
+    payload = pypi_release("pkg", "1.0", requires_python=">=3.9", files=files)
+    fetcher = FakeFetcher(payloads={pypi_url("pkg", "1.0"): payload})
+    result = _context(build_service(fetcher), ("pypi", "pkg", "1.0"))
+
+    assert result["notices"] == []
+    assert "wheels" not in result["summary"]
+
+
+def test_context_counts_a_yanked_sdist_as_a_source_to_build_from() -> None:
+    """Same rule as the verdict path: an exact pin still builds from a yanked sdist."""
+    payload = pypi_release(
+        "pkg",
+        "1.0",
+        requires_python=">=3.9",
+        files=(
+            ("pkg-1.0-cp312-cp312-win_amd64.whl", "bdist_wheel"),
+            ("pkg-1.0.tar.gz", "sdist"),
+        ),
+    )
+    fetcher = FakeFetcher(
+        payloads={pypi_url("pkg", "1.0"): _yank(payload, "pkg-1.0.tar.gz")}
+    )
+    result = _context(build_service(fetcher), ("pypi", "pkg", "1.0"))
+
+    assert [n["code"] for n in result["notices"]] == ["wheels_built_for_cpython"]
+
+
+def test_context_reports_wheels_for_a_release_that_declares_nothing() -> None:
+    """No requires_python and no dependencies leave no constraint, but the files remain."""
+    payload = pypi_release(
+        "pkg",
+        "1.0",
+        requires_dist=[],
+        files=(("pkg-1.0-cp312-cp312-win_amd64.whl", "bdist_wheel"),),
+    )
+    fetcher = FakeFetcher(payloads={pypi_url("pkg", "1.0"): payload})
+    result = _context(build_service(fetcher), ("pypi", "pkg", "1.0"))
+
+    (notice,) = result["notices"]
+    assert (notice["code"], notice["detail"]) == (
+        "wheels_built_for_cpython_only",
+        "3.12",
+    )
+    assert [e["id"] for e in result["evidence"]] == notice["evidence_ids"]
+    assert result["summary"].endswith(
+        " Its wheels are built for CPython 3.12 on at least one platform, and no source "
+        "distribution is published for other CPython versions."
+    )
+
+
+def test_context_leaves_yanked_wheels_out_of_the_list() -> None:
+    payload = pypi_release(
+        "pkg",
+        "1.0",
+        requires_python=">=3.9",
+        files=(
+            ("pkg-1.0-cp312-cp312-win_amd64.whl", "bdist_wheel"),
+            ("pkg-1.0-cp313-cp313-win_amd64.whl", "bdist_wheel"),
+            ("pkg-1.0.tar.gz", "sdist"),
+        ),
+    )
+    fetcher = FakeFetcher(
+        payloads={
+            pypi_url("pkg", "1.0"): _yank(payload, "pkg-1.0-cp313-cp313-win_amd64.whl")
+        }
+    )
+    result = _context(build_service(fetcher), ("pypi", "pkg", "1.0"))
+
+    assert [n["detail"] for n in result["notices"]] == ["3.12"]
+    assert "CPython 3.12 on at least one platform" in result["summary"]
+
+
 def test_no_wheel_and_no_sdist_means_nothing_to_install() -> None:
     fetcher = FakeFetcher(
         payloads={

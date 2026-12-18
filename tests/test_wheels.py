@@ -3,7 +3,9 @@
 import pytest
 
 from dependency_compat_mcp.domain.wheels import (
+    WheelCoverage,
     WheelTag,
+    cpython_coverage,
     fits_cpython,
     parse_wheel_filename,
 )
@@ -57,3 +59,46 @@ def test_which_tags_cpython_3_13_accepts(tag: WheelTag, fits: bool) -> None:
 def test_the_pre_3_8_m_abi_fits_its_own_version() -> None:
     assert fits_cpython([WheelTag("cp37", "cp37m")], 3, 7) is True
     assert fits_cpython([WheelTag("cp37", "cp37dm")], 3, 7) is False
+
+
+def _tags(*pairs: str) -> tuple[WheelTag, ...]:
+    return tuple(WheelTag(*pair.split("-")) for pair in pairs)
+
+
+@pytest.mark.parametrize(
+    ("tags", "coverage"),
+    [
+        (
+            _tags("cp312-cp312", "cp311-cp311", "pp39-pypy39_pp73", "cp313-cp313t"),
+            WheelCoverage(minors=(11, 12), from_minor=None),
+        ),
+        (_tags("cp37-cp37m", "cp39-abi3"), WheelCoverage(minors=(7,), from_minor=9)),
+        (_tags("cp310-cp310", "cp38-abi3"), WheelCoverage(minors=(), from_minor=8)),
+        (_tags("py310-none"), WheelCoverage(minors=(), from_minor=10)),
+        (_tags("cp313-none"), WheelCoverage(minors=(13,), from_minor=None)),
+    ],
+)
+def test_which_cpython_versions_the_wheels_cover(
+    tags: tuple[WheelTag, ...], coverage: WheelCoverage
+) -> None:
+    assert cpython_coverage(tags) == coverage
+
+
+@pytest.mark.parametrize(
+    "tags",
+    [
+        (),
+        _tags("py3-none"),
+        _tags("cp312-cp312", "py3-none"),
+        _tags("cp27-cp27mu", "pp310-pypy310_pp73", "cp313-cp313d"),
+    ],
+)
+def test_pure_or_no_cpython_3_wheels_cover_nothing_to_list(
+    tags: tuple[WheelTag, ...],
+) -> None:
+    assert cpython_coverage(tags) is None
+
+
+def test_coverage_renders_open_ended_floors_with_a_plus() -> None:
+    assert WheelCoverage(minors=(7,), from_minor=9).render() == "3.7, 3.9+"
+    assert WheelCoverage(minors=(11, 12), from_minor=None).render() == "3.11, 3.12"
