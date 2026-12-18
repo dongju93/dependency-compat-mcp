@@ -80,6 +80,7 @@ from dependency_compat_mcp.domain.targets import (
     shares_runtime_name,
     version_of,
 )
+from dependency_compat_mcp.domain.wheels import stated_platform
 
 __all__ = [
     "TEMPLATES",
@@ -380,12 +381,12 @@ _REQUIRES_PYTHON_EXCLUDES: Final = (
     "pip does not install {target} in that environment."
 )
 _NO_WHEEL_FOR_ENVIRONMENT: Final = (
-    " None of {target}'s wheels is built for the stated CPython {python}, so pip would "
-    "build it from the source distribution there."
+    " None of {target}'s wheels is built for the stated CPython {python}{platform}, so "
+    "pip would build it from the source distribution there."
 )
 _NO_DISTRIBUTION_FOR_ENVIRONMENT: Final = (
-    " None of {target}'s wheels is built for the stated CPython {python}, and no source "
-    "distribution is published, so pip cannot install it there."
+    " None of {target}'s wheels is built for the stated CPython {python}{platform}, and "
+    "no source distribution is published, so pip cannot install it there."
 )
 _ENGINES_NODE_MISMATCH: Final = (
     " npm warns (EBADENGINE) when installing {declaring} on {declared_about}, which its "
@@ -1104,13 +1105,16 @@ def _resolved_summary(
                 target=render_target(excluded), expression=notice.detail, python=python
             )
     line = _stated_python(relation.declaring, line_only=True)
+    platform = _stated_platform(relation.declaring)
     for notice in verdict.notices:
         wheels = _ENVIRONMENT_WHEEL_TEMPLATES.get(notice.code)
         if wheels is None or line is None:
             continue
         template, side = wheels
         target = relation.declaring if side == "subject" else relation.declared_about
-        summary += template.format(target=render_target(target), python=line)
+        summary += template.format(
+            target=render_target(target), python=line, platform=platform
+        )
     if isinstance(verdict, Unknown) and "runtime_named_as_package" in codes:
         lookalike = next(
             target
@@ -1351,6 +1355,15 @@ def _stated_python(target: Target, *, line_only: bool = False) -> str | None:
     if line_only:
         return environment.get("python_version")
     return environment.get("python_full_version") or environment.get("python_version")
+
+
+def _stated_platform(target: Target) -> str:
+    """`` on Linux x86_64`` when a PyPI target's environment names a platform whose wheel
+    tags are read, else nothing: the wheel notices then weighed that platform only."""
+    if not isinstance(target, PyPITarget):
+        return ""
+    platform = stated_platform(dict(target.environment or ()))
+    return "" if platform is None else f" on {platform.render()}"
 
 
 def _context_python_sentences(notices: Iterable[Notice], target: Target) -> str:
