@@ -1281,9 +1281,25 @@ def _note_reverse_declaration(
         claim
         for claim in select_claims(document, TargetId.of(relation.declaring))
         if isinstance(claim, InstallationGate)
+        # A requirement the stated install already rules out declares nothing about it.
+        and (claim.condition is None or claim.condition.decidability != "always_false")
     ]
     if not claims:
         return verdict, ()
+    # setuptools 75.6.0 names pip only under `extra == "test"`: swapping the arguments
+    # alone would still leave that unsettled, so the marker travels with the pointer.
+    markers = tuple(
+        dict.fromkeys(
+            claim.condition.expression
+            for claim in claims
+            if claim.condition is not None
+            and claim.condition.decidability != "always_true"
+        )
+    )
+    conditional = len(markers) > 0 and all(
+        claim.condition is not None and claim.condition.decidability != "always_true"
+        for claim in claims
+    )
     wanted = {claim.evidence_id for claim in claims}
     taken = {item.id for item in declaring.evidence} if declaring is not None else set()
     evidence = tuple(item for item in document.evidence if item.id in wanted)
@@ -1294,6 +1310,7 @@ def _note_reverse_declaration(
     notice = Notice(
         code="counterpart_declares_subject",
         evidence_ids=tuple(item.id for item in evidence),
+        detail=" or ".join(markers) if conditional else None,
     )
     return (
         _with_notice(verdict, notice),
