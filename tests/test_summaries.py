@@ -83,6 +83,7 @@ EXPECTED_TEMPLATES: tuple[str, ...] = (
     " Declared range: none; the requirement names no version specifier.",
     " Declared ranges: {expressions}.",
     "{range} where {marker}",
+    " Within that range, {declared_about} fails {clauses}.",
     " {declared_about} is a pre-release; its version number is within the range, but npm "
     "matches a pre-release only against a range that names a pre-release of the same "
     "major.minor.patch.",
@@ -343,6 +344,45 @@ def test_a_single_range_is_quoted_without_its_marker() -> None:
         evidence=(_range("ev-1", ">=1.26.0", 'python_version >= "3.12"'),),
     )
     assert summary.endswith(" Declared range: >=1.26.0.")
+
+
+def _unsupported_by(expression: str) -> str:
+    return summarise_verdict(
+        Unsupported(verdict_evidence_ids=("ev-1",), notices=(), limitations=()),
+        DIST_RELATION,
+        evidence=(_range("ev-1", expression),),
+    )
+
+
+def test_an_unsupported_summary_names_the_clause_the_release_fails() -> None:
+    """fastapi 0.115.0 lists seven pydantic clauses; one of them rules 2.1.0 out."""
+    summary = _unsupported_by("!=1.5,!=2.0,!=2.1,<3,>=1.4")
+
+    assert summary.endswith(
+        " Declared range: !=1.5,!=2.0,!=2.1,<3,>=1.4. Within that range, "
+        "pypi:example-library 2.0 fails !=2.0."
+    )
+
+
+def test_every_failing_clause_is_named() -> None:
+    summary = _unsupported_by("!=2,!=2.0,<3,>=1")
+
+    assert summary.endswith(
+        " Within that range, pypi:example-library 2.0 fails !=2 and !=2.0."
+    )
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        # Two clauses read at a glance.
+        "<2.0,>=1.4.36",
+        # Every clause fails: the range itself is the answer.
+        ">=3,>=4,>=5",
+    ],
+)
+def test_no_clause_sentence_when_the_range_already_shows_it(expression: str) -> None:
+    assert "Within that range" not in _unsupported_by(expression)
 
 
 def test_an_unknown_verdict_quotes_no_range() -> None:
@@ -860,6 +900,7 @@ def _template_skeletons() -> set[str]:
                 expressions='sys_platform == "win32"',
                 range='sys_platform == "win32"',
                 marker='sys_platform == "win32"',
+                clauses='sys_platform == "win32"',
                 source="pypi_json",
                 failure="the request timed out",
             )

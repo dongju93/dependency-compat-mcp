@@ -25,6 +25,7 @@ from collections.abc import Iterable
 from datetime import datetime
 from typing import Final, Literal, assert_never
 
+from dependency_compat_mcp.domain import versions
 from dependency_compat_mcp.domain.claims import (
     EolPublished,
     EolUnavailable,
@@ -107,6 +108,11 @@ _DECLARED_NO_RANGE: Final = (
 # `python_version`: one sentence, in evidence order, instead of a run of repeated labels.
 # A bare requirement among them reads as `none`.
 _DECLARED_RANGES: Final = " Declared ranges: {expressions}."
+# Appended after the one range an `unsupported` verdict quotes when only some of its three
+# or more PEP 440 clauses reject the release: fastapi's seven pydantic clauses hide which
+# one 2.1.0 fails.
+_REJECTING_CLAUSES: Final = " Within that range, {declared_about} fails {clauses}."
+_MIN_CLAUSES_TO_NAME: Final = 3
 # One entry of `_DECLARED_RANGES` for a range that a single environment marker guards.
 _GUARDED_RANGE: Final = "{range} where {marker}"
 _RELEASE_NOT_FOUND: Final = (
@@ -369,6 +375,7 @@ TEMPLATES: Final[tuple[str, ...]] = (
     _DECLARED_NO_RANGE,
     _DECLARED_RANGES,
     _GUARDED_RANGE,
+    _REJECTING_CLAUSES,
     _PRERELEASE_EXCLUDED,
     _NESTED_COPY,
     _RELEASE_NOT_FOUND,
@@ -636,6 +643,38 @@ def _declared_range_sentences(
     )
 
 
+def _rejecting_clause_sentence(
+    verdict_ids: Iterable[str],
+    evidence: Iterable[Evidence],
+    target: Target,
+    declared_about: str,
+) -> str:
+    """Name the clauses that reject the release, when the one quoted range has others."""
+    by_id = {item.id: item for item in evidence}
+    cited = {
+        (item.expression, item.scheme)
+        for identifier in verdict_ids
+        if isinstance(item := by_id.get(identifier), VersionConstraintEvidence)
+    }
+    if len(cited) != 1:
+        return ""
+    ((expression, scheme),) = cited
+    clauses = versions.rejecting_clauses(expression, scheme, target.version)
+    total = versions.parse_specifier_set(expression) if scheme == "pep440" else None
+    # A two-sided range like `<2.3,>=1.23.5` already reads at a glance; the sentence
+    # earns its place only once there are enough clauses to hide the failing one.
+    if (
+        not clauses
+        or total is None
+        or len(total) < _MIN_CLAUSES_TO_NAME
+        or len(clauses) >= len(total)
+    ):
+        return ""
+    return _REJECTING_CLAUSES.format(
+        declared_about=declared_about, clauses=" and ".join(clauses)
+    )
+
+
 def _listed_range(expression: str, markers: set[str | None]) -> str:
     shown = expression if expression.strip() else "none"
     match tuple(markers):
@@ -706,6 +745,13 @@ def _resolved_summary(
     )
     if isinstance(verdict, Supported | Unsupported):
         summary += _declared_range_sentences(verdict.verdict_evidence_ids, evidence)
+    if isinstance(verdict, Unsupported):
+        summary += _rejecting_clause_sentence(
+            verdict.verdict_evidence_ids,
+            evidence,
+            relation.declared_about,
+            declared_about,
+        )
     if (
         isinstance(verdict, Unknown)
         and verdict.reason == "insufficient_evidence"

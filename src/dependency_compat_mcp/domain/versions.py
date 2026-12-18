@@ -38,6 +38,7 @@ __all__ = [
     "parse_semver_range",
     "parse_specifier_set",
     "position_outside",
+    "rejecting_clauses",
     "release_tuple",
     "valid_expression",
 ]
@@ -139,6 +140,33 @@ def admits(
             return bool(nodesemver.satisfies(raw, expression, loose=False))
         case _:
             return None
+
+
+def rejecting_clauses(
+    expression: str, scheme: VersionScheme, version: ExactVersion
+) -> tuple[str, ...]:
+    """The clauses of a PEP 440 specifier set that ``version`` fails, in printed order.
+
+    fastapi 0.115.0 requires ``pydantic!=1.8,!=1.8.1,!=2.0.0,!=2.0.1,!=2.1.0,<3.0.0,
+    >=1.7.4``; pydantic 2.1.0 fails ``!=2.1.0`` alone, which the whole set does not show at a
+    glance. Each clause is tested the way :func:`admits` tests the set, pre-releases
+    included, and they come sorted as ``str(SpecifierSet)`` prints them. Empty for an npm range, whose ``||`` branches have no single failing clause,
+    for an expression that does not parse, and for a version the set admits.
+    """
+    match (scheme, version):
+        case ("pep440", Pep440Version(parsed=parsed)):
+            specifier = parse_specifier_set(expression)
+            if specifier is None:
+                return ()
+            return tuple(
+                sorted(
+                    str(clause)
+                    for clause in specifier
+                    if not clause.contains(parsed, prereleases=True)
+                )
+            )
+        case _:
+            return ()
 
 
 def excluded_only_as_prerelease(
