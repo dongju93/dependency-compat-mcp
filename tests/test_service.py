@@ -1664,6 +1664,19 @@ def test_context_keeps_a_quarantine_when_the_release_is_missing() -> None:
     assert any(e["id"] in notice["evidence_ids"] for e in result["evidence"])
 
 
+def test_a_missing_project_index_page_is_not_a_coverage_limitation() -> None:
+    """PyPI answers 404 for a name it does not serve; that is a fact, not an outage."""
+    fetcher = FakeFetcher(serve_runtime_documents=False)
+    result = _context(build_service(fetcher), ("pypi", "reqeusts", "1.0"))
+
+    (row,) = [
+        r for r in result["sources_checked"] if r["source"] == "pypi_project_status"
+    ]
+    assert (row["outcome"], row["detail"]) == ("not_found", None)
+    assert result["limitations"] == []
+    assert [n["code"] for n in result["notices"]] == ["subject_package_not_found"]
+
+
 def test_an_npm_target_reads_no_pypi_project_status() -> None:
     result = _context(build_service(_fsevents_fetcher()), ("npm", "fsevents", "2.3.3"))
 

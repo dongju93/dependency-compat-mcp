@@ -358,13 +358,28 @@ class CompatibilityService:
                     )
             except TimeoutError:
                 lookup = ProjectStatusFailed(detail="timeout")
+        # A 404 index page is PyPI's answer that no such project is served, not a source
+        # that could not be read, so it is recorded as such and limits nothing.
+        absent = (
+            isinstance(lookup, ProjectStatusFailed) and lookup.detail == "not_found"
+        )
         check = SourceCheck(
             source=self.pypi.project_status_source_id,
             target=_release_of(target),
             role=role,
-            outcome="ok" if isinstance(lookup, ProjectStatus) else "failed",
+            outcome=(
+                "ok"
+                if isinstance(lookup, ProjectStatus)
+                else "not_found"
+                if absent
+                else "failed"
+            ),
             required=False,
-            detail=lookup.detail if isinstance(lookup, ProjectStatusFailed) else None,
+            detail=(
+                lookup.detail
+                if isinstance(lookup, ProjectStatusFailed) and not absent
+                else None
+            ),
         )
         return (lookup if isinstance(lookup, ProjectStatus) else None), check
 
