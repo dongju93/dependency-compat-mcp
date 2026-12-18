@@ -13,7 +13,8 @@ believable set, and a test that *does* care overrides the URL - with a payload o
 or by naming it in ``failures``.
 """
 
-from collections.abc import Mapping
+import time
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Final
@@ -216,12 +217,14 @@ def build_service(
     fetcher: FakeFetcher,
     *,
     request_budget_seconds: float = DEFAULT_REQUEST_BUDGET,
+    clock: Callable[[], float] = time.monotonic,
 ) -> CompatibilityService:
     return CompatibilityService(
         pypi=PyPIAdapter(fetcher=fetcher),
         npm=NpmAdapter(fetcher=fetcher),
         runtimes=RuntimeReleaseAdapter(fetcher=fetcher),
         request_budget_seconds=request_budget_seconds,
+        clock=clock,
     )
 
 

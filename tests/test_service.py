@@ -23,6 +23,7 @@ from dependency_compat_mcp.service import CompatibilityService
 from tests.conftest import (
     FakeFetcher,
     build_service,
+    node_release_index,
     npm_manifest,
     npm_packument,
     npm_packument_url,
@@ -1810,3 +1811,120 @@ def test_a_spent_budget_reports_the_publication_date_as_timed_out() -> None:
         False,
         "timeout",
     )
+
+
+# --------------------------------------------------------------------------------------
+# Absence is re-checked: a release published a minute ago must not stay "not found"
+# --------------------------------------------------------------------------------------
+
+
+class _Clock:
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def test_a_registry_404_is_replayed_only_briefly() -> None:
+    clock = _Clock()
+    payloads: dict[str, object] = {}
+    fetcher = FakeFetcher(payloads=payloads)
+    service = build_service(fetcher, clock=clock)
+    question = (("npm", "fresh-pkg", "1.0.0"), ("runtime", "node", "22.17.0"))
+
+    assert _check(service, *question)["reason"] == "release_not_found"
+    payloads[npm_url("fresh-pkg", "1.0.0")] = npm_manifest(
+        "fresh-pkg", "1.0.0", engines={"node": ">=18 <23"}
+    )
+    clock.now = 59.0
+    assert _check(service, *question)["reason"] == "release_not_found"
+    clock.now = 60.0
+    assert _check(service, *question)["verdict"] == "supported"
+
+
+def _node_index(*versions: str) -> object:
+    releases = {"22.17.0": "2025-06-24", **dict.fromkeys(versions, "2025-07-31")}
+    return node_release_index(releases)
+
+
+def test_a_cached_runtime_index_is_read_again_for_a_release_it_lacks() -> None:
+    payloads: dict[str, object] = {
+        npm_url("pkg", "1.0.0"): npm_manifest("pkg", "1.0.0", engines={"node": "^22"}),
+        NODE_RELEASE_INDEX_URL: _node_index(),
+    }
+    fetcher = FakeFetcher(payloads=payloads)
+    service = build_service(fetcher, clock=_Clock())
+    pkg = ("npm", "pkg", "1.0.0")
+
+    assert (
+        _check(service, pkg, ("runtime", "node", "22.17.0"))["verdict"] == "supported"
+    )
+    payloads[NODE_RELEASE_INDEX_URL] = _node_index("22.18.0")
+
+    assert (
+        _check(service, pkg, ("runtime", "node", "22.18.0"))["verdict"] == "supported"
+    )
+    assert fetcher.calls.count(NODE_RELEASE_INDEX_URL) == 2
+
+
+def test_absent_runtime_releases_cost_one_recheck_per_window() -> None:
+    clock = _Clock()
+    fetcher = FakeFetcher(
+        payloads={
+            npm_url("pkg", "1.0.0"): npm_manifest(
+                "pkg", "1.0.0", engines={"node": "^22"}
+            )
+        }
+    )
+    service = build_service(fetcher, clock=clock)
+    pkg = ("npm", "pkg", "1.0.0")
+    _check(service, pkg, ("runtime", "node", "22.17.0"))
+
+    for missing in ("22.90.0", "22.91.0", "22.92.0"):
+        assert _check(service, pkg, ("runtime", "node", missing))["reason"] == (
+            "release_not_found"
+        )
+    assert fetcher.calls.count(NODE_RELEASE_INDEX_URL) == 2
+
+    clock.now = 60.0
+    _check(service, pkg, ("runtime", "node", "22.93.0"))
+    assert fetcher.calls.count(NODE_RELEASE_INDEX_URL) == 3
+
+
+def test_a_cold_index_that_lacks_the_release_is_not_read_twice() -> None:
+    fetcher = FakeFetcher(
+        payloads={
+            npm_url("pkg", "1.0.0"): npm_manifest(
+                "pkg", "1.0.0", engines={"node": "^22"}
+            )
+        }
+    )
+    result = _check(
+        build_service(fetcher), ("npm", "pkg", "1.0.0"), ("runtime", "node", "22.90.0")
+    )
+
+    assert result["reason"] == "release_not_found"
+    assert fetcher.calls.count(NODE_RELEASE_INDEX_URL) == 1
+
+
+def test_a_cached_packument_is_read_again_for_a_version_it_lacks() -> None:
+    payloads: dict[str, object] = {
+        npm_url("pkg", "1.0.0"): npm_manifest("pkg", "1.0.0", engines={"node": ">=18"}),
+        npm_url("pkg", "1.1.0"): npm_manifest("pkg", "1.1.0", engines={"node": ">=18"}),
+        npm_packument_url("pkg"): npm_packument(
+            "pkg", {"1.0.0": "2025-07-01T00:00:00.000Z"}
+        ),
+    }
+    fetcher = FakeFetcher(payloads=payloads)
+    service = build_service(fetcher, clock=_Clock())
+    node = ("runtime", "node", "22.17.0")
+
+    assert _check(service, ("npm", "pkg", "1.0.0"), node)["verdict"] == "supported"
+    payloads[npm_packument_url("pkg")] = npm_packument(
+        "pkg",
+        {"1.0.0": "2025-07-01T00:00:00.000Z", "1.1.0": "2025-08-01T00:00:00.000Z"},
+    )
+
+    assert _check(service, ("npm", "pkg", "1.1.0"), node)["verdict"] == "supported"
+    assert fetcher.calls.count(npm_packument_url("pkg")) == 2
