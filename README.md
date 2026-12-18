@@ -144,7 +144,7 @@ docker run --rm -p 8080:8080 dependency-compat-mcp \
 
 게시자가 밝힌 지원 범위(npm `engines.node`)가 해당 버전을 포함하지 않으면, 그 범위는 해당 버전을 지원하지도 배제하지도 않는 것으로 보고 `decision_causes`에 `claim_outside_range`를 넣어 `unknown`으로 답합니다. 이때 `position`에 버전이 범위의 어느 쪽에 있는지 적습니다. `below`는 `||`로 묶인 모든 범위보다 오래된 버전, `above`는 모든 범위보다 새로운 버전, `between`은 그 사이(예: `^18.18.0 || ^20.9.0`의 19.x)입니다. 요약에도 같은 내용을 적어서, eslint 9.15.0 × Node.js 18.17.0은 "Node.js 18.17.0은 eslint 9.15.0이 밝힌 범위의 어떤 버전보다도 오래되었다"고 알려줍니다. 판정은 여전히 `unknown`입니다.
 
-`notices`는 판정을 바꾸지 않는 참고 사항입니다. 비교한 릴리스가 레지스트리에서 철회(yank)됐으면 `subject_yanked` 또는 `counterpart_yanked`가, npm 게시자가 해당 버전을 사용 중단(deprecated)으로 표시했으면 `subject_deprecated` 또는 `counterpart_deprecated`가 들어갑니다. 게시자가 사유나 안내 문구를 남긴 경우 그 문구가 `detail` 필드에 그대로 들어갑니다. `detail`은 게시자가 쓴 글이므로 사실 확인된 내용이 아니라 게시자의 주장으로 다뤄야 합니다. `get_compatibility_context`도 조회한 릴리스 자체가 철회되거나 사용 중단된 경우 같은 `notices`를 돌려줍니다.
+`notices`는 판정을 바꾸지 않는 참고 사항입니다. 비교한 릴리스가 레지스트리에서 철회(yank)됐으면 `subject_yanked` 또는 `counterpart_yanked`가, npm 게시자가 해당 버전을 사용 중단(deprecated)으로 표시했으면 `subject_deprecated` 또는 `counterpart_deprecated`가 들어갑니다. 게시자가 사유나 안내 문구를 남긴 경우 그 문구가 `detail` 필드에 그대로 들어갑니다. `detail`은 게시자가 쓴 글이므로 사실 확인된 내용이 아니라 게시자의 주장으로 다뤄야 합니다. `get_compatibility_context`도 조회한 릴리스 자체가 철회되거나 사용 중단된 경우 같은 `notices`를 돌려줍니다. 두 도구 모두 이 경우 `summary` 끝에 "… has been yanked from PyPI; pip installs it only when that exact version is pinned." 또는 "… is marked deprecated by its publisher, and npm warns when installing it."을 덧붙입니다. 게시자 문구는 요약에 옮기지 않고 `detail`에만 둡니다.
 
 MCP 클라이언트는 `tools/list` 응답에 포함된 JSON 스키마에서 전체 응답 필드와 허용 값을 확인할 수 있습니다. 두 도구 모두 공식 출처를 읽기만 하고 아무것도 바꾸지 않으므로, `tools/list`에 `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, 외부 출처를 조회한다는 뜻의 `openWorldHint: true`를 함께 표시합니다.
 
