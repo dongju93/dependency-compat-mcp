@@ -142,6 +142,8 @@ EXPECTED_TEMPLATES: tuple[str, ...] = (
     "selects do not satisfy that, so pip does not install {package} for it.",
     " {declaring} requires {package} only where {marker}; that does not hold in the "
     "stated environment, so pip does not install {package} for it.",
+    " {target}'s Requires-Python {expression} excludes the stated Python {python}, so "
+    "pip does not install {target} in that environment.",
     " npm warns (EBADENGINE) when installing {declaring} on {declared_about}, which its "
     "engines.node range leaves out, and refuses when engine-strict is set.",
     " {declaring} ships its own copy of {package} (bundleDependencies), so npm uses that "
@@ -204,6 +206,8 @@ EXPECTED_TEMPLATES: tuple[str, ...] = (
     "CPython versions build it from the source distribution.",
     " Its wheels are built for CPython {versions} on at least one platform, and no "
     "source distribution is published for other CPython versions.",
+    " Its Requires-Python {expression} excludes the stated Python {python}, so pip does "
+    "not install it in that environment.",
     " Its manifest limits installation to {platforms}; npm refuses to install it on "
     "other platforms, and skips it when it is an optional dependency.",
     " The {source} lookup for {target} failed: {failure}.",
@@ -1067,6 +1071,7 @@ def _template_skeletons() -> set[str]:
                 options='sys_platform == "win32"',
                 source="pypi_json",
                 failure="the request timed out",
+                python="3.13.0",
             )
         )
         for template in TEMPLATES

@@ -29,6 +29,7 @@ from dependency_compat_mcp.domain.versions import (
     any_newer_semver,
     bounded_above,
     excluded_only_as_prerelease,
+    excludes_stated_python,
     lower_bound,
     position_outside,
     rejecting_clauses,
@@ -473,3 +474,34 @@ def test_rejecting_clauses_names_only_the_failing_ones(
 
 def test_rejecting_clauses_is_empty_for_npm() -> None:
     assert rejecting_clauses(">=1.0.0 <2.0.0", "semver", _sem("2.1.0")) == ()
+
+
+@pytest.mark.parametrize(
+    ("requires_python", "environment", "expected"),
+    [
+        (">=3.9,<3.13", {"python_version": "3.13"}, True),
+        (">=3.9,<3.13", {"python_version": "3.12"}, False),
+        (">=3", {"python_version": "3.12"}, False),
+        ("<3", {"python_version": "3.12"}, True),
+        ("==3.12.*", {"python_version": "3.12"}, False),
+        ("~=3.10", {"python_version": "3.9"}, True),
+        # These split the 3.12 line: some patch releases pass, others do not.
+        (">3.12", {"python_version": "3.12"}, None),
+        ("!=3.12.1", {"python_version": "3.12"}, None),
+        ("<=3.12", {"python_version": "3.12"}, None),
+        # A full version answers exactly, the way pip compares it.
+        (">3.12", {"python_full_version": "3.12.1"}, False),
+        (">=3.9,<3.13", {"python_full_version": "3.13.0+"}, True),
+        (">=3.12.1", {"python_full_version": "3.12.0"}, True),
+        (">=3.12", {"python_full_version": "3.12.0rc1"}, False),
+        (">=3.12.1", {"python_full_version": "3.12"}, True),
+        ("==3.12.1.*", {"python_version": "3.12"}, None),
+        ("!=3.12.0.*", {"python_version": "3.12"}, None),
+        (">=3.9", {"sys_platform": "linux"}, None),
+        ("not a specifier", {"python_version": "3.12"}, None),
+    ],
+)
+def test_requires_python_is_read_against_the_stated_interpreter(
+    requires_python: str, environment: dict[str, str], expected: bool | None
+) -> None:
+    assert excludes_stated_python(requires_python, environment) is expected

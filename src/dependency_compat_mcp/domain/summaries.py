@@ -69,6 +69,7 @@ from dependency_compat_mcp.domain.relations import (
     comparable_classes,
 )
 from dependency_compat_mcp.domain.targets import (
+    PyPITarget,
     RegistryClass,
     RuntimeClass,
     Target,
@@ -372,6 +373,12 @@ _ENVIRONMENT_EXCLUDED: Final = (
     " {declaring} requires {package} only where {marker}; that does not hold in the "
     "stated environment, so pip does not install {package} for it."
 )
+# Appended when a release's Requires-Python rules out the interpreter the caller's
+# environment states: pip checks that field first, so the dependency answer is moot there.
+_REQUIRES_PYTHON_EXCLUDES: Final = (
+    " {target}'s Requires-Python {expression} excludes the stated Python {python}, so "
+    "pip does not install {target} in that environment."
+)
 _ENGINES_NODE_MISMATCH: Final = (
     " npm warns (EBADENGINE) when installing {declaring} on {declared_about}, which its "
     "engines.node range leaves out, and refuses when engine-strict is set."
@@ -447,6 +454,10 @@ _CONTEXT_WHEELS_ONLY: Final = (
 )
 # Appended to an npm release's context from its `platform_restricted` notice. `platforms`
 # is built from the notice's detail, whose entries the adapter keeps to npm platform names.
+_CONTEXT_REQUIRES_PYTHON_EXCLUDES: Final = (
+    " Its Requires-Python {expression} excludes the stated Python {python}, so pip does "
+    "not install it in that environment."
+)
 _CONTEXT_PLATFORM: Final = (
     " Its manifest limits installation to {platforms}; npm refuses to install it on "
     "other platforms, and skips it when it is an optional dependency."
@@ -516,6 +527,7 @@ TEMPLATES: Final[tuple[str, ...]] = (
     _DEV_DEPENDENCY,
     _EXTRA_NOT_SELECTED,
     _ENVIRONMENT_EXCLUDED,
+    _REQUIRES_PYTHON_EXCLUDES,
     _ENGINES_NODE_MISMATCH,
     _BUNDLED,
     _PLATFORM_RESTRICTED,
@@ -554,6 +566,7 @@ TEMPLATES: Final[tuple[str, ...]] = (
     _CONTEXT_DEPENDENCIES_UNRECORDED,
     _CONTEXT_WHEELS,
     _CONTEXT_WHEELS_ONLY,
+    _CONTEXT_REQUIRES_PYTHON_EXCLUDES,
     _CONTEXT_PLATFORM,
     _SOURCE_FAILED,
     _CONTEXT_LIFECYCLE_EOL_PUBLISHED,
@@ -1070,6 +1083,16 @@ def _resolved_summary(
                 package=name_of(relation.declared_about),
                 marker=notice.detail,
             )
+    python = _stated_python(relation.declaring)
+    for notice in verdict.notices:
+        excluded = {
+            "subject_requires_python_excludes_environment": relation.declaring,
+            "counterpart_requires_python_excludes_environment": relation.declared_about,
+        }.get(notice.code)
+        if excluded is not None and python is not None:
+            summary += _REQUIRES_PYTHON_EXCLUDES.format(
+                target=render_target(excluded), expression=notice.detail, python=python
+            )
     if isinstance(verdict, Unknown) and "runtime_named_as_package" in codes:
         lookalike = next(
             target
@@ -1266,6 +1289,7 @@ def summarise_context(
     return (
         summary
         + _wheel_sentences(outcome.notices)
+        + _context_python_sentences(outcome.notices, target)
         + _platform_sentences(outcome.notices)
         + _withdrawn_sentences(outcome.notices, subject=target)
     )
@@ -1283,6 +1307,24 @@ def _wheel_sentences(notices: Iterable[Notice]) -> str:
         template = _WHEEL_TEMPLATES.get(notice.code)
         if template is not None and notice.detail:
             return template.format(versions=_render_cpython_versions(notice.detail))
+    return ""
+
+
+def _stated_python(target: Target) -> str | None:
+    """The interpreter a PyPI target's environment names, full version first."""
+    if not isinstance(target, PyPITarget):
+        return None
+    environment = dict(target.environment or ())
+    return environment.get("python_full_version") or environment.get("python_version")
+
+
+def _context_python_sentences(notices: Iterable[Notice], target: Target) -> str:
+    python = _stated_python(target)
+    for notice in notices:
+        if notice.code == "requires_python_excludes_environment" and python:
+            return _CONTEXT_REQUIRES_PYTHON_EXCLUDES.format(
+                expression=notice.detail, python=python
+            )
     return ""
 
 
