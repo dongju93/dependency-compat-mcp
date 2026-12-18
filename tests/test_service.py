@@ -763,8 +763,10 @@ def test_an_empty_npm_range_that_rejects_a_prerelease_is_not_called_any_version(
 def _prerelease_check(range_: str, version: str) -> dict[str, Any]:
     fetcher = FakeFetcher(
         payloads={
+            # A peer, as typescript is for ts-api-utils: a plain dependency would add
+            # the nested-copy notice as well.
             npm_url("app", "1.0.0"): npm_manifest(
-                "app", "1.0.0", dependencies={"lib": range_}
+                "app", "1.0.0", peer_dependencies={"lib": range_}
             ),
             npm_url("lib", version): npm_manifest("lib", version),
         }
@@ -832,6 +834,93 @@ def test_a_bundled_counterpart_is_noticed_beside_the_verdict() -> None:
         " npm:npm 10.9.0 ships its own copy of semver (bundleDependencies), so npm uses "
         "that copy rather than installing a semver release from the registry."
     )
+
+
+def _nested_copy_check(section: str, range_: str, version: str) -> dict[str, Any]:
+    declared = {"debug": range_}
+    manifest = npm_manifest(
+        "express",
+        "4.21.0",
+        dependencies=declared if section == "dependencies" else None,
+        optional_dependencies=declared if section == "optional_dependencies" else None,
+        peer_dependencies=declared if section == "peer_dependencies" else None,
+    )
+    fetcher = FakeFetcher(
+        payloads={
+            npm_url("express", "4.21.0"): manifest,
+            npm_url("debug", version): npm_manifest("debug", version),
+        }
+    )
+    return _check(
+        build_service(fetcher), ("npm", "express", "4.21.0"), ("npm", "debug", version)
+    )
+
+
+@pytest.mark.parametrize("section", ["dependencies", "optional_dependencies"])
+def test_an_excluded_plain_dependency_notes_that_npm_nests_its_own_copy(
+    section: str,
+) -> None:
+    """express 4.21.0 pins debug 2.6.9; a project on debug 4.3.4 still installs both."""
+    result = _nested_copy_check(section, "2.6.9", "4.3.4")
+
+    assert result["verdict"] == "unsupported"
+    (notice,) = result["notices"]
+    assert notice["code"] == "counterpart_nested_copy"
+    assert notice["evidence_ids"] == result["verdict_evidence_ids"]
+    assert result["summary"].endswith(
+        " Declared range: 2.6.9. npm:express 4.21.0 lists debug as a regular dependency "
+        "rather than a peer, so npm installs a debug release within that range for "
+        "npm:express 4.21.0 alone, nested beside a different debug the project uses; "
+        "the two do not share one copy."
+    )
+
+
+def test_an_excluded_peer_gets_no_nested_copy_notice() -> None:
+    """A peer is shared with the project, so the conflict is one npm refuses."""
+    result = _nested_copy_check("peer_dependencies", "2.6.9", "4.3.4")
+
+    assert result["verdict"] == "unsupported"
+    assert result["notices"] == []
+    assert "nested" not in result["summary"]
+
+
+def test_a_satisfied_plain_dependency_gets_no_nested_copy_notice() -> None:
+    result = _nested_copy_check("dependencies", "2.6.9", "2.6.9")
+
+    assert result["verdict"] == "supported"
+    assert result["notices"] == []
+
+
+def test_context_explains_how_npm_installs_each_kind_of_dependency() -> None:
+    """A plain dependency gets its own copy; a peer is the copy installed beside it."""
+    fetcher = FakeFetcher(
+        payloads={
+            npm_url("@tanstack/react-query", "5.59.0"): npm_manifest(
+                "@tanstack/react-query",
+                "5.59.0",
+                dependencies={"@tanstack/query-core": "5.59.0"},
+                peer_dependencies={"react": "^18 || ^19"},
+            )
+        }
+    )
+    context = _context(
+        build_service(fetcher), ("npm", "@tanstack/react-query", "5.59.0")
+    )
+    explanations = {
+        c["counterpart"]["name"]: c["explanation"] for c in context["constraints"]
+    }
+
+    assert explanations == {
+        "@tanstack/query-core": (
+            "Declared as a dependency by the release metadata: npm installs a copy "
+            "within this range for this package, nested under it when the project "
+            "uses a release outside the range."
+        ),
+        "react": (
+            "Declared as a peer by the release metadata: the package uses the copy "
+            "installed beside it, which must satisfy this range."
+        ),
+    }
 
 
 def test_context_marks_a_requirement_the_release_bundles() -> None:
@@ -1892,6 +1981,12 @@ def test_a_release_declaring_constraints_has_an_available_context() -> None:
     }
     for constraint in result["constraints"]:
         assert constraint["evidence_ids"]
+    (asgiref,) = [
+        c for c in result["constraints"] if c["counterpart"]["name"] == "asgiref"
+    ]
+    assert asgiref["explanation"] == (
+        "Declared as a required constraint by the release metadata."
+    )
 
 
 def test_an_optional_dependency_gates_a_pair_and_is_explained_as_optional() -> None:
@@ -1926,7 +2021,7 @@ def test_an_optional_dependency_gates_a_pair_and_is_explained_as_optional() -> N
         c["counterpart"]["name"]: c["explanation"] for c in context["constraints"]
     }
     assert explanations["fsevents"].startswith("Declared as an optional dependency")
-    assert explanations["anymatch"].startswith("Declared as a required constraint")
+    assert explanations["anymatch"].startswith("Declared as a dependency")
 
 
 def test_an_optional_dependency_overrides_the_same_name_in_dependencies() -> None:
@@ -1971,7 +2066,7 @@ def test_an_optional_peer_is_explained_as_optional_and_still_decides_a_pair() ->
         c["counterpart"]["name"]: c["explanation"] for c in context["constraints"]
     }
     assert explanations["terser"].startswith("Declared as an optional peer")
-    assert explanations["lightningcss"].startswith("Declared as a required constraint")
+    assert explanations["lightningcss"].startswith("Declared as a peer")
 
     # An installed copy outside the range is still a conflict npm reports.
     result = _check(service, ("npm", "vite", "5.4.0"), ("npm", "terser", "4.8.1"))

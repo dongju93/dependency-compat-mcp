@@ -395,6 +395,7 @@ class CompatibilityService:
             verdict, relation, declaring_side
         )
         verdict = _note_prerelease_exclusion(verdict, relation, declaring_side)
+        verdict = _note_nested_copy(verdict, relation, declaring_side)
         return self._check_result(
             relation,
             declaring_side,
@@ -1510,6 +1511,54 @@ def _note_prerelease_exclusion(
     return replace(verdict, notices=sorted_notices((*verdict.notices, notice)))
 
 
+# Notices that already say which copy of the counterpart npm installs for the subject.
+_COPY_NOTICES: Final = frozenset(
+    {"counterpart_bundled", "counterpart_installed_under_alias"}
+)
+
+
+def _note_nested_copy(
+    verdict: Verdict,
+    relation: ResolvedRelation,
+    declaring_side: _Collected,
+) -> Verdict:
+    """Say so when npm can still install the counterpart beside a private copy.
+
+    express 4.21.0 lists ``debug`` 2.6.9 in ``dependencies``, so debug 4.3.4 is outside
+    its range and the verdict is ``unsupported``. But npm resolves such a range for express
+    alone: a project on debug 4.3.4 keeps it, and npm nests debug 2.6.9 under express. Only
+    a peer is shared with the project, so a peer conflict is the one npm refuses. The
+    verdict stays on the declared range; the notice tells the caller that the exclusion
+    means "not the copy express uses", not "cannot be installed together". It is added
+    only when every range the verdict cites is a ranged, non-peer npm dependency, and not
+    when the counterpart is bundled or installed under an alias, which
+    ``counterpart_bundled`` and ``counterpart_installed_under_alias`` already explain.
+    """
+    document = declaring_side.document
+    if (
+        document is None
+        or not isinstance(verdict, Unsupported)
+        or not isinstance(relation.declaring, NpmTarget)
+        or not isinstance(relation.declared_about, NpmTarget)
+        or any(notice.code in _COPY_NOTICES for notice in verdict.notices)
+    ):
+        return verdict
+    gates = {
+        claim.evidence_id: claim
+        for claim in document.claims
+        if isinstance(claim, InstallationGate)
+    }
+    cited = [gates.get(identifier) for identifier in verdict.verdict_evidence_ids]
+    if not cited or not all(
+        gate is not None and not gate.peer and not gate.not_a_range for gate in cited
+    ):
+        return verdict
+    notice = Notice(
+        code="counterpart_nested_copy", evidence_ids=verdict.verdict_evidence_ids
+    )
+    return replace(verdict, notices=sorted_notices((*verdict.notices, notice)))
+
+
 def _note_unranged_optional_peer(
     verdict: Verdict,
     relation: ResolvedRelation,
@@ -1798,6 +1847,17 @@ def _claim_to_constraint(
                     "Declared as an optional dependency by the release metadata: npm "
                     "skips it where it cannot be installed, but a copy it installs "
                     "satisfies this range."
+                )
+            elif claim.peer:
+                explanation = (
+                    "Declared as a peer by the release metadata: the package uses the "
+                    "copy installed beside it, which must satisfy this range."
+                )
+            elif claim.declared_about.namespace == "npm":
+                explanation = (
+                    "Declared as a dependency by the release metadata: npm installs a "
+                    "copy within this range for this package, nested under it when the "
+                    "project uses a release outside the range."
                 )
             else:
                 explanation = (

@@ -433,6 +433,11 @@ class InstallationGate:
     # `fsevents` off macOS), but any copy it does install satisfies the range, so it gates
     # a pair like a plain dependency. The flag only changes how the response describes it.
     optional_dependency: bool = False
+    # An npm `peerDependencies` entry. A peer is resolved once for the whole tree, so the
+    # project's copy is the one the package uses. Any other npm dependency is resolved for
+    # the package alone, and npm nests a separate copy when the project's copy is out of
+    # range. The flag only changes how the response describes the gate.
+    peer: bool = False
     # Declared by a URL, path, git repository or npm dist-tag (`latest`) rather than a
     # version range. The declaration is real, so the pair is not "unrelated", but what it
     # installs is not chosen from registry releases by any range: it admits and excludes

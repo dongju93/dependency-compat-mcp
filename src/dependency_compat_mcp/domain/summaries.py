@@ -283,6 +283,13 @@ _PRERELEASE_EXCLUDED: Final = (
     "matches a pre-release only against a range that names a pre-release of the same "
     "major.minor.patch."
 )
+# Appended to `unsupported` when every cited range is a plain npm dependency: npm resolves
+# it for the subject alone, so the exclusion does not stop the two being installed together.
+_NESTED_COPY: Final = (
+    " {declaring} lists {package} as a regular dependency rather than a peer, so npm "
+    "installs a {package} release within that range for {declaring} alone, nested "
+    "beside a different {package} the project uses; the two do not share one copy."
+)
 # Appended to `no_declared_relationship` when the subject names the counterpart only in
 # `peerDependenciesMeta`: "no relationship" alone would hide that the publisher mentions it.
 _OPTIONAL_PEER_WITHOUT_RANGE: Final = (
@@ -360,6 +367,7 @@ TEMPLATES: Final[tuple[str, ...]] = (
     _DECLARED_NO_RANGE,
     _DECLARED_RANGES,
     _PRERELEASE_EXCLUDED,
+    _NESTED_COPY,
     _RELEASE_NOT_FOUND,
     _DECLARING_NOT_FOUND,
     _DECLARED_ABOUT_NOT_FOUND,
@@ -699,6 +707,10 @@ def _resolved_summary(
         notice.code == "counterpart_prerelease_excluded" for notice in verdict.notices
     ):
         summary += _PRERELEASE_EXCLUDED.format(declared_about=declared_about)
+    if any(notice.code == "counterpart_nested_copy" for notice in verdict.notices):
+        summary += _NESTED_COPY.format(
+            declaring=declaring, package=name_of(relation.declared_about)
+        )
     if isinstance(verdict, Unknown) and verdict.reason == "lookup_failed":
         summary += _failed_source_sentences(sources)
     if isinstance(verdict, Unknown) and any(
