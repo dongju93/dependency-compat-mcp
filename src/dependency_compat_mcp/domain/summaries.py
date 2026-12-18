@@ -103,6 +103,10 @@ _DECLARED_RANGE: Final = " Declared range: {expression}."
 _DECLARED_NO_RANGE: Final = (
     " Declared range: none; the requirement names no version specifier."
 )
+# Several distinct ranges, such as pandas 2.2.3's numpy requirement split by
+# `python_version`: one sentence, in evidence order, instead of a run of repeated labels.
+# A bare requirement among them reads as `none`.
+_DECLARED_RANGES: Final = " Declared ranges: {expressions}."
 _RELEASE_NOT_FOUND: Final = (
     "No release was found for {declaring} or {declared_about}, "
     "so the pair was not evaluated."
@@ -354,6 +358,7 @@ TEMPLATES: Final[tuple[str, ...]] = (
     _UNSUPPORTED,
     _DECLARED_RANGE,
     _DECLARED_NO_RANGE,
+    _DECLARED_RANGES,
     _PRERELEASE_EXCLUDED,
     _RELEASE_NOT_FOUND,
     _DECLARING_NOT_FOUND,
@@ -413,6 +418,19 @@ def render_target(target: Target) -> str:
     """``namespace:name version`` - the identity the server actually evaluated (04)."""
     return f"{namespace_of(target)}:{name_of(target)} {version_of(target)}"
 
+
+# Lead causes whose evidence is the range they discuss, so quoting it shows the caller what
+# fell short. `declared_without_range` is left out: its "range" is a URL or tag, and
+# `uncomparable_claim` quotes an expression this server could not read as a range.
+_RANGE_QUOTING_KINDS: Final[frozenset[UnprovenKind]] = frozenset(
+    {
+        "open_upper_bound",
+        "release_order_unavailable",
+        "stale_lower_bound",
+        "lifecycle_unavailable",
+        "claim_outside_range",
+    }
+)
 
 _CONDITIONAL_RANGE_TEMPLATES: Final[dict[RangeReading, str]] = {
     "admits": _CONDITIONAL_RANGE_ADMITS,
@@ -500,14 +518,6 @@ def _unknown_template(
             template, values = _cause_template(lead)
             if declaring_is_latest and cause_kind(lead) == "open_upper_bound":
                 template += _DECLARING_IS_LATEST
-            if len(verdict.causes) > 1:
-                # The rest are not dropped, only not narrated: `decision_causes` still
-                # carries every one of them, and the count says how many to go read.
-                template += _ADDITIONAL_CAUSES
-                values = {
-                    **values,
-                    "additional_count": str(len(verdict.causes) - 1),
-                }
             return template, values
         case never:
             assert_never(never)
@@ -588,7 +598,7 @@ _FAILURE_PHRASES: Final[dict[str, str]] = {
 def _declared_range_sentences(
     verdict_ids: Iterable[str], evidence: Iterable[Evidence]
 ) -> str:
-    """One sentence per distinct range among the evidence a verdict rests on."""
+    """The distinct ranges among the evidence a verdict rests on, quoted verbatim."""
     by_id = {item.id: item for item in evidence}
     ranges: list[str] = []
     for identifier in verdict_ids:
@@ -598,9 +608,15 @@ def _declared_range_sentences(
             and item.expression not in ranges
         ):
             ranges.append(item.expression)
-    return "".join(
-        _DECLARED_RANGE.format(expression=r) if r.strip() else _DECLARED_NO_RANGE
-        for r in ranges
+    if not ranges:
+        return ""
+    if len(ranges) > 1:
+        return _DECLARED_RANGES.format(
+            expressions="; ".join(r if r.strip() else "none" for r in ranges)
+        )
+    (only,) = ranges
+    return (
+        _DECLARED_RANGE.format(expression=only) if only.strip() else _DECLARED_NO_RANGE
     )
 
 
@@ -665,6 +681,20 @@ def _resolved_summary(
     )
     if isinstance(verdict, Supported | Unsupported):
         summary += _declared_range_sentences(verdict.verdict_evidence_ids, evidence)
+    if (
+        isinstance(verdict, Unknown)
+        and verdict.reason == "insufficient_evidence"
+        and verdict.causes
+    ):
+        lead = verdict.causes[0]
+        if isinstance(lead, UnprovenClaim) and lead.kind in _RANGE_QUOTING_KINDS:
+            summary += _declared_range_sentences(lead.evidence_ids, evidence)
+        if len(verdict.causes) > 1:
+            # The rest are not dropped, only not narrated: `decision_causes` still
+            # carries every one of them, and the count says how many to go read.
+            summary += _ADDITIONAL_CAUSES.format(
+                additional_count=len(verdict.causes) - 1
+            )
     if any(
         notice.code == "counterpart_prerelease_excluded" for notice in verdict.notices
     ):

@@ -81,6 +81,7 @@ EXPECTED_TEMPLATES: tuple[str, ...] = (
     "backed by {evidence_count} source(s).",
     " Declared range: {expression}.",
     " Declared range: none; the requirement names no version specifier.",
+    " Declared ranges: {expressions}.",
     " {declared_about} is a pre-release; its version number is within the range, but npm "
     "matches a pre-release only against a range that names a pre-release of the same "
     "major.minor.patch.",
@@ -277,6 +278,17 @@ def test_a_bare_requirement_is_described_rather_than_quoted_empty() -> None:
     assert "Declared range: ." not in summary
 
 
+def test_several_distinct_ranges_share_one_sentence() -> None:
+    """pandas 2.2.3 splits its numpy requirement by `python_version`."""
+    summary = summarise_verdict(
+        Supported(verdict_evidence_ids=("ev-1", "ev-2"), notices=(), limitations=()),
+        DIST_RELATION,
+        evidence=(_range("ev-1", ">=1.22.4"), _range("ev-2", "")),
+    )
+    assert summary.endswith(" Declared ranges: >=1.22.4; none.")
+    assert "Declared range:" not in summary
+
+
 def test_an_unknown_verdict_quotes_no_range() -> None:
     summary = summarise_verdict(
         Unknown(reason="evidence_not_found", notices=(), limitations=()),
@@ -342,6 +354,39 @@ def _guarded(kind: str, expression: str, *variables: str) -> DecisionCause:
             variables=variables,
         ),
         evidence_ids=("ev-1",),
+    )
+
+
+@pytest.mark.parametrize(
+    ("kind", "quoted"),
+    [
+        ("open_upper_bound", True),
+        ("release_order_unavailable", True),
+        ("stale_lower_bound", True),
+        ("lifecycle_unavailable", True),
+        ("claim_outside_range", True),
+        ("declared_without_range", False),
+        ("uncomparable_claim", False),
+    ],
+)
+def test_a_lead_cause_quotes_the_range_it_is_about(kind: str, quoted: bool) -> None:
+    """eslint 9.15.0 x node 21.0.0 names the range that leaves 21.0.0 out."""
+    summary = summarise_verdict(
+        _insufficient(_unproven(kind)),
+        PYTHON_RELATION,
+        evidence=(_range("ev-1", ">=3.10"),),
+    )
+    assert summary.endswith(" Declared range: >=3.10.") is quoted
+
+
+def test_the_lead_range_comes_before_the_count_of_further_causes() -> None:
+    summary = summarise_verdict(
+        _insufficient(_unproven("open_upper_bound"), _unproven("tier_c_only")),
+        PYTHON_RELATION,
+        evidence=(_range("ev-1", ">=3.10"),),
+    )
+    assert summary.endswith(
+        " Declared range: >=3.10. 1 further cause(s) are listed in decision_causes."
     )
 
 
@@ -756,6 +801,7 @@ def _template_skeletons() -> set[str]:
                 registry="requires_python",
                 latest="5.2",
                 suggestion="requires_dist",
+                expressions='sys_platform == "win32"',
                 range='sys_platform == "win32"',
                 source="pypi_json",
                 failure="the request timed out",
