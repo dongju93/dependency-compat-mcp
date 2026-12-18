@@ -378,6 +378,11 @@ class VersionConstraintEvidence:
     # already part of ``substantiates``; kept apart so a summary that lists several ranges
     # can say which environment each one is for without parsing that sentence.
     marker: str | None = None
+    # The metadata field the range was read from, as the publisher's format names it:
+    # `Requires-Dist`, `Requires-Python`, `engines.node`, `peerDependencies`. A summary
+    # names it in place of the rule, which is the server's word and lumps npm's
+    # dependency sections together.
+    declared_in: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

@@ -488,6 +488,7 @@ def _add_requires_python(
             expression=raw,
             scheme="pep440",
             provenance=context.provenance,
+            declared_in="Requires-Python",
         )
     )
 
@@ -557,6 +558,7 @@ def _add_requires_dist(
                 scheme="pep440",
                 provenance=context.provenance,
                 marker=marker,
+                declared_in="Requires-Dist",
             )
         )
 

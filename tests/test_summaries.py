@@ -232,7 +232,7 @@ def test_supported_summary_names_both_sides_and_the_rule() -> None:
         PYTHON_RELATION,
     )
     assert summary == (
-        "runtime:python 3.13.0 satisfies pypi:example-framework 5.2's requires_python, "
+        "runtime:python 3.13.0 satisfies pypi:example-framework 5.2's Requires-Python, "
         "backed by 1 source(s)."
     )
 
@@ -243,7 +243,7 @@ def test_unsupported_summary_counts_the_verdict_evidence() -> None:
         DIST_RELATION,
     )
     assert "backed by 2 source(s)" in summary
-    assert "via requires_dist" in summary
+    assert "via Requires-Dist" in summary
 
 
 def _range(
@@ -261,6 +261,30 @@ def _range(
         provenance=Fetched(retrieved_at=datetime(2026, 8, 12, tzinfo=UTC)),
         marker=marker,
     )
+
+
+def test_a_summary_names_the_field_its_evidence_was_declared_in() -> None:
+    """An npm peer range reads as peerDependencies, not as the rule's own name."""
+    peer = replace(_range("ev-1", "<2.0,>=1.4.36"), declared_in="peerDependencies")
+    summary = summarise_verdict(
+        Unsupported(verdict_evidence_ids=("ev-1",), notices=(), limitations=()),
+        DIST_RELATION,
+        evidence=(peer,),
+    )
+    assert "via peerDependencies" in summary
+
+
+def test_a_summary_falls_back_to_the_rule_field_when_fields_differ() -> None:
+    evidence = (
+        replace(_range("ev-1", ">=1"), declared_in="peerDependencies"),
+        replace(_range("ev-2", ">=1"), declared_in="dependencies"),
+    )
+    summary = summarise_verdict(
+        Unsupported(verdict_evidence_ids=("ev-1", "ev-2"), notices=(), limitations=()),
+        DIST_RELATION,
+        evidence=evidence,
+    )
+    assert "via Requires-Dist" in summary
 
 
 def test_a_decided_verdict_quotes_the_range_it_rests_on() -> None:

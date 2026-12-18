@@ -118,7 +118,7 @@ docker run --rm -p 8080:8080 dependency-compat-mcp \
 ```json
 {
   "verdict": "supported",
-  "summary": "pypi:asgiref 3.8.1 satisfies pypi:django 5.2's requires_dist, backed by 1 source(s). Declared range: >=3.8.1.",
+  "summary": "pypi:asgiref 3.8.1 satisfies pypi:django 5.2's Requires-Dist, backed by 1 source(s). Declared range: >=3.8.1.",
   "evidence": [
     {
       "id": "evidence-1",
@@ -136,6 +136,8 @@ docker run --rm -p 8080:8080 dependency-compat-mcp \
 | `supported`   | 정확한 버전 조합을 지지하는 명시적 근거가 있음 |
 | `unsupported` | 정확한 버전 조합을 배제하는 명시적 근거가 있음 |
 | `unknown`     | 현재 근거로 어느 쪽도 증명할 수 없음           |
+
+`summary`는 규칙 이름 대신 게시자가 범위를 적은 메타데이터 필드 이름(`Requires-Python`, `Requires-Dist`, `engines.node`, `dependencies`, `peerDependencies`, `optionalDependencies`)으로 근거를 가리킵니다. 예를 들어 styled-components 6.1.13 × react 19.0.0은 "npm:styled-components 6.1.13's peerDependencies has no upper bound …"로, chokidar 3.6.0 × fsevents 2.3.3은 "satisfies npm:chokidar 3.6.0's optionalDependencies"로 적어 어느 선언을 근거로 했는지 바로 보입니다. 근거가 여러 필드에 걸쳐 있으면 규칙의 기본 필드 이름(npm 의존성은 "dependency declarations")을 씁니다.
 
 `supported`나 `unsupported`일 때 `summary` 끝에는 판정 근거가 된 선언 범위를 `Declared range: …` 문장으로 그대로 옮겨 적습니다. 근거 목록을 열지 않아도 어떤 범위 때문에 그런 판정이 나왔는지 알 수 있고, 같은 범위는 한 번만 적습니다. 서로 다른 범위가 여럿이면 한 문장에 모으고, 환경 조건(marker) 하나가 붙은 범위에는 그 조건을 `where`로 덧붙입니다. 예를 들어 pandas 2.2.3이 `python_version`별로 나눠 적은 numpy 요구는 `Declared ranges: >=1.22.4 where python_version < "3.11"; >=1.23.2 where python_version == "3.11"; >=1.26.0 where python_version >= "3.12".`로 적어 어떤 Python에 어느 범위가 적용되는지 보여 줍니다. 조건이 없거나 같은 범위가 여러 조건으로 나뉘어 있으면 범위만 적습니다. `unsupported`인데 인용한 PyPI 범위가 하나이고 조항(clause)이 세 개 이상이면, 그중 상대 버전이 어긴 조항만 따로 적습니다. 예를 들어 fastapi 0.115.0 × pydantic 2.1.0은 `Declared range: !=1.8,!=1.8.1,!=2.0.0,!=2.0.1,!=2.1.0,<3.0.0,>=1.7.4.` 뒤에 `Within that range, pypi:pydantic 2.1.0 fails !=2.1.0.`을 붙입니다. `<2.3,>=1.23.5`처럼 조항이 두 개 이하인 범위, 모든 조항을 어긴 경우, `||`로 묶인 npm 범위에는 붙이지 않습니다. 버전 지정 없이 이름만 적힌 요구(`Requires-Dist: setuptools`)는 "Declared range: none; the requirement names no version specifier."으로 적습니다. `unknown`일 때는 판정 이유를 설명하는 첫 원인이 범위 자체에 관한 것(`open_upper_bound`, `release_order_unavailable`, `stale_lower_bound`, `lifecycle_unavailable`, `claim_outside_range`)일 때만 그 범위를 같은 방식으로 적습니다. 예를 들어 eslint 9.15.0 × Node.js 21.0.0은 `Declared range: ^18.18.0 || ^20.9.0 || >=21.1.0.`으로 21.0.0이 빠진 범위를 보여 줍니다. URL·태그로 선언된 경우(`declared_without_range`)와 읽을 수 없는 범위(`uncomparable_claim`)는 적지 않습니다.
 
