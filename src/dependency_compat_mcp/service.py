@@ -58,6 +58,7 @@ from dependency_compat_mcp.adapters.pypi import (
     with_core_metadata,
 )
 from dependency_compat_mcp.adapters.runtimes import (
+    RuntimeIndex,
     RuntimeIndexLookup,
     RuntimeLifecycle,
     RuntimeLifecycleLookup,
@@ -765,7 +766,7 @@ class CompatibilityService:
         the package exists and only the version is wrong, and names the release to try.
         Optional like every other pointer: it runs inside what is left of the call's
         budget, a failure only leaves the notice out, and the answer stays
-        ``release_not_found`` either way. A runtime has no registry entry to point at.
+        ``release_not_found`` either way.
 
         npm names are case-sensitive and every name registered since 2017 is lowercase,
         so ``React`` is a different, unregistered name from ``react``. When an npm name
@@ -777,10 +778,11 @@ class CompatibilityService:
         already named: a caller who mistyped a patch number wants the release beside it,
         not the next major. It comes from the version list the registry already serves
         for this package - the npm packument's ``time`` map, PyPI's simple-index page -
-        and is left out whenever that list cannot be read.
+        and is left out whenever that list cannot be read. A runtime is pointed at the
+        same two releases from its official release index (:meth:`_runtime_pointer`).
         """
         if not isinstance(target, PyPITarget | NpmTarget):
-            return (), ()
+            return (), self._runtime_pointer(target, argument)
         try:
             async with asyncio.timeout_at(deadline):
                 lookup = await self._latest_lookup(target)
@@ -854,6 +856,49 @@ class CompatibilityService:
                 ), ()
             case _:
                 assert_never(lookup)
+
+    def _runtime_pointer(
+        self, target: Target, argument: Literal["subject", "counterpart"]
+    ) -> tuple[Notice, ...]:
+        """The runtime releases to try instead of one its official index does not list.
+
+        The index that said the release is missing is the one read here, from the cache
+        the lookup just filled, so its row already stands in ``sources_checked`` and no
+        second request goes out: going through :meth:`_runtime_index` would read a cached
+        absence as a reason to fetch the index again. It has no ``latest`` tag, so its
+        newest final release is named, then the newest in the requested version's own
+        line when that is a different release.
+        """
+        index = self._index_cache.get(index_source_id(target))
+        if not isinstance(index, RuntimeIndex):
+            return ()
+        version = version_of(target)
+        newest = versions.newest_release(index.released_at, version)
+        if newest is None:
+            return ()
+        notices = [
+            Notice(
+                code=(
+                    "subject_version_not_found"
+                    if argument == "subject"
+                    else "counterpart_version_not_found"
+                ),
+                detail=newest,
+            )
+        ]
+        line = versions.newest_in_line(index.released_at, version)
+        if line is not None and line[1] != newest:
+            notices.append(
+                Notice(
+                    code=(
+                        "subject_newest_in_line"
+                        if argument == "subject"
+                        else "counterpart_newest_in_line"
+                    ),
+                    detail=line[1],
+                )
+            )
+        return tuple(notices)
 
     async def _newest_in_line(
         self, target: PyPITarget | NpmTarget, deadline: float

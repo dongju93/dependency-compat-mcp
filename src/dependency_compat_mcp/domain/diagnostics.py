@@ -225,7 +225,10 @@ _PROJECT_STATUS: Final = (
     "quarantined), followed by the maintainers' reason verbatim when the index states "
     "one, as 'archived: superseded by redis'"
 )
-_LATEST: Final = "the release the registry lists as latest"
+_LATEST: Final = (
+    "the release the registry lists as latest, or for a runtime the newest final "
+    "release its official index lists"
+)
 _NEWEST_IN_LINE: Final = (
     "the newest final release sharing the requested version's major and minor numbers, "
     "or its major number when none shares both, as '5.1.15'"

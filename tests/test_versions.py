@@ -32,6 +32,7 @@ from dependency_compat_mcp.domain.versions import (
     excludes_stated_python,
     lower_bound,
     newest_in_line,
+    newest_release,
     position_outside,
     rejecting_clauses,
 )
@@ -551,3 +552,11 @@ def test_the_newest_semver_release_in_a_line(
     published: tuple[str, ...], version: str, expected: tuple[str, str] | None
 ) -> None:
     assert newest_in_line(published, _sem(version)) == expected
+
+
+def test_the_newest_final_release_skips_prereleases_and_the_version_itself() -> None:
+    assert (
+        newest_release(("3.13.1", "3.14.0rc1", "3.12.0"), _pep("3.13.99")) == "3.13.1"
+    )
+    assert newest_release(("22.17.0", "24.0.0-rc.1"), _sem("22.17.0")) is None
+    assert newest_release((), _sem("1.0.0")) is None

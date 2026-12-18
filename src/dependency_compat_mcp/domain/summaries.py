@@ -70,8 +70,10 @@ from dependency_compat_mcp.domain.relations import (
 )
 from dependency_compat_mcp.domain.targets import (
     NPM_ENVIRONMENT_VARIABLES,
+    NodeRuntimeTarget,
     NpmTarget,
     PyPITarget,
+    PythonRuntimeTarget,
     RegistryClass,
     RuntimeClass,
     Target,
@@ -147,6 +149,11 @@ _LOWERCASE_SPELLING: Final = (
 )
 _LATEST_RELEASE: Final = (
     " The {registry} registry lists {latest} as the latest release of {package}."
+)
+# `_LATEST_RELEASE` for a runtime, whose official index has no latest tag: the newest
+# final release it lists stands in.
+_NEWEST_RUNTIME_RELEASE: Final = (
+    " {index} lists {latest} as the newest {runtime} release."
 )
 # Follows `_LATEST_RELEASE` when the requested version's own line has a newer release
 # than nothing at all: the release beside a mistyped patch number, not the next major.
@@ -587,6 +594,7 @@ TEMPLATES: Final[tuple[str, ...]] = (
     _PACKAGE_NOT_FOUND,
     _LOWERCASE_SPELLING,
     _LATEST_RELEASE,
+    _NEWEST_RUNTIME_RELEASE,
     _NEWEST_IN_LINE,
     _LOOKUP_FAILED,
     _RELATION_NOT_SUPPORTED,
@@ -936,11 +944,24 @@ def _missing_release_sentences(
             sentences += _PACKAGE_NOT_FOUND.format(**names)
             if notice.detail:
                 sentences += _LOWERCASE_SPELLING.format(suggestion=notice.detail)
+        elif notice.detail and isinstance(
+            target, PythonRuntimeTarget | NodeRuntimeTarget
+        ):
+            sentences += _NEWEST_RUNTIME_RELEASE.format(
+                latest=notice.detail, **_RUNTIME_INDEXES[str(name_of(target))]
+            )
+            sentences += _newest_in_line_sentence(notices, side=side, target=target)
         elif notice.detail:
             sentences += _LATEST_RELEASE.format(latest=notice.detail, **names)
             sentences += _newest_in_line_sentence(notices, side=side, target=target)
     return sentences
 
+
+# Where each runtime's releases are listed, and the runtime's own name for it.
+_RUNTIME_INDEXES: Final[dict[str, dict[str, str]]] = {
+    "python": {"index": "python.org", "runtime": "Python"},
+    "node": {"index": "nodejs.org", "runtime": "Node.js"},
+}
 
 _NEWEST_IN_LINE_CODES: Final[dict[Literal["subject", "counterpart"], NoticeCode]] = {
     "subject": "subject_newest_in_line",

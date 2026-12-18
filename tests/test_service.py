@@ -2641,6 +2641,54 @@ def test_the_context_names_the_newest_release_in_the_line_too() -> None:
     )
 
 
+def test_a_missing_runtime_release_names_the_newest_and_its_line() -> None:
+    """nodejs.org has no latest tag; its newest release and the 20.x line stand in."""
+    fetcher = FakeFetcher(
+        payloads={
+            npm_url("pkg", "1.0.0"): npm_manifest(
+                "pkg", "1.0.0", engines={"node": ">=18"}
+            ),
+        }
+    )
+    result = _check(
+        build_service(fetcher),
+        ("npm", "pkg", "1.0.0"),
+        ("runtime", "node", "20.99.0"),
+    )
+
+    assert result["reason"] == "release_not_found"
+    assert [(n["code"], n["detail"]) for n in result["notices"]] == [
+        ("counterpart_version_not_found", "22.17.0"),
+        ("counterpart_newest_in_line", "20.0.0"),
+    ]
+    assert result["summary"].endswith(
+        " nodejs.org lists 22.17.0 as the newest Node.js release."
+        " Its newest release in the 20.x line is 20.0.0."
+    )
+    # The index that answered is the one pointed from: no second read.
+    assert fetcher.calls.count(NODE_RELEASE_INDEX_URL) == 1
+
+
+def test_a_runtime_release_past_every_line_names_only_the_newest() -> None:
+    result = _context(build_service(FakeFetcher()), ("runtime", "python", "3.99.0"))
+
+    assert [(n["code"], n["detail"]) for n in result["notices"]] == [
+        ("subject_version_not_found", "3.14.0")
+    ]
+    assert result["summary"].endswith(
+        " python.org lists 3.14.0 as the newest Python release."
+    )
+
+
+def test_an_unread_runtime_index_points_nowhere() -> None:
+    result = _context(
+        build_service(FakeFetcher(failures={NODE_RELEASE_INDEX_URL: "status_503"})),
+        ("runtime", "node", "20.99.0"),
+    )
+
+    assert result["notices"] == []
+
+
 def test_a_missing_npm_package_and_version_are_told_apart() -> None:
     fetcher = FakeFetcher(
         payloads={
