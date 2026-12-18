@@ -1112,6 +1112,63 @@ def test_context_names_the_platforms_an_npm_release_installs_on() -> None:
     )
 
 
+def test_a_platform_restricted_counterpart_is_noticed_beside_the_verdict() -> None:
+    """esbuild needs @esbuild/linux-x64 0.24.0, which installs on Linux x64 only."""
+    fetcher = FakeFetcher(
+        payloads={
+            npm_url("esbuild", "0.24.0"): npm_manifest(
+                "esbuild",
+                "0.24.0",
+                optional_dependencies={"@esbuild/linux-x64": "0.24.0"},
+            ),
+            npm_url("@esbuild/linux-x64", "0.24.0"): {
+                **npm_manifest("@esbuild/linux-x64", "0.24.0"),
+                "os": ["linux"],
+                "cpu": ["x64"],
+            },
+        }
+    )
+    result = _check(
+        build_service(fetcher),
+        ("npm", "esbuild", "0.24.0"),
+        ("npm", "@esbuild/linux-x64", "0.24.0"),
+    )
+
+    assert result["verdict"] == "supported"
+    (notice,) = [
+        n for n in result["notices"] if n["code"] == "counterpart_platform_restricted"
+    ]
+    assert notice["detail"] == "os: linux; cpu: x64"
+    evidence = {e["id"]: e for e in result["evidence"]}
+    (evidence_id,) = notice["evidence_ids"]
+    assert (
+        "@esbuild/linux-x64 0.24.0 limits the platforms"
+        in (evidence[evidence_id]["substantiates"])
+    )
+    assert result["summary"].endswith(
+        " npm:@esbuild/linux-x64 0.24.0 installs only on os linux and cpu x64; npm "
+        "refuses it on other platforms, and skips it when it is an optional dependency."
+    )
+
+
+def test_a_platform_restricted_subject_is_not_the_verdicts_concern() -> None:
+    """Only the release the verdict is about carries the platform notice."""
+    fetcher = FakeFetcher(
+        payloads={
+            npm_url("fsevents", "2.3.3"): {
+                **npm_manifest("fsevents", "2.3.3", dependencies={"ms": "^2.1.0"}),
+                "os": ["darwin"],
+            },
+            npm_url("ms", "2.1.3"): npm_manifest("ms", "2.1.3"),
+        }
+    )
+    result = _check(
+        build_service(fetcher), ("npm", "fsevents", "2.3.3"), ("npm", "ms", "2.1.3")
+    )
+    assert result["verdict"] == "supported"
+    assert not any("platform" in n["code"] for n in result["notices"])
+
+
 def test_context_gives_no_platform_notice_to_an_unrestricted_release() -> None:
     fetcher = FakeFetcher(
         payloads={npm_url("chalk", "5.3.0"): npm_manifest("chalk", "5.3.0")}

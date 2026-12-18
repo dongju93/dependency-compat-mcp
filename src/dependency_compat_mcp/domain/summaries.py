@@ -284,6 +284,12 @@ _BUNDLED: Final = (
     " {declaring} ships its own copy of {package} (bundleDependencies), so npm uses that "
     "copy rather than installing a {package} release from the registry."
 )
+# Appended when the release the verdict is about restricts its platforms (`os`, `cpu`,
+# `libc`). `platforms` is built from the notice's detail, as for the context sentence.
+_PLATFORM_RESTRICTED: Final = (
+    " {declared_about} installs only on {platforms}; npm refuses it on other platforms, "
+    "and skips it when it is an optional dependency."
+)
 # Appended to `unsupported` when npm's pre-release rule is the whole reason: without it the
 # answer reads as if the version number itself fell outside the range.
 _PRERELEASE_EXCLUDED: Final = (
@@ -422,6 +428,7 @@ TEMPLATES: Final[tuple[str, ...]] = (
     _INSTALLED_UNDER_ALIAS,
     _OPTIONAL_PEER_WITHOUT_RANGE,
     _BUNDLED,
+    _PLATFORM_RESTRICTED,
     _YANKED,
     _DEPRECATED,
     _CONDITIONAL_ENVIRONMENT,
@@ -836,6 +843,18 @@ def _resolved_summary(
     if "counterpart_bundled" in codes:
         summary += _BUNDLED.format(
             declaring=declaring, package=name_of(relation.declared_about)
+        )
+    platform_detail = next(
+        (
+            notice.detail
+            for notice in verdict.notices
+            if notice.code == "counterpart_platform_restricted"
+        ),
+        None,
+    )
+    if platform_detail:
+        summary += _PLATFORM_RESTRICTED.format(
+            declared_about=declared_about, platforms=_render_platforms(platform_detail)
         )
     if "counterpart_optional_peer_without_range" in codes:
         summary += _OPTIONAL_PEER_WITHOUT_RANGE.format(
