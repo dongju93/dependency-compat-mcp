@@ -100,7 +100,11 @@ class TargetInput(BaseModel):
                 "them; comparisons on values left out stay open. Accepted keys: "
                 + ", ".join(ENVIRONMENT_VARIABLES)
                 + ". python_version is filled from python_full_version when only the "
-                "latter is given. Only the declaring side's environment is read."
+                "latter is given. Only the declaring side's environment is read; it "
+                "applies to the whole install, so a stated Python is also checked "
+                "against both releases' Requires-Python and wheels. Against "
+                "runtime:python the runtime is the interpreter, and an environment "
+                "naming another Python is refused."
             ),
         ),
     ] = None
