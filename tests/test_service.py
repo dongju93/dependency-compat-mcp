@@ -2639,6 +2639,57 @@ def test_optional_npm_dependencies_are_left_out_of_the_comparison() -> None:
     ) in [(n["code"], n["detail"]) for n in result["notices"]]
 
 
+def test_a_changed_npm_alias_is_named_with_the_package_it_installs() -> None:
+    fetcher = FakeFetcher(
+        payloads={
+            npm_url("cliui", "7.0.4"): npm_manifest(
+                "cliui",
+                "7.0.4",
+                dependencies={"string-width-cjs": "npm:string-width@^4.2.0"},
+            ),
+            npm_url("cliui", "8.0.1"): npm_manifest(
+                "cliui",
+                "8.0.1",
+                dependencies={"string-width-cjs": "npm:string-width@^5.1.2"},
+            ),
+        }
+    )
+    result = _check(
+        build_service(fetcher),
+        ("npm", "cliui", "8.0.1"),
+        ("npm", "cliui", "7.0.4"),
+    )
+
+    assert (
+        "same_package_dependencies_changed",
+        "changed string-width-cjs npm:string-width@^4.2.0 to npm:string-width@^5.1.2",
+    ) in [(n["code"], n["detail"]) for n in result["notices"]]
+
+
+def test_an_extra_the_caller_selects_is_not_read_as_a_release_change() -> None:
+    """Both releases guard PySocks behind the same extra; only one side selects it."""
+    requires = ["urllib3<3", 'PySocks!=1.5.7,>=1.5.6; extra == "socks"']
+    fetcher = FakeFetcher(
+        payloads={
+            pypi_url("requests", "2.31.0"): pypi_release(
+                "requests", "2.31.0", requires_dist=requires
+            ),
+            pypi_url("requests", "2.32.3"): pypi_release(
+                "requests", "2.32.3", requires_dist=requires
+            ),
+        }
+    )
+    result = _check(
+        build_service(fetcher),
+        ("pypi", "requests", "2.32.3", ["socks"]),
+        ("pypi", "requests", "2.31.0"),
+    )
+
+    assert all(
+        n["code"] != "same_package_dependencies_changed" for n in result["notices"]
+    )
+
+
 def test_a_long_dependency_change_list_is_left_to_the_notice() -> None:
     older = {f"package-{index:02d}": "^1.0.0" for index in range(12)}
     newer = {f"package-{index:02d}": "^2.0.0" for index in range(12)}

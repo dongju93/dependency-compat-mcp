@@ -199,8 +199,8 @@ def _note_dependency_change(
     Beside the runtime range, the other fact on hand for a caller moving between two
     releases is their dependency list: pydantic 2 adds pydantic-core, express 5 drops a
     dozen packages. Only declarations every default install applies are compared - no
-    marker, no extra, no optional npm peer or optional dependency - since whether a
-    guarded one applies depends on an environment the pair does not name. Ranges are
+    marker, no extra, no optional npm peer or optional dependency, but npm aliases -
+    since whether a guarded one applies depends on an install the pair does not name. Ranges are
     quoted as each release states them, older release first, and a release whose list
     PyPI did not record is never read as having none.
     """
@@ -222,14 +222,23 @@ def _note_dependency_change(
                 and claim.declared_about.namespace != "runtime"
                 and not claim.optional_peer
                 and not claim.optional_dependency
+                # The marker as published, not as the caller's extras or environment
+                # settled it: a choice of install is not a change between releases.
                 and (
                     claim.condition is None
-                    or claim.condition.decidability == "always_true"
+                    or analyse_marker(claim.condition.expression).decidability
+                    == "always_true"
                 )
             ):
                 ranges.setdefault(str(claim.declared_about.name), {})[
                     claim.expression or "any version"
                 ] = None
+        # An npm alias installs another package under its own name on every default
+        # install; the adapter keeps it out of `claims`, so it is read from here.
+        for aliased in document.aliases:
+            ranges.setdefault(aliased.alias, {})[
+                f"npm:{aliased.package}@{aliased.expression or '*'}"
+            ] = None
         return {name: " and ".join(found) for name, found in ranges.items()}
 
     older_doc, newer_doc = (
