@@ -156,6 +156,91 @@ def _excluding_requires_python(
     return gate.expression, evidence
 
 
+_ENVIRONMENT_WHEEL_CODES: Final[dict[tuple[str, bool], NoticeCode]] = {
+    ("subject", True): "subject_no_wheel_for_environment",
+    ("subject", False): "subject_no_distribution_for_environment",
+    ("counterpart", True): "counterpart_no_wheel_for_environment",
+    ("counterpart", False): "counterpart_no_distribution_for_environment",
+}
+
+
+def _stated_cpython_line(
+    environment: tuple[tuple[str, str], ...] | None,
+) -> tuple[int, int] | None:
+    """The CPython line an install environment names, if it names CPython at all."""
+    values = dict(environment or ())
+    # PEP 508 names the interpreter twice; either one naming another implementation
+    # (PyPy, GraalPy) means CPython wheel tags say nothing about it.
+    if (
+        values.get("implementation_name", "cpython") != "cpython"
+        or values.get("platform_python_implementation", "CPython") != "CPython"
+    ):
+        return None
+    line = values.get("python_version")
+    if line is None:
+        return None
+    major, _, minor = line.partition(".")
+    if not (major.isdigit() and minor.isdigit()):
+        return None
+    return int(major), int(minor)
+
+
+def _note_environment_wheels(
+    verdict: Verdict,
+    relation: ResolvedRelation,
+    declaring: ReleaseDocument | None,
+    declared: ReleaseDocument | None,
+) -> tuple[Verdict, tuple[Evidence, ...]]:
+    """Say so when a release in a PyPI pair ships no wheel for the stated CPython.
+
+    The pair's answer is about Requires-Dist; whether pip can install each release in the
+    caller's interpreter without a compiler is what its wheels say. numpy 1.26.4 ships
+    wheels for CPython 3.9-3.12 only, so ``{"python_version": "3.13"}`` makes pip build it
+    from source. A release whose Requires-Python already rules the interpreter out is left
+    to that notice: its wheels are moot there.
+    """
+    subject = relation.declaring
+    if not isinstance(subject, PyPITarget) or not isinstance(
+        relation.declared_about, PyPITarget
+    ):
+        return verdict, ()
+    line = _stated_cpython_line(subject.environment)
+    if line is None:
+        return verdict, ()
+    major, minor = line
+    added: list[Evidence] = []
+    for target, document, side in (
+        (subject, declaring, "subject"),
+        (relation.declared_about, declared, "counterpart"),
+    ):
+        if document is None or _excluding_requires_python(
+            document, subject.environment
+        ):
+            continue
+        builds_from_source = _wheel_gap(document, major, minor)
+        if builds_from_source is None:
+            continue
+        fallback = (
+            "pip would have to build it from the source distribution."
+            if builds_from_source
+            else "no source distribution is published either, so pip has nothing to "
+            "install."
+        )
+        evidence = _wheels_evidence(
+            document,
+            target,
+            f"None of the wheels {target.name} {target.version} publishes is built "
+            f"for CPython {major}.{minor}; {fallback}",
+        )
+        if evidence is None:
+            continue
+        evidence = replace(evidence, id=f"pypi:wheels:{side}")
+        code = _ENVIRONMENT_WHEEL_CODES[side, builds_from_source]
+        added.append(evidence)
+        verdict = _with_notice(verdict, Notice(code=code, evidence_ids=(evidence.id,)))
+    return verdict, tuple(added)
+
+
 def requires_python_notice(target: Target, document: ReleaseDocument) -> Notice | None:
     """For ``get_compatibility_context``: the release's own Requires-Python excludes the
     interpreter its stated environment names. The evidence is already in the document."""
@@ -255,6 +340,25 @@ def wheel_coverage_notice(
     )
 
 
+def _wheel_gap(document: ReleaseDocument, major: int, minor: int) -> bool | None:
+    """Whether pip falls back to the source distribution on CPython ``major.minor``.
+
+    ``None`` when a wheel fits, or when the release ships no wheel at all (a pure source
+    release builds from source everywhere, which is no gap at this version). ``True``
+    when a source distribution backs the missing wheel, ``False`` when nothing does.
+    Yanked files follow pip's rule for an exact pin: skipped while a live file fits.
+    """
+    if not (document.wheel_tags or document.yanked_wheel_tags):
+        return None
+    if fits_cpython(document.wheel_tags, major, minor):
+        return None
+    if not document.has_sdist and fits_cpython(
+        document.yanked_wheel_tags, major, minor
+    ):
+        return None
+    return document.has_sdist or document.has_yanked_sdist
+
+
 def _note_wheel_coverage(
     verdict: Verdict, relation: ResolvedRelation, document: ReleaseDocument | None
 ) -> tuple[Verdict, tuple[Evidence, ...]]:
@@ -293,13 +397,9 @@ def _note_wheel_coverage(
     if len(release) < 2:
         return verdict, ()
     major, minor = release[0], release[1]
-    if fits_cpython(document.wheel_tags, major, minor):
+    builds_from_source = _wheel_gap(document, major, minor)
+    if builds_from_source is None:
         return verdict, ()
-    if not document.has_sdist and fits_cpython(
-        document.yanked_wheel_tags, major, minor
-    ):
-        return verdict, ()
-    builds_from_source = document.has_sdist or document.has_yanked_sdist
     declaring = relation.declaring
     fallback = (
         "pip would have to build it from the source distribution."
@@ -913,6 +1013,9 @@ def annotate(
     verdict, python_evidence = _note_requires_python_environment(
         verdict, relation, declaring, declared
     )
+    verdict, environment_wheel_evidence = _note_environment_wheels(
+        verdict, relation, declaring, declared
+    )
     return verdict, (
         *reverse_evidence,
         *wheel_evidence,
@@ -922,4 +1025,5 @@ def annotate(
         *bundled_evidence,
         *platform_evidence,
         *python_evidence,
+        *environment_wheel_evidence,
     )

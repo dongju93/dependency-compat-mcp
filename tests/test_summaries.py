@@ -144,6 +144,10 @@ EXPECTED_TEMPLATES: tuple[str, ...] = (
     "stated environment, so pip does not install {package} for it.",
     " {target}'s Requires-Python {expression} excludes the stated Python {python}, so "
     "pip does not install {target} in that environment.",
+    " None of {target}'s wheels is built for the stated CPython {python}, so pip would "
+    "build it from the source distribution there.",
+    " None of {target}'s wheels is built for the stated CPython {python}, and no source "
+    "distribution is published, so pip cannot install it there.",
     " npm warns (EBADENGINE) when installing {declaring} on {declared_about}, which its "
     "engines.node range leaves out, and refuses when engine-strict is set.",
     " {declaring} ships its own copy of {package} (bundleDependencies), so npm uses that "

@@ -4568,3 +4568,108 @@ def test_context_names_a_requires_python_that_excludes_the_environment() -> None
         " Its Requires-Python >=3.10 excludes the stated Python 3.9, so pip does not "
         "install it in that environment."
     )
+
+
+def _wheel_service(*, sdist: bool = True) -> CompatibilityService:
+    files = [
+        ("lib-2.2-cp311-cp311-manylinux_2_17_x86_64.whl", "bdist_wheel"),
+        ("lib-2.2-cp312-cp312-manylinux_2_17_x86_64.whl", "bdist_wheel"),
+    ]
+    if sdist:
+        files.append(("lib-2.2.tar.gz", "sdist"))
+    return build_service(
+        FakeFetcher(
+            payloads={
+                pypi_url("app", "1.0"): pypi_release(
+                    "app",
+                    "1.0",
+                    requires_dist=["lib>=2"],
+                    files=(("app-1.0-py3-none-any.whl", "bdist_wheel"),),
+                ),
+                pypi_url("lib", "2.2"): pypi_release(
+                    "lib",
+                    "2.2",
+                    requires_python=">=3.11",
+                    requires_dist=[],
+                    files=tuple(files),
+                ),
+            }
+        )
+    )
+
+
+def _wheel_check(
+    service: CompatibilityService, environment: dict[str, str] | None
+) -> dict[str, Any]:
+    return asyncio.run(
+        service.check_compatibility(
+            parse_target("pypi", "app", "1.0", None, environment),
+            parse_target("pypi", "lib", "2.2"),
+        )
+    ).model_dump(mode="json")
+
+
+def test_a_counterpart_without_a_wheel_for_the_stated_cpython_is_named() -> None:
+    result = _wheel_check(_wheel_service(), {"python_full_version": "3.13.1"})
+
+    assert result["verdict"] == "supported"
+    (notice,) = result["notices"]
+    assert notice["code"] == "counterpart_no_wheel_for_environment"
+    (cited,) = [
+        item for item in result["evidence"] if item["id"] in notice["evidence_ids"]
+    ]
+    assert "built for CPython 3.13" in cited["substantiates"]
+    assert result["summary"].endswith(
+        " None of pypi:lib 2.2's wheels is built for the stated CPython 3.13, so pip "
+        "would build it from the source distribution there."
+    )
+
+
+def test_a_counterpart_with_nothing_for_the_stated_cpython_cannot_be_installed() -> (
+    None
+):
+    result = _wheel_check(_wheel_service(sdist=False), {"python_version": "3.13"})
+
+    assert [notice["code"] for notice in result["notices"]] == [
+        "counterpart_no_distribution_for_environment"
+    ]
+    assert result["summary"].endswith("so pip cannot install it there.")
+
+
+@pytest.mark.parametrize(
+    "environment",
+    [
+        None,
+        {"python_version": "3.12"},
+        # Requires-Python >=3.11 already rules 3.10 out; that notice covers it.
+        {"python_version": "3.10"},
+        {"python_version": "3.13", "implementation_name": "pypy"},
+        {"python_version": "3.13", "platform_python_implementation": "PyPy"},
+        {"sys_platform": "linux"},
+    ],
+)
+def test_no_environment_wheel_notice_where_it_would_add_nothing(
+    environment: dict[str, str] | None,
+) -> None:
+    result = _wheel_check(_wheel_service(), environment)
+
+    codes = [notice["code"] for notice in result["notices"]]
+    assert not [code for code in codes if "wheel" in code or "distribution" in code]
+
+
+def test_a_subject_without_a_wheel_for_the_stated_cpython_is_named() -> None:
+    result = asyncio.run(
+        _wheel_service().check_compatibility(
+            parse_target("pypi", "lib", "2.2", None, {"python_version": "3.13"}),
+            parse_target("pypi", "app", "1.0"),
+        )
+    ).model_dump(mode="json")
+
+    assert [notice["code"] for notice in result["notices"]] == [
+        "counterpart_declares_subject",
+        "subject_no_wheel_for_environment",
+    ]
+    assert (
+        " None of pypi:lib 2.2's wheels is built for the stated CPython 3.13"
+        in (result["summary"])
+    )
