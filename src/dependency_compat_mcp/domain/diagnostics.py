@@ -88,6 +88,8 @@ type NoticeCode = Literal[
     "counterpart_installed_under_alias",
     "counterpart_optional_peer_without_range",
     "counterpart_dev_dependency",
+    "extra_not_provided",
+    "subject_extra_not_provided",
     "counterpart_extra_not_selected",
     "counterpart_environment_excluded",
     "counterpart_bundled",
@@ -138,6 +140,8 @@ NOTICE_CODES: Final[tuple[NoticeCode, ...]] = (
     "counterpart_installed_under_alias",
     "counterpart_optional_peer_without_range",
     "counterpart_dev_dependency",
+    "extra_not_provided",
+    "subject_extra_not_provided",
     "counterpart_extra_not_selected",
     "counterpart_environment_excluded",
     "counterpart_bundled",
@@ -207,6 +211,10 @@ _WHEEL_COVERAGE: Final = (
     "(a trailing '+' covers that version and every later one)"
 )
 _REQUIRES_PYTHON: Final = "the release's Requires-Python, verbatim"
+_EXTRAS: Final = (
+    "the selected extras the release does not provide, PEP 685-normalised and "
+    "comma-separated, as 'socks, tls'"
+)
 _PLATFORM: Final = (
     "the npm os, cpu and libc fields that restrict the release, as 'os: darwin; cpu: "
     "x64, arm64'"
@@ -226,6 +234,8 @@ NOTICE_DETAILS: Final[dict[NoticeCode, str]] = {
     "counterpart_dev_dependency": (
         "the range the declaring release gives the other one in devDependencies, verbatim"
     ),
+    "extra_not_provided": _EXTRAS,
+    "subject_extra_not_provided": _EXTRAS,
     "counterpart_extra_not_selected": (
         "the environment marker of the declaring release's requirement, verbatim"
     ),
