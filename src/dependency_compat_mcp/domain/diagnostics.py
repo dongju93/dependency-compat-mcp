@@ -102,6 +102,7 @@ type NoticeCode = Literal[
     "counterpart_peer_conflict",
     "counterpart_resolution_conflict",
     "pip_skips_release",
+    "pip_picks_release",
     "requires_python_excludes_environment",
     "subject_requires_python_excludes_environment",
     "counterpart_requires_python_excludes_environment",
@@ -166,6 +167,7 @@ NOTICE_CODES: Final[tuple[NoticeCode, ...]] = (
     "counterpart_peer_conflict",
     "counterpart_resolution_conflict",
     "pip_skips_release",
+    "pip_picks_release",
     "requires_python_excludes_environment",
     "subject_requires_python_excludes_environment",
     "counterpart_requires_python_excludes_environment",
@@ -282,6 +284,11 @@ NOTICE_DETAILS: Final[dict[NoticeCode, str]] = {
     ),
     "runtime_end_of_life": (
         "the day the runtime's release line reached end of life, as '2025-04-30'"
+    ),
+    "pip_picks_release": (
+        "the release an unpinned pip install takes on that Python, by the JSON simple "
+        "index now: the newest final one with an unyanked file whose requires-python "
+        "admits it and that installs there, as '2.1.3'"
     ),
     "newest_admitted": (
         "the newest final release of the rejected package or runtime that every range "
