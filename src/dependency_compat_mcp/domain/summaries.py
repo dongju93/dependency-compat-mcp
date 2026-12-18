@@ -431,6 +431,11 @@ _COUNTERPART_DECLARES: Final = (
     " {declared_about} does declare a requirement on {declaring}; swap the two "
     "arguments to have that declaration evaluated."
 )
+_COUNTERPART_DECLARES_CONDITIONALLY: Final = (
+    " {declared_about} does declare a requirement on {declaring}, but only where "
+    "{marker} holds; swap the two arguments and state the extras or environment it "
+    "reads to have that declaration evaluated."
+)
 _REVERSED_SUFFIX: Final = (
     " The arguments were read in reverse: the declaration comes from {declaring}."
 )
@@ -580,6 +585,7 @@ TEMPLATES: Final[tuple[str, ...]] = (
     _EVIDENCE_NOT_FOUND,
     _NO_DECLARED_RELATIONSHIP,
     _COUNTERPART_DECLARES,
+    _COUNTERPART_DECLARES_CONDITIONALLY,
     _RUNTIME_LOOKALIKE,
     _SAME_PACKAGE,
     _NO_WHEEL_FOR_RUNTIME,
@@ -780,11 +786,14 @@ def _cause_template(cause: DecisionCause) -> tuple[str, dict[str, str]]:
             assert_never(cause)
 
 
-def _counterpart_pointer(verdict: Unknown) -> str:
+def _counterpart_pointer(verdict: Unknown) -> tuple[str, dict[str, str]]:
     """The sentence naming the counterpart's own declaration, when there is one."""
-    if any(notice.code == "counterpart_declares_subject" for notice in verdict.notices):
-        return _COUNTERPART_DECLARES
-    return ""
+    for notice in verdict.notices:
+        if notice.code == "counterpart_declares_subject":
+            if notice.detail:
+                return _COUNTERPART_DECLARES_CONDITIONALLY, {"marker": notice.detail}
+            return _COUNTERPART_DECLARES, {}
+    return "", {}
 
 
 def _release_not_found_template(*, declaring_found: bool, declared_found: bool) -> str:
@@ -819,9 +828,11 @@ def _unknown_template(
         case "conflicting_evidence":
             return _CONFLICTING_EVIDENCE, {}
         case "evidence_not_found":
-            return _EVIDENCE_NOT_FOUND + _counterpart_pointer(verdict), {}
+            pointer, values = _counterpart_pointer(verdict)
+            return _EVIDENCE_NOT_FOUND + pointer, values
         case "no_declared_relationship":
-            return _NO_DECLARED_RELATIONSHIP + _counterpart_pointer(verdict), {}
+            pointer, values = _counterpart_pointer(verdict)
+            return _NO_DECLARED_RELATIONSHIP + pointer, values
         case "insufficient_evidence":
             if not verdict.causes:  # pragma: no cover - refused by `Unknown`
                 raise InvariantViolation(

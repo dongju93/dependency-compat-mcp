@@ -122,6 +122,9 @@ EXPECTED_TEMPLATES: tuple[str, ...] = (
     "{declaring} declares no relationship to {declared_about}.",
     " {declared_about} does declare a requirement on {declaring}; swap the two "
     "arguments to have that declaration evaluated.",
+    " {declared_about} does declare a requirement on {declaring}, but only where "
+    "{marker} holds; swap the two arguments and state the extras or environment it "
+    "reads to have that declaration evaluated.",
     " {lookalike} names a package, not the {runtime} runtime; to check against the "
     'runtime itself, pass namespace "runtime" with name "{runtime}".',
     " Both arguments name {package}; a release declares nothing about other releases of "

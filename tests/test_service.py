@@ -872,6 +872,59 @@ def test_a_directional_rule_is_never_flipped() -> None:
     assert forward["notices"] == []
 
 
+def _setuptools_fetcher() -> FakeFetcher:
+    return FakeFetcher(
+        payloads={
+            pypi_url("pip", "24.3.1"): pypi_release("pip", "24.3.1", requires_dist=[]),
+            pypi_url("setuptools", "75.6.0"): pypi_release(
+                "setuptools", "75.6.0", requires_dist=['pip>=19.1; extra == "test"']
+            ),
+        }
+    )
+
+
+def test_a_conditional_reverse_declaration_carries_its_marker() -> None:
+    """setuptools 75.6.0 names pip only for its test extra."""
+    result = _check(
+        build_service(_setuptools_fetcher()),
+        ("pypi", "pip", "24.3.1"),
+        ("pypi", "setuptools", "75.6.0"),
+    )
+
+    (notice,) = result["notices"]
+    assert notice["code"] == "counterpart_declares_subject"
+    assert notice["detail"] == 'extra == "test"'
+    assert result["summary"].endswith(
+        " pypi:setuptools 75.6.0 does declare a requirement on pypi:pip 24.3.1, but "
+        'only where extra == "test" holds; swap the two arguments and state the '
+        "extras or environment it reads to have that declaration evaluated."
+    )
+
+
+def test_a_reverse_declaration_the_stated_extras_settle_is_unconditional() -> None:
+    result = _check(
+        build_service(_setuptools_fetcher()),
+        ("pypi", "pip", "24.3.1"),
+        ("pypi", "setuptools", "75.6.0", ["test"]),
+    )
+
+    (notice,) = result["notices"]
+    assert notice["detail"] is None
+    assert result["summary"].endswith("to have that declaration evaluated.")
+    assert "only where" not in result["summary"]
+
+
+def test_no_pointer_to_a_reverse_declaration_the_stated_extras_rule_out() -> None:
+    result = _check(
+        build_service(_setuptools_fetcher()),
+        ("pypi", "pip", "24.3.1"),
+        ("pypi", "setuptools", "75.6.0", []),
+    )
+
+    assert result["reason"] == "no_declared_relationship"
+    assert result["notices"] == []
+
+
 def test_a_peer_declared_only_by_the_counterpart_is_pointed_at() -> None:
     """react declares nothing about react-dom; react-dom names react as a peer."""
     fetcher = FakeFetcher(

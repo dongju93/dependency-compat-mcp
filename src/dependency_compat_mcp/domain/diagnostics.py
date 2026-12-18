@@ -257,6 +257,10 @@ NOTICE_DETAILS: Final[dict[NoticeCode, str]] = {
         "the platforms nodejs.org publishes an official build of the Node.js release "
         "for, as 'linux-arm64, linux-x64, osx-x64, win-x64'"
     ),
+    "counterpart_declares_subject": (
+        "the environment marker of the other release's requirement, verbatim, when it "
+        "declares the requirement only under one ('extra == \"test\"')"
+    ),
     "counterpart_dev_dependency": (
         "the range the declaring release gives the other one in devDependencies, verbatim"
     ),
