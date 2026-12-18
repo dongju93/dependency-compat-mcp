@@ -1827,6 +1827,24 @@ def test_a_large_npm_package_uses_its_exact_version_manifest() -> None:
     assert "https://registry.npmjs.org/react" not in fetcher.calls
 
 
+def test_context_explains_that_npm_only_warns_on_engines_node() -> None:
+    fetcher = FakeFetcher(
+        payloads={
+            npm_url("react", "19.1.1"): npm_manifest(
+                "react", "19.1.1", engines={"node": ">=18"}
+            )
+        }
+    )
+    context = _context(build_service(fetcher), ("npm", "react", "19.1.1"))
+
+    (node,) = context["constraints"]
+    assert node["relation"] == "supports"
+    assert node["explanation"] == (
+        "Declared in engines.node by the release metadata: npm warns on a Node.js "
+        "outside the range but still installs unless engine-strict is set."
+    )
+
+
 def test_an_open_engines_node_range_is_not_read_as_support_for_every_later_node() -> (
     None
 ):
@@ -2012,7 +2030,15 @@ def test_a_release_declaring_constraints_has_an_available_context() -> None:
         c for c in result["constraints"] if c["counterpart"]["name"] == "asgiref"
     ]
     assert asgiref["explanation"] == (
-        "Declared as a required constraint by the release metadata."
+        "Declared as Requires-Dist by the release metadata: pip installs one copy for "
+        "the whole environment, which must satisfy this range."
+    )
+    (python,) = [
+        c for c in result["constraints"] if c["counterpart"]["name"] == "python"
+    ]
+    assert python["explanation"] == (
+        "Declared as Requires-Python by the release metadata: pip does not install "
+        "this release on a Python outside the range."
     )
 
 
