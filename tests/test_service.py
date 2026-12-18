@@ -518,14 +518,19 @@ def test_an_excluded_runtime_gets_no_wheel_notice() -> None:
 
     assert result["verdict"] == "unsupported"
     # No wheel notice: pip never reaches the files once Requires-Python excludes 3.13.
-    (notice,) = result["notices"]
-    assert notice["code"] == "pip_skips_release"
-    assert notice["evidence_ids"] == result["verdict_evidence_ids"]
+    assert [n["code"] for n in result["notices"]] == [
+        "pip_skips_release",
+        "newest_admitted",
+    ]
+    assert all(
+        n["evidence_ids"] == result["verdict_evidence_ids"] for n in result["notices"]
+    )
     assert result["summary"].endswith(
         " Declared range: >=3.9,<3.13. pip does not install pypi:numpy 1.26.4 on "
         "runtime:python 3.13.0: a pinned install finds no matching distribution, and an "
         "unpinned one picks another numpy release: the newest whose Requires-Python "
-        "admits it and that has a file installable there, if any."
+        "admits it and that has a file installable there, if any. The newest "
+        "runtime:python release that pypi:numpy 1.26.4's range admits is 3.12.0."
     )
 
 
@@ -545,8 +550,100 @@ def test_the_pip_fallback_is_noted_with_the_runtime_given_first() -> None:
     )
 
     assert result["verdict"] == "unsupported"
-    assert [notice["code"] for notice in result["notices"]] == ["pip_skips_release"]
+    assert [(n["code"], n["detail"]) for n in result["notices"]] == [
+        ("pip_skips_release", None),
+        ("newest_admitted", "3.11.0"),
+    ]
     assert "picks another django release" in result["summary"]
+
+
+def test_a_rejected_release_names_the_newest_the_closed_range_admits() -> None:
+    fetcher = FakeFetcher(
+        payloads={
+            pypi_url("django", "5.1.4"): pypi_release(
+                "Django", "5.1.4", requires_dist=["asgiref<4,>=3.8.1"]
+            ),
+            pypi_url("asgiref", "3.6.0"): pypi_release("asgiref", "3.6.0"),
+            _status_url("asgiref"): {
+                "name": "asgiref",
+                "versions": ["3.6.0", "3.8.1", "3.9.0rc1", "4.0.0"],
+            },
+        }
+    )
+    result = _check(
+        build_service(fetcher),
+        ("pypi", "django", "5.1.4"),
+        ("pypi", "asgiref", "3.6.0"),
+    )
+
+    assert result["verdict"] == "unsupported"
+    notice = next(n for n in result["notices"] if n["code"] == "newest_admitted")
+    assert notice["detail"] == "3.8.1"
+    assert notice["evidence_ids"] == result["verdict_evidence_ids"]
+    assert result["summary"].endswith(
+        " The newest pypi:asgiref release that pypi:django 5.1.4's range admits is "
+        "3.8.1."
+    )
+
+
+def test_an_open_range_names_no_release_it_cannot_date() -> None:
+    """The PyPI index page lists no dates, so an open range could point past its author."""
+    fetcher = FakeFetcher(
+        payloads={
+            pypi_url("pandas", "2.2.3"): pypi_release(
+                "pandas", "2.2.3", requires_dist=["numpy>=1.26.0"]
+            ),
+            pypi_url("numpy", "1.21.0"): pypi_release("numpy", "1.21.0"),
+            _status_url("numpy"): {
+                "name": "numpy",
+                "versions": ["1.21.0", "1.26.4", "2.5.5"],
+            },
+        }
+    )
+    result = _check(
+        build_service(fetcher),
+        ("pypi", "pandas", "2.2.3"),
+        ("pypi", "numpy", "1.21.0"),
+    )
+
+    assert result["verdict"] == "unsupported"
+    assert all(n["code"] != "newest_admitted" for n in result["notices"])
+
+
+def test_a_rejected_npm_peer_names_the_newest_release_from_the_packument() -> None:
+    fetcher = FakeFetcher(
+        payloads={
+            npm_url("react-dom", "18.3.1"): npm_manifest(
+                "react-dom", "18.3.1", peer_dependencies={"react": "^18.3.1"}
+            ),
+            npm_url("react", "17.0.2"): npm_manifest("react", "17.0.2"),
+            npm_packument_url("react"): npm_packument(
+                "react",
+                {
+                    "17.0.2": "2021-03-22T00:00:00.000Z",
+                    "18.3.1": "2024-04-26T00:00:00.000Z",
+                    "19.0.0": "2024-12-05T00:00:00.000Z",
+                },
+            ),
+        }
+    )
+    result = _check(
+        build_service(fetcher),
+        ("npm", "react-dom", "18.3.1"),
+        ("npm", "react", "17.0.2"),
+    )
+
+    assert result["verdict"] == "unsupported"
+    assert ("newest_admitted", "18.3.1") in [
+        (n["code"], n["detail"]) for n in result["notices"]
+    ]
+    assert {
+        "source": "npm_publish_time",
+        "outcome": "ok",
+        "required": False,
+    }.items() <= next(
+        row for row in result["sources_checked"] if row["source"] == "npm_publish_time"
+    ).items()
 
 
 def test_a_violated_installation_gate_is_unsupported() -> None:

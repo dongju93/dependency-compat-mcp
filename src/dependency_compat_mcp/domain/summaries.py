@@ -375,6 +375,11 @@ _RUNTIME_END_OF_LIFE: Final = (
     " {declared_about}'s release line reached end of life on {eol_at}, so its "
     "maintainers no longer publish fixes for it."
 )
+# Appended to `unsupported` when the rejected side has a newer or older release every
+# range behind the answer admits: the caller's next move is to try that release.
+_NEWEST_ADMITTED: Final = (
+    " The newest {package} release that {declaring}'s range admits is {newest}."
+)
 # Appended to `unsupported` when npm's pre-release rule is the whole reason: without it the
 # answer reads as if the version number itself fell outside the range.
 _PRERELEASE_EXCLUDED: Final = (
@@ -644,6 +649,7 @@ TEMPLATES: Final[tuple[str, ...]] = (
     _SUBJECT_PLATFORM_REFUSED,
     _RUNTIME_NO_BUILD,
     _RUNTIME_END_OF_LIFE,
+    _NEWEST_ADMITTED,
     _YANKED,
     _DEPRECATED,
     _PROJECT_ARCHIVED,
@@ -1270,6 +1276,15 @@ def _resolved_summary(
         if notice.code == "runtime_end_of_life" and notice.detail:
             summary += _RUNTIME_END_OF_LIFE.format(
                 declared_about=declared_about, eol_at=notice.detail
+            )
+        if notice.code == "newest_admitted" and notice.detail:
+            summary += _NEWEST_ADMITTED.format(
+                package=(
+                    f"{namespace_of(relation.declared_about)}:"
+                    f"{name_of(relation.declared_about)}"
+                ),
+                declaring=declaring,
+                newest=notice.detail,
             )
     if "engines_node_mismatch" in codes:
         summary += _ENGINES_NODE_MISMATCH.format(

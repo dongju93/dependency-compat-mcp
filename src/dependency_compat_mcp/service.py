@@ -24,7 +24,7 @@ the MCP layer:
 import asyncio
 import logging
 import time
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Final, Literal, assert_never
@@ -124,6 +124,7 @@ from dependency_compat_mcp.domain.evaluate import (
     EvaluationInput,
     Supported,
     Unknown,
+    Unsupported,
     Verdict,
     evaluate,
     release_state_notices,
@@ -525,7 +526,18 @@ class CompatibilityService:
             # Re-derived so a failed status row is reported as a coverage limitation;
             # the decision itself cannot move.
             verdict = self._evaluate(relation, declaring_side, declared_side)
-        verdict = replace(verdict, notices=sorted_notices((*verdict.notices, *missing)))
+        checks_before = declared_side.checks
+        admitted, declared_side = await self._newest_admitted(
+            relation, verdict, declaring_side, declared_side, declared_status, deadline
+        )
+        if declared_side.checks != checks_before:
+            # Re-derived so a failed packument row is reported as a coverage limitation;
+            # the decision itself cannot move.
+            verdict = self._evaluate(relation, declaring_side, declared_side)
+        verdict = replace(
+            verdict,
+            notices=sorted_notices((*verdict.notices, *missing, *admitted)),
+        )
         verdict, note_evidence = annotate(
             verdict,
             relation,
@@ -899,6 +911,93 @@ class CompatibilityService:
                 )
             )
         return tuple(notices)
+
+    async def _newest_admitted(
+        self,
+        relation: ResolvedRelation,
+        verdict: Verdict,
+        declaring_side: _Collected,
+        declared_side: _Collected,
+        declared_status: ProjectStatus | None,
+        deadline: float,
+    ) -> tuple[tuple[Notice, ...], _Collected]:
+        """Name the newest release of the rejected side that the deciding ranges admit.
+
+        An ``unsupported`` answer leaves the caller asking which release to use instead,
+        and the ranges that decided it are already read. Only gates the verdict cites
+        count, each in the reading the verdict used, and a range that cannot be compared
+        names nothing. The release list is one this call reads anyway - the PyPI index
+        page behind the project status, the cached runtime index - except on npm, where
+        the packument is read now and recorded as an optional row.
+        """
+        if not isinstance(verdict, Unsupported):
+            return (), declared_side
+        cited = set(verdict.verdict_evidence_ids)
+        gates = tuple(
+            claim
+            for claim in _selected_claims(relation, declaring_side)
+            if isinstance(claim, InstallationGate)
+            and claim.evidence_id in cited
+            and not claim.not_a_range
+        )
+        ranges = tuple((gate.expression, gate.scheme) for gate in gates)
+        if not ranges:
+            return (), declared_side
+        target = relation.declared_about
+        published: Iterable[str] | Mapping[str, datetime]
+        match target:
+            case PyPITarget():
+                published = (
+                    declared_status.versions or ()
+                    if declared_status is not None
+                    else ()
+                )
+            case NpmTarget():
+                try:
+                    async with asyncio.timeout_at(deadline):
+                        times = await self._publish_times(target)
+                except TimeoutError:
+                    times = PublishTimesFailed(detail="timeout")
+                if not any(
+                    check.source == self.npm.publish_time_source_id
+                    and check.target == target
+                    for check in declared_side.checks
+                ):
+                    read = isinstance(times, PublishTimes)
+                    declared_side = replace(
+                        declared_side,
+                        checks=(
+                            *declared_side.checks,
+                            SourceCheck(
+                                source=self.npm.publish_time_source_id,
+                                target=target,
+                                role="declared_about",
+                                outcome="ok" if read else "failed",
+                                required=False,
+                                detail=None if read else times.detail,
+                            ),
+                        ),
+                    )
+                published = times.by_version if isinstance(times, PublishTimes) else ()
+            case PythonRuntimeTarget() | NodeRuntimeTarget():
+                index = self._index_cache.get(index_source_id(target))
+                published = index.released_at if isinstance(index, RuntimeIndex) else ()
+            case _:
+                assert_never(target)
+        newest = versions.newest_admitted(
+            published,
+            target.version,
+            ranges,
+            published_by=declaring_side.released_at,
+        )
+        if newest is None:
+            return (), declared_side
+        notice = Notice(
+            code="newest_admitted",
+            detail=newest,
+            evidence_ids=tuple(dict.fromkeys(gate.evidence_id for gate in gates)),
+        )
+        return (notice,), declared_side
 
     async def _newest_in_line(
         self, target: PyPITarget | NpmTarget, deadline: float
