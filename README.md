@@ -140,7 +140,7 @@ docker run --rm -p 8080:8080 dependency-compat-mcp \
 
 `notices`는 판정을 바꾸지 않는 참고 사항입니다. 비교한 릴리스가 레지스트리에서 철회(yank)됐으면 `subject_yanked` 또는 `counterpart_yanked`가, npm 게시자가 해당 버전을 사용 중단(deprecated)으로 표시했으면 `subject_deprecated` 또는 `counterpart_deprecated`가 들어갑니다. 게시자가 사유나 안내 문구를 남긴 경우 그 문구가 `detail` 필드에 그대로 들어갑니다. `detail`은 게시자가 쓴 글이므로 사실 확인된 내용이 아니라 게시자의 주장으로 다뤄야 합니다. `get_compatibility_context`도 조회한 릴리스 자체가 철회되거나 사용 중단된 경우 같은 `notices`를 돌려줍니다.
 
-MCP 클라이언트는 `tools/list` 응답에 포함된 JSON 스키마에서 전체 응답 필드와 허용 값을 확인할 수 있습니다.
+MCP 클라이언트는 `tools/list` 응답에 포함된 JSON 스키마에서 전체 응답 필드와 허용 값을 확인할 수 있습니다. 두 도구 모두 공식 출처를 읽기만 하고 아무것도 바꾸지 않으므로, `tools/list`에 `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, 외부 출처를 조회한다는 뜻의 `openWorldHint: true`를 함께 표시합니다.
 
 ---
 
