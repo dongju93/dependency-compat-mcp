@@ -194,6 +194,8 @@ EXPECTED_TEMPLATES: tuple[str, ...] = (
     " It states support for {runtime} {expression}.",
     " It excludes {runtime} {expression}.",
     " Conditional on an extra or environment marker: {conditional_count} of them.",
+    " Skipped by pip in the stated install, because their marker does not hold there: "
+    "{skipped_count} of them.",
     " Optional, so npm can leave them uninstalled: {optional_count} of them.",
     "No release was found for {target}, so no compatibility context was collected.",
     "A required source for {target} could not be read, "
@@ -1056,6 +1058,7 @@ def _template_skeletons() -> set[str]:
                 evidence_count=0,
                 constraint_count=0,
                 conditional_count=0,
+                skipped_count=0,
                 optional_count=0,
                 change_count=0,
                 additional_count=0,

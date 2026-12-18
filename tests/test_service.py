@@ -4618,6 +4618,71 @@ def test_context_names_a_requires_python_that_excludes_the_environment() -> None
     )
 
 
+def _marker_context(
+    extras: list[str] | None, environment: dict[str, str] | None
+) -> dict[str, Any]:
+    fetcher = FakeFetcher(
+        payloads={
+            pypi_url("app", "1.0"): pypi_release(
+                "app",
+                "1.0",
+                requires_dist=[
+                    "six>=1",
+                    'triton==3.1.0; platform_system == "Linux"',
+                    'colorama>=0.4; sys_platform == "win32"',
+                    'rich>=13; extra == "pretty"',
+                ],
+            )
+        }
+    )
+    return asyncio.run(
+        build_service(fetcher).get_compatibility_context(
+            parse_target("pypi", "app", "1.0", extras, environment)
+        )
+    ).model_dump(mode="json")
+
+
+def test_context_counts_the_requirements_a_stated_install_skips() -> None:
+    result = _marker_context(None, {"sys_platform": "darwin"})
+
+    assert result["summary"].endswith(
+        " Conditional on an extra or environment marker: 1 of them. Skipped by pip in "
+        "the stated install, because their marker does not hold there: 2 of them."
+    )
+    explanations = {
+        item["counterpart"]["name"]: item["explanation"]
+        for item in result["constraints"]
+    }
+    assert explanations["triton"].endswith(
+        'Conditional on: platform_system == "Linux". It does not hold for this '
+        "install, so pip skips this requirement."
+    )
+    assert explanations["rich"].endswith('Conditional on: extra == "pretty"')
+
+
+def test_context_says_which_settled_requirements_apply() -> None:
+    result = _marker_context(["pretty"], {"sys_platform": "win32"})
+
+    assert result["summary"].endswith(
+        " Skipped by pip in the stated install, because their marker does not hold "
+        "there: 1 of them."
+    )
+    explanations = {
+        item["counterpart"]["name"]: item["explanation"]
+        for item in result["constraints"]
+    }
+    assert explanations["colorama"].endswith(
+        "It holds for this install, so pip applies this requirement."
+    )
+    assert explanations["rich"].endswith(
+        "It holds for this install, so pip applies this requirement."
+    )
+
+
+def test_context_without_a_stated_install_counts_nothing_as_skipped() -> None:
+    assert "Skipped by pip" not in _marker_context(None, None)["summary"]
+
+
 def _wheel_service(*, sdist: bool = True) -> CompatibilityService:
     files = [
         ("lib-2.2-cp311-cp311-manylinux_2_17_x86_64.whl", "bdist_wheel"),
