@@ -28,6 +28,8 @@ from dependency_compat_mcp.adapters.protocol import (
     LookupFailed,
     ProjectStatus,
     ProjectStatusFailed,
+    PublishTimes,
+    PublishTimesFailed,
     ReleaseDocument,
     ReleaseNotFound,
     evidence_index,
@@ -40,6 +42,7 @@ from dependency_compat_mcp.adapters.pypi import (
     parse_latest,
     parse_project_status,
     parse_release,
+    parse_release_times,
     with_core_metadata,
 )
 from dependency_compat_mcp.domain.claims import (
@@ -711,6 +714,96 @@ def test_an_unread_simple_index_page_states_no_status(
 ) -> None:
     status = run(PyPIAdapter(FakeFetcher(result)).fetch_project_status(SAMPLE_NAME))
     assert status == ProjectStatusFailed(detail=detail)
+
+
+# --------------------------------------------------------------------------------------
+# Release dates from the simple index's file list
+# --------------------------------------------------------------------------------------
+
+
+def _file(filename: str, uploaded: object) -> dict[str, object]:
+    return {"filename": filename, "upload-time": uploaded}
+
+
+def test_each_version_is_dated_by_its_first_upload() -> None:
+    times = parse_release_times(
+        SAMPLE_NAME,
+        {
+            "name": "Sample_Project",
+            "files": [
+                _file("sample_project-1.0-py3-none-any.whl", "2024-03-01T00:00:00Z"),
+                _file("sample-project-1.0.tar.gz", "2024-02-01T00:00:00Z"),
+                _file("sample_project-2.0.0-py3-none-any.whl", "2025-01-01T00:00:00Z"),
+            ],
+        },
+    )
+
+    assert times == PublishTimes(
+        by_version={
+            "1.0": datetime(2024, 2, 1, tzinfo=UTC),
+            "2.0.0": datetime(2025, 1, 1, tzinfo=UTC),
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        pytest.param(
+            _file("sample_project-1.0-py2.7.egg", "2020-01-01T00:00:00Z"), id="egg"
+        ),
+        pytest.param(
+            _file("other-1.0.tar.gz", "2020-01-01T00:00:00Z"), id="other-project"
+        ),
+        pytest.param(_file("sample-project-1.0.tar.gz", "yesterday"), id="bad-time"),
+        pytest.param(_file("sample-project-1.0.tar.gz", None), id="no-time"),
+        pytest.param({"upload-time": "2020-01-01T00:00:00Z"}, id="no-name"),
+        pytest.param("sample-project-1.0.tar.gz", id="not-an-object"),
+    ],
+)
+def test_a_file_that_names_no_version_of_the_project_dates_nothing(
+    entry: object,
+) -> None:
+    times = parse_release_times(
+        SAMPLE_NAME, {"name": "sample-project", "files": [entry]}
+    )
+    assert times == PublishTimes(by_version={})
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        pytest.param([], id="not-an-object"),
+        pytest.param({"name": "sample-project"}, id="no-files"),
+        pytest.param({"name": "other", "files": []}, id="other-project"),
+        pytest.param({"files": []}, id="no-name"),
+    ],
+)
+def test_an_unreadable_file_list_dates_nothing(payload: object) -> None:
+    assert parse_release_times(SAMPLE_NAME, payload) == PublishTimesFailed(
+        detail="invalid_document"
+    )
+
+
+def test_the_release_dates_are_read_from_the_trimmed_simple_index_page() -> None:
+    fetcher = ok({"name": "sample-project", "files": []})
+    times = run(PyPIAdapter(fetcher).fetch_release_times(SAMPLE_NAME))
+
+    assert times == PublishTimes(by_version={})
+    assert fetcher.requested == [STATUS_URL]
+    assert fetcher.kept == [frozenset({"name", "files"})]
+
+
+@pytest.mark.parametrize(
+    ("result", "detail"),
+    [
+        (HttpNotFound(url=STATUS_URL), "not_found"),
+        (HttpFailed(url=STATUS_URL, detail="response_too_large"), "response_too_large"),
+    ],
+)
+def test_an_unread_file_list_dates_nothing(result: HttpResult, detail: str) -> None:
+    times = run(PyPIAdapter(FakeFetcher(result)).fetch_release_times(SAMPLE_NAME))
+    assert times == PublishTimesFailed(detail=detail)
 
 
 # --------------------------------------------------------------------------------------

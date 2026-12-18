@@ -604,6 +604,30 @@ def test_newest_admitted_needs_a_date_before_an_open_range_covers_a_release() ->
     )
 
 
+def test_newest_admitted_dates_an_undated_list_by_normalised_version() -> None:
+    from datetime import UTC, datetime
+
+    released_at = {
+        "1.0": datetime(2020, 1, 1, tzinfo=UTC),
+        "3.0": datetime(2024, 1, 1, tzinfo=UTC),
+    }
+    by = datetime(2022, 1, 1, tzinfo=UTC)
+    ranges = ((">=1", "pep440"),)
+
+    # `1.00` is spelled as the index lists it; its date is keyed by `1.0`. `2.0` has no
+    # date, so the open range cannot cover it.
+    assert (
+        newest_admitted(
+            ("1.00", "2.0", "3.0"),
+            _pep("0.9"),
+            ranges,
+            published_by=by,
+            released_at=released_at,
+        )
+        == "1.00"
+    )
+
+
 def test_newest_admitted_names_nothing_on_a_range_it_cannot_read() -> None:
     assert newest_admitted(("1.0",), _pep("0.9"), (("not a range", "pep440"),)) is None
     assert newest_admitted(("1.0",), _pep("0.9"), ()) is None

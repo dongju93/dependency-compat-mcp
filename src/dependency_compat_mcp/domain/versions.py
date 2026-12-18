@@ -428,6 +428,7 @@ def newest_admitted(
     ranges: Sequence[tuple[str, VersionScheme]],
     *,
     published_by: datetime | None = None,
+    released_at: Mapping[str, datetime] | None = None,
 ) -> str | None:
     """The newest final release among ``candidates`` that every one of ``ranges`` covers.
 
@@ -435,8 +436,9 @@ def newest_admitted(
     the decision procedure would call it supported: every range admits it, and either a
     part closed above admits it or it was out by ``published_by``, when the declaring
     release was published. ``candidates`` carries each release's publication instant
-    where the list has one; without it, or without ``published_by``, only a closed part
-    settles it. A range that cannot be compared covers nothing, so a pointer is never named
+    where the list has one, or ``released_at`` dates them by their normalised version
+    (``str(Version(...))`` on PyPI); without a date, or without ``published_by``,
+    only a closed part settles it. A range that cannot be compared covers nothing, so a pointer is never named
     on a reading the server could not make.
     """
     if not ranges:
@@ -449,6 +451,8 @@ def newest_admitted(
         if exact is None:
             continue
         released = dates.get(spelled)
+        if released is None and released_at is not None:
+            released = released_at.get(exact.raw)
         out_in_time = (
             published_by is not None
             and released is not None

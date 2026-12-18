@@ -11,6 +11,7 @@ meaningful as a pair: every ``Claim.evidence_id`` must resolve inside the same d
 integrity check in 03 [6] can be a lookup rather than a search.
 """
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Protocol, assert_never
@@ -50,6 +51,9 @@ __all__ = [
     "ProjectStatus",
     "ProjectStatusFailed",
     "ProjectStatusLookup",
+    "PublishTimes",
+    "PublishTimesFailed",
+    "PublishTimesLookup",
     "RegistryAdapter",
     "ReleaseDocument",
     "ReleaseLookup",
@@ -313,6 +317,34 @@ class ProjectStatusFailed:
 
 
 type ProjectStatusLookup = ProjectStatus | ProjectStatusFailed
+
+
+@dataclass(frozen=True, slots=True)
+class PublishTimes:
+    """Publication instants by exact version string, read from a registry's release list.
+
+    npm: the packument's ``time`` map, without its ``created`` and ``modified`` keys.
+    PyPI: the earliest upload of each version's files on the JSON simple index, keyed by
+    the normalised version. An entry that does not parse is dropped rather than guessed.
+    """
+
+    by_version: Mapping[str, datetime]
+    # The packument's `dist-tags.latest`, the release `npm install <name>` picks. None
+    # when the document names none, which is not a failure of the time map beside it.
+    latest: str | None = None
+
+    def at(self, version: str) -> datetime | None:
+        return self.by_version.get(version)
+
+
+@dataclass(frozen=True, slots=True)
+class PublishTimesFailed:
+    """The release dates could not be read. ``detail`` is a stable code."""
+
+    detail: str
+
+
+type PublishTimesLookup = PublishTimes | PublishTimesFailed
 
 
 class RegistryAdapter(Protocol):
