@@ -93,6 +93,8 @@ EXPECTED_TEMPLATES: tuple[str, ...] = (
     "from the source distribution.",
     " None of {declaring}'s wheels is built for {declared_about}, and no source "
     "distribution is published, so pip cannot install it there.",
+    " {declaring} also installs a separate copy of {package} under an alias; the "
+    "package reaches that copy only by the alias, so it does not answer this check.",
     "{declaring}'s requirement for {declared_about} is conditional on {expression}; "
     "the request carries no environment, so compatibility is unknown.",
     "{declaring}'s requirement for {declared_about} applies only when {expression} is "
@@ -468,6 +470,7 @@ def _template_skeletons() -> set[str]:
                 expression='sys_platform == "win32"',
                 lookalike="pypi:example-library 2.0",
                 runtime="requires_python",
+                package="requires_dist",
             )
         )
         for template in TEMPLATES

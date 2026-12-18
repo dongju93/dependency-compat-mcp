@@ -272,6 +272,60 @@ def test_a_dependency_is_never_an_optional_peer() -> None:
     assert one_gate(document, "npm:dependencies:sass").optional_peer is False
 
 
+def test_an_aliased_dependency_is_kept_apart_from_the_gates() -> None:
+    """`"string-width-cjs": "npm:string-width@^4.2.0"` installs string-width 4.x."""
+    payload = load("npm_sample_package.json")["versions"]["4.19.2"]
+    payload["dependencies"] = {
+        "string-width": "^5.1.2",
+        "string-width-cjs": "npm:string-width@^4.2.0",
+        "scoped-alias": "npm:@scope/pkg@~1.2.0",
+        "unranged": "npm:left-pad",
+        "tagged": "npm:left-pad@latest",
+    }
+    payload["peerDependencies"] = {"peer-alias": "npm:other@^1.0.0"}
+    document = parse_manifest(npm_target(), payload, retrieved_at=RETRIEVED_AT)
+    assert isinstance(document, ReleaseDocument)
+
+    assert [
+        (alias.alias, str(alias.package), alias.expression)
+        for alias in document.aliases
+    ] == [
+        ("scoped-alias", "@scope/pkg", "~1.2.0"),
+        ("string-width-cjs", "string-width", "^4.2.0"),
+        ("unranged", "left-pad", "*"),
+    ]
+    alias = document.aliases[1]
+    assert alias.evidence.id == "npm:dependencies:string-width-cjs"
+    assert alias.evidence.substantiates.endswith(
+        'installing string-width "^4.2.0" under the name string-width-cjs.'
+    )
+    # The alias is no gate on either name, and its evidence is not in the catalogue.
+    assert [
+        claim_evidence_id(claim)
+        for claim in document.claims
+        if claim_evidence_id(claim).startswith("npm:dependencies:")
+    ] == ["npm:dependencies:string-width"]
+    assert all(e.id != alias.evidence.id for e in document.evidence)
+
+
+def test_a_same_name_alias_is_an_ordinary_gate() -> None:
+    """`"string-width": "npm:string-width@^4.2.0"` installs under the package's own name."""
+    payload = load("npm_sample_package.json")["versions"]["4.19.2"]
+    payload["dependencies"] = {"string-width": "npm:string-width@^4.2.0"}
+    document = parse_manifest(npm_target(), payload, retrieved_at=RETRIEVED_AT)
+    assert isinstance(document, ReleaseDocument)
+
+    assert document.aliases == ()
+    gate = one_gate(document, "npm:dependencies:string-width")
+    assert gate.expression == "^4.2.0"
+    (evidence,) = [
+        e for e in document.evidence if e.id == "npm:dependencies:string-width"
+    ]
+    assert 'dependencies["string-width"] = "npm:string-width@^4.2.0"' in (
+        evidence.substantiates
+    )
+
+
 def test_an_open_ended_range_is_recorded_as_unbounded_above() -> None:
     payload = load("npm_scoped_package.json")["versions"]["3.1.0"]
     document = parse_manifest(

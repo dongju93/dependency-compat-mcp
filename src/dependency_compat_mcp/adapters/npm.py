@@ -38,6 +38,7 @@ from datetime import UTC, datetime
 from typing import Final, assert_never
 
 from dependency_compat_mcp.adapters.protocol import (
+    AliasedDependency,
     LookupFailed,
     ReleaseDocument,
     ReleaseLookup,
@@ -300,6 +301,7 @@ def parse_manifest(
         claims=tuple(claims),
         evidence=tuple(evidence),
         deprecated=_deprecated_info(payload),
+        aliases=_aliases(payload, context),
     )
 
 
@@ -386,15 +388,21 @@ def _add_dependencies(
         raw_range = entries[raw_name]
         if not isinstance(raw_range, str):
             continue
-        if _is_non_registry_specifier(raw_range):
+        spec = raw_range
+        try:
+            dependency = parse_npm_name(raw_name)
+        except InputError:
+            continue
+        aliased = _parse_alias(spec)
+        if aliased is not None and aliased[0] == dependency:
+            # `"string-width": "npm:string-width@^4.2.0"` names the package it installs
+            # under its own name, so it gates that name like a plain range would.
+            raw_range = aliased[1]
+        elif _is_non_registry_specifier(raw_range):
             continue
         if not versions.valid_expression(raw_range, "semver"):
             # Dist-tags (`latest`), aliases and shorthands are not ranges; a claim built
             # from one could not be compared against an exact version.
-            continue
-        try:
-            dependency = parse_npm_name(raw_name)
-        except InputError:
             continue
 
         identifier: EvidenceId = f"npm:{section}:{dependency}"
@@ -422,7 +430,7 @@ def _add_dependencies(
                 url=context.url,
                 substantiates=(
                     f"{context.target.name} {context.target.version} declares "
-                    f'{section}["{dependency}"] = "{raw_range}"'
+                    f'{section}["{dependency}"] = "{spec}"'
                     + (
                         ", marked optional in peerDependenciesMeta."
                         if optional_peer
@@ -434,6 +442,79 @@ def _add_dependencies(
                 provenance=context.provenance,
             )
         )
+
+
+_ALIAS_PREFIX: Final = "npm:"
+
+
+def _aliases(
+    manifest: Mapping[str, object], context: _Context
+) -> tuple[AliasedDependency, ...]:
+    """``dependencies`` entries that install a registry package under another name.
+
+    ``"string-width-cjs": "npm:string-width@^4.2.0"`` puts string-width 4.x in
+    ``node_modules/string-width-cjs``. Only ``dependencies`` is read: npm resolves an alias
+    there, while a peer is satisfied by whatever the consumer installs under that name.
+    """
+    entries = manifest.get("dependencies")
+    if not isinstance(entries, dict):
+        return ()
+    aliases: list[AliasedDependency] = []
+    for alias in sorted(key for key in entries if isinstance(key, str)):
+        spec = entries[alias]
+        if not isinstance(spec, str):
+            continue
+        parsed = _parse_alias(spec)
+        if parsed is None:
+            continue
+        package, expression = parsed
+        try:
+            same_name = parse_npm_name(alias) == package
+        except InputError:
+            same_name = False
+        if same_name or not versions.valid_expression(expression, "semver"):
+            # A same-name alias is read as an ordinary gate by `_add_dependencies`.
+            continue
+        identifier: EvidenceId = f"npm:dependencies:{alias}"
+        aliases.append(
+            AliasedDependency(
+                alias=alias,
+                package=package,
+                expression=expression,
+                evidence=VersionConstraintEvidence(
+                    id=identifier,
+                    tier="A",
+                    source_type="registry_metadata",
+                    title=context.title,
+                    url=context.url,
+                    substantiates=(
+                        f"{context.target.name} {context.target.version} declares "
+                        f'dependencies["{alias}"] = "{spec}", installing {package} '
+                        f'"{expression}" under the name {alias}.'
+                    ),
+                    expression=expression,
+                    scheme="semver",
+                    provenance=context.provenance,
+                ),
+            )
+        )
+    return tuple(aliases)
+
+
+def _parse_alias(spec: str) -> tuple[CanonicalName, str] | None:
+    """``npm:<name>@<range>`` as ``(name, range)``; ``*`` when no range is given."""
+    if not spec.startswith(_ALIAS_PREFIX):
+        return None
+    body = spec[len(_ALIAS_PREFIX) :]
+    # A scoped name starts with `@`, so the range separator is the next `@`.
+    separator = body.find("@", 1)
+    raw_package, expression = (
+        (body[:separator], body[separator + 1 :]) if separator > 0 else (body, "")
+    )
+    try:
+        return parse_npm_name(raw_package), expression or "*"
+    except InputError:
+        return None
 
 
 def _optional_peers(manifest: Mapping[str, object]) -> frozenset[str]:

@@ -189,6 +189,12 @@ _RUNTIME_LOOKALIKE: Final = (
     " {lookalike} names a package, not the {runtime} runtime; to check against the "
     'runtime itself, pass namespace "runtime" with name "{runtime}".'
 )
+# Appended when the subject also depends on the counterpart under an npm alias: the verdict
+# is about the counterpart's own name, and without this the aliased copy looks forgotten.
+_INSTALLED_UNDER_ALIAS: Final = (
+    " {declaring} also installs a separate copy of {package} under an alias; the "
+    "package reaches that copy only by the alias, so it does not answer this check."
+)
 _COUNTERPART_DECLARES: Final = (
     " {declared_about} does declare a requirement on {declaring}; swap the two "
     "arguments to have that declaration evaluated."
@@ -246,6 +252,7 @@ TEMPLATES: Final[tuple[str, ...]] = (
     _RUNTIME_LOOKALIKE,
     _NO_WHEEL_FOR_RUNTIME,
     _NO_DISTRIBUTION_FOR_RUNTIME,
+    _INSTALLED_UNDER_ALIAS,
     _CONDITIONAL_ENVIRONMENT,
     _CONDITIONAL_EXTRA,
     _OPEN_UPPER_BOUND,
@@ -398,6 +405,10 @@ def _resolved_summary(
     elif "no_distribution_for_runtime" in codes:
         summary += _NO_DISTRIBUTION_FOR_RUNTIME.format(
             declaring=declaring, declared_about=declared_about
+        )
+    if "counterpart_installed_under_alias" in codes:
+        summary += _INSTALLED_UNDER_ALIAS.format(
+            declaring=declaring, package=name_of(relation.declared_about)
         )
     if isinstance(verdict, Unknown) and "runtime_named_as_package" in codes:
         lookalike = next(
