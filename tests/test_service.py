@@ -564,6 +564,7 @@ def test_a_rejected_release_names_the_newest_the_closed_range_admits() -> None:
                 "Django", "5.1.4", requires_dist=["asgiref<4,>=3.8.1"]
             ),
             pypi_url("asgiref", "3.6.0"): pypi_release("asgiref", "3.6.0"),
+            pypi_url("asgiref", "3.8.1"): pypi_release("asgiref", "3.8.1"),
             _status_url("asgiref"): {
                 "name": "asgiref",
                 "versions": ["3.6.0", "3.8.1", "3.9.0rc1", "4.0.0"],
@@ -588,6 +589,133 @@ def test_a_rejected_release_names_the_newest_the_closed_range_admits() -> None:
     assert all(c["source"] != "pypi_release_time" for c in result["sources_checked"])
 
 
+def _asgiref_fetcher(**candidates: dict[str, object]) -> FakeFetcher:
+    return FakeFetcher(
+        payloads={
+            pypi_url("django", "5.1.4"): pypi_release(
+                "Django", "5.1.4", requires_dist=["asgiref<4,>=3.8.1"]
+            ),
+            pypi_url("asgiref", "3.6.0"): pypi_release("asgiref", "3.6.0"),
+            _status_url("asgiref"): {
+                "name": "asgiref",
+                "versions": ["3.6.0", "3.8.1", "3.9.0", "3.9.1", "4.0.0"],
+            },
+            **{
+                pypi_url("asgiref", version.replace("_", ".")[1:]): payload
+                for version, payload in candidates.items()
+            },
+        }
+    )
+
+
+def test_a_yanked_release_gives_way_to_the_next_admitted_one() -> None:
+    """pip passes over a yanked release, so the pointer does too."""
+    fetcher = _asgiref_fetcher(
+        v3_9_1=pypi_release("asgiref", "3.9.1", yanked=True),
+        v3_9_0=pypi_release("asgiref", "3.9.0"),
+    )
+    result = _check(
+        build_service(fetcher),
+        ("pypi", "django", "5.1.4"),
+        ("pypi", "asgiref", "3.6.0"),
+    )
+
+    assert ("newest_admitted", "3.9.0") in [
+        (n["code"], n["detail"]) for n in result["notices"]
+    ]
+    rows = [
+        (c["target"]["version"], c["outcome"], c["required"])
+        for c in result["sources_checked"]
+        if c["source"] == "pypi_json" and c["role"] == "declared_about"
+    ]
+    # Rows come out in a fixed order, not the order they were read in.
+    assert sorted(rows) == [
+        ("3.6.0", "ok", True),
+        ("3.9.0", "ok", False),
+        ("3.9.1", "ok", False),
+    ]
+    assert result["limitations"] == []
+
+
+def test_an_unreadable_candidate_is_still_named() -> None:
+    """The check only prefers a clean release; it never takes the pointer away."""
+    fetcher = _asgiref_fetcher()
+    result = _check(
+        build_service(fetcher),
+        ("pypi", "django", "5.1.4"),
+        ("pypi", "asgiref", "3.6.0"),
+    )
+
+    assert result["verdict"] == "unsupported"
+    assert ("newest_admitted", "3.9.1") in [
+        (n["code"], n["detail"]) for n in result["notices"]
+    ]
+    row = next(
+        c
+        for c in result["sources_checked"]
+        if c["source"] == "pypi_json" and c["target"]["version"] == "3.9.1"
+    )
+    assert (row["outcome"], row["required"]) == ("not_found", False)
+
+
+def test_the_newest_is_named_when_no_checked_candidate_is_clean() -> None:
+    fetcher = _asgiref_fetcher(
+        v3_9_1=pypi_release("asgiref", "3.9.1", yanked=True),
+        v3_9_0=pypi_release("asgiref", "3.9.0", yanked=True),
+        v3_8_1=pypi_release("asgiref", "3.8.1", yanked=True),
+    )
+    result = _check(
+        build_service(fetcher),
+        ("pypi", "django", "5.1.4"),
+        ("pypi", "asgiref", "3.6.0"),
+    )
+
+    assert ("newest_admitted", "3.9.1") in [
+        (n["code"], n["detail"]) for n in result["notices"]
+    ]
+    # No more than three release documents are read for the pointer.
+    assert (
+        sum(
+            1
+            for c in result["sources_checked"]
+            if c["source"] == "pypi_json" and not c["required"]
+        )
+        == 3
+    )
+
+
+def test_a_deprecated_npm_release_gives_way_to_the_next_admitted_one() -> None:
+    deprecated = npm_manifest("react", "18.3.1")
+    deprecated["deprecated"] = "Use 18.3.0."
+    fetcher = FakeFetcher(
+        payloads={
+            npm_url("react-dom", "18.3.1"): npm_manifest(
+                "react-dom", "18.3.1", peer_dependencies={"react": "^18.0.0"}
+            ),
+            npm_url("react", "17.0.2"): npm_manifest("react", "17.0.2"),
+            npm_url("react", "18.3.1"): deprecated,
+            npm_url("react", "18.3.0"): npm_manifest("react", "18.3.0"),
+            npm_packument_url("react"): npm_packument(
+                "react",
+                {
+                    "17.0.2": "2021-03-22T00:00:00.000Z",
+                    "18.3.0": "2024-04-25T00:00:00.000Z",
+                    "18.3.1": "2024-04-26T00:00:00.000Z",
+                },
+            ),
+        }
+    )
+    result = _check(
+        build_service(fetcher),
+        ("npm", "react-dom", "18.3.1"),
+        ("npm", "react", "17.0.2"),
+    )
+
+    assert ("newest_admitted", "18.3.0") in [
+        (n["code"], n["detail"]) for n in result["notices"]
+    ]
+
+
 def _numpy_index(**extra: object) -> dict[str, object]:
     return {
         "name": "numpy",
@@ -604,6 +732,7 @@ def _open_range_fetcher(index: dict[str, object]) -> FakeFetcher:
                 "pandas", "2.2.3", requires_dist=["numpy>=1.26.0"]
             ),
             pypi_url("numpy", "1.21.0"): pypi_release("numpy", "1.21.0"),
+            pypi_url("numpy", "1.26.4"): pypi_release("numpy", "1.26.4"),
             _status_url("numpy"): index,
         }
     )
@@ -664,6 +793,7 @@ def test_a_rejected_npm_peer_names_the_newest_release_from_the_packument() -> No
                 "react-dom", "18.3.1", peer_dependencies={"react": "^18.3.1"}
             ),
             npm_url("react", "17.0.2"): npm_manifest("react", "17.0.2"),
+            npm_url("react", "18.3.1"): npm_manifest("react", "18.3.1"),
             npm_packument_url("react"): npm_packument(
                 "react",
                 {
@@ -701,6 +831,7 @@ def test_a_suggested_release_satisfies_every_range_not_only_the_broken_one() -> 
                 "app", "1.0", requires_dist=["child>=2", "child<3"]
             ),
             pypi_url("child", "1.0"): pypi_release("child", "1.0"),
+            pypi_url("child", "2.9"): pypi_release("child", "2.9"),
             _status_url("child"): {
                 "name": "child",
                 "versions": ["1.0", "2.0", "2.9", "3.0"],
@@ -724,6 +855,7 @@ def test_an_open_npm_range_counts_releases_out_before_the_declaring_one() -> Non
                 "app", "1.0.0", dependencies={"child": ">=2.0.0"}
             ),
             npm_url("child", "1.0.0"): npm_manifest("child", "1.0.0"),
+            npm_url("child", "2.1.0"): npm_manifest("child", "2.1.0"),
             npm_packument_url("app"): npm_packument(
                 "app", {"1.0.0": "2023-01-01T00:00:00.000Z"}
             ),

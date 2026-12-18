@@ -137,10 +137,13 @@ from dependency_compat_mcp.domain.relations import (
 )
 from dependency_compat_mcp.domain.summaries import summarise_context, summarise_verdict
 from dependency_compat_mcp.domain.targets import (
+    ExactVersion,
     NodeRuntimeTarget,
     NpmTarget,
+    Pep440Version,
     PyPITarget,
     PythonRuntimeTarget,
+    SemverVersion,
     Target,
     TargetId,
     name_of,
@@ -177,6 +180,8 @@ type ReleaseCacheKey = tuple[SourceId, str, str, str]
 type _StatusRead = tuple[ProjectStatus | None, SourceCheck | None]
 # Two release indexes and two support schedules; nothing else can enter these caches.
 _RUNTIME_CACHE_ENTRIES: Final = 2
+# Release documents read to find a `newest_admitted` candidate that is not withdrawn.
+_POINTER_CHECKS: Final = 3
 
 # How long an answer of absence may be replayed from memory. A release published a minute
 # ago must not stay "not found" for the whole TTL, so a registry 404 lives this long, and a
@@ -1000,12 +1005,17 @@ class CompatibilityService:
                 published_by = None
             case _:
                 assert_never(target)
-        newest = versions.newest_admitted(
-            published,
-            target.version,
-            ranges,
-            published_by=published_by,
-            released_at=released_at,
+        newest, declared_side = await self._installable_pointer(
+            versions.admitted_releases(
+                published,
+                target.version,
+                ranges,
+                published_by=published_by,
+                released_at=released_at,
+            ),
+            target,
+            declared_side,
+            deadline,
         )
         if newest is None:
             return (), declaring_side, declared_side
@@ -1015,6 +1025,66 @@ class CompatibilityService:
             evidence_ids=tuple(dict.fromkeys(gate.evidence_id for gate in gates)),
         )
         return (notice,), declaring_side, declared_side
+
+    async def _installable_pointer(
+        self,
+        admitted: Iterable[tuple[str, ExactVersion]],
+        target: Target,
+        side: _Collected,
+        deadline: float,
+    ) -> tuple[str | None, _Collected]:
+        """The newest of ``admitted``, preferring one its registry has not withdrawn.
+
+        pip passes over a yanked release unless it is pinned, and npm's own pick passes
+        over a deprecated one while another satisfies the range, so the pointer does the
+        same. Each registry candidate's release document is read - from the release cache
+        when another call already has it - and recorded as an optional row; a withdrawn
+        one gives way to the next, at most :data:`_POINTER_CHECKS` times. When none of
+        those is clean, or a document cannot be read, the newest candidate is named as
+        before: the server would still call it supported, with its yank or deprecation as
+        a notice. A runtime release has no such state, so its first candidate stands.
+        """
+        newest: str | None = None
+        for checked, (spelled, exact) in enumerate(admitted):
+            if newest is None:
+                newest = spelled
+            if not isinstance(target, PyPITarget | NpmTarget):
+                return spelled, side
+            if checked == _POINTER_CHECKS:
+                break
+            candidate: PyPITarget | NpmTarget
+            match target, exact:
+                case PyPITarget(), Pep440Version():
+                    candidate = PyPITarget(name=target.name, version=exact)
+                case NpmTarget(), SemverVersion():
+                    candidate = NpmTarget(name=target.name, version=exact)
+                case _:
+                    break
+            try:
+                async with asyncio.timeout_at(deadline):
+                    read = await self._collect_registry(
+                        candidate, role="declared_about"
+                    )
+            except TimeoutError:
+                read = None
+            row = (
+                replace(read.checks[0], required=False)
+                if read is not None
+                else SourceCheck(
+                    source=self._adapter_for(candidate).source_id,
+                    target=candidate,
+                    role="declared_about",
+                    outcome="failed",
+                    required=False,
+                    detail="timeout",
+                )
+            )
+            side = replace(side, checks=(*side.checks, row))
+            if read is None or not read.found:
+                break
+            if read.yanked is None and read.deprecated is None:
+                return spelled, side
+        return newest, side
 
     async def _recorded_publish_times(
         self,

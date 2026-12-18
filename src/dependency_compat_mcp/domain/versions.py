@@ -10,7 +10,7 @@ questions about a gate (03 step 5): is the upper bound closed, and where does th
 bound sit? Both are answered structurally, from the parsed range, not by string matching.
 """
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Final, Literal, assert_never
@@ -30,6 +30,7 @@ __all__ = [
     "BoundedVersion",
     "RangePosition",
     "admits",
+    "admitted_releases",
     "admitted_under_ceiling",
     "any_newer_semver",
     "bounded_above",
@@ -430,19 +431,42 @@ def newest_admitted(
     published_by: datetime | None = None,
     released_at: Mapping[str, datetime] | None = None,
 ) -> str | None:
-    """The newest final release among ``candidates`` that every one of ``ranges`` covers.
+    """The newest release :func:`admitted_releases` yields, or ``None``."""
+    first = next(
+        admitted_releases(
+            candidates,
+            version,
+            ranges,
+            published_by=published_by,
+            released_at=released_at,
+        ),
+        None,
+    )
+    return None if first is None else first[0]
+
+
+def admitted_releases(
+    candidates: Iterable[str] | Mapping[str, datetime],
+    version: ExactVersion,
+    ranges: Sequence[tuple[str, VersionScheme]],
+    *,
+    published_by: datetime | None = None,
+    released_at: Mapping[str, datetime] | None = None,
+) -> Iterator[tuple[str, ExactVersion]]:
+    """Final releases among ``candidates`` that every one of ``ranges`` covers, newest first.
 
     The same filter as :func:`newest_in_line`, across epochs. A release is taken the way
     the decision procedure would call it supported: every range admits it, and either a
     part closed above admits it or it was out by ``published_by``, when the declaring
     release was published. ``candidates`` carries each release's publication instant
     where the list has one, or ``released_at`` dates them by their normalised version
-    (``str(Version(...))`` on PyPI); without a date, or without ``published_by``,
-    only a closed part settles it. A range that cannot be compared covers nothing, so a pointer is never named
-    on a reading the server could not make.
+    (``str(Version(...))`` on PyPI); without a date, or without ``published_by``, only a
+    closed part settles it. A range that cannot be compared covers nothing, so a pointer
+    is never named on a reading the server could not make. Each release comes with its
+    spelling in ``candidates`` and as an exact version of ``version``'s scheme.
     """
     if not ranges:
-        return None
+        return
     dates = candidates if isinstance(candidates, Mapping) else {}
     # Any epoch: a range is not a release line, and `>=1,<2!0` admits `1!1.0`.
     _, _, finals = _final_releases(candidates, version, any_epoch=True)
@@ -467,8 +491,7 @@ def newest_admitted(
                 for expression, scheme in ranges
             )
         ):
-            return spelled
-    return None
+            yield spelled, exact
 
 
 def _exact(spelled: str, like: ExactVersion) -> ExactVersion | None:
