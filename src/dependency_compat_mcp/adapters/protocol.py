@@ -41,6 +41,7 @@ __all__ = [
     "CoreMetadataFailed",
     "CoreMetadataLookup",
     "CoreMetadataRef",
+    "DevDependency",
     "LatestRelease",
     "LatestReleaseFailed",
     "LatestReleaseLookup",
@@ -82,6 +83,22 @@ class UnrangedOptionalPeer:
     """
 
     package: CanonicalName
+    evidence: Evidence
+
+
+@dataclass(frozen=True, slots=True)
+class DevDependency:
+    """An npm package the release lists in ``devDependencies``.
+
+    eslint-plugin-react 7.37.2 lists ``eslint`` there as well as among its peers, and many
+    libraries list ``typescript`` there and nowhere else. npm installs these only when the
+    package itself is the project being installed, never for a project that depends on it,
+    so the range gates nothing for that project. It says what the publisher developed and
+    tested against, which is why it is kept and reported, never evaluated.
+    """
+
+    package: CanonicalName
+    expression: str
     evidence: Evidence
 
 
@@ -202,6 +219,8 @@ class ReleaseDocument:
     unranged_optional_peers: tuple[UnrangedOptionalPeer, ...] = ()
     # npm only: dependencies shipped inside the package (`bundleDependencies`).
     bundled: tuple[BundledDependency, ...] = ()
+    # npm only: `devDependencies` entries that install a package of their own name.
+    dev_dependencies: tuple[DevDependency, ...] = ()
     # npm only: the `os`, `cpu` and `libc` fields, when any of them restricts.
     platform: PlatformRestriction | None = None
 

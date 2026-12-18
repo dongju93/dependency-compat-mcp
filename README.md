@@ -206,6 +206,8 @@ npm 패키지가 상대 패키지를 별칭으로도 설치하면(`"string-width
 
 npm 패키지가 상대 패키지를 `peerDependenciesMeta`에서만 optional 피어로 적고 `peerDependencies`에는 범위를 적지 않았다면, npm은 그 이름으로 어떤 버전도 확인하지 않습니다. 이 경우 판정은 그대로 `no_declared_relationship`이지만, `notices`에 `counterpart_optional_peer_without_range`와 그 항목을 근거로 붙이고 요약 끝에도 적습니다. 예를 들어 typescript-eslint 8.15.0은 typescript를 이렇게 적어 두어서, typescript 5.7.2와 비교하면 이 알림이 붙습니다.
 
+npm 패키지가 상대 패키지를 `devDependencies`에만 적었다면, npm은 그 패키지 자신을 개발할 때(그 패키지 폴더에서 `npm install`을 할 때)만 설치하고, 그 패키지를 의존성으로 받는 프로젝트에는 설치하지 않습니다. 그래서 그 범위는 설치 조건이 아니며 판정은 그대로 `no_declared_relationship`입니다. 대신 `notices`에 `counterpart_dev_dependency`를 붙이고 `detail`에 게시자가 적은 범위를, 근거로 그 항목을 함께 돌려주며 요약 끝에도 적습니다. 게시자가 어떤 버전으로 개발했는지는 알 수 있지만 요구 사항은 아니라는 뜻입니다. 예를 들어 express 4.21.0은 mocha를 이렇게 적어 두어서, mocha 10.7.3과 비교하면 이 알림이 붙습니다. 같은 이름이 `peerDependencies` 등에도 있으면 그 선언으로 판정하고 이 알림은 붙이지 않습니다. 다른 패키지를 그 이름으로 설치하는 별칭 항목은 읽지 않습니다.
+
 npm 패키지가 상대 패키지를 `bundleDependencies`(또는 `bundledDependencies`)로 자기 tarball에 넣어 배포하면, npm은 범위를 레지스트리에서 해석하지 않고 게시 시점에 함께 넣은 복사본을 설치합니다. 이때 판정은 선언된 범위로 그대로 내리고, `notices`에 `counterpart_bundled`와 그 근거를 붙인 뒤 요약 끝에도 적습니다. 예를 들어 npm 10.9.0은 semver를 번들하므로, semver 6.3.1과 비교하면 `unsupported`와 함께 이 알림이 붙습니다. `get_compatibility_context`에서도 그런 의존성의 제약은 범위를 그대로 두고, `explanation`에 번들 복사본이 설치된다는 문장을 덧붙이며 `bundleDependencies` 근거를 `evidence_ids`에 함께 담습니다.
 
 npm은 범위가 같은 `major.minor.patch`의 프리릴리스를 직접 적지 않으면 프리릴리스를 범위에 맞추지 않습니다. 그래서 `>=1.0.0`도 `2.0.0-beta.1`을 거부합니다. 판정은 npm 동작대로 `unsupported`로 두되, 판정이 인용한 모든 범위가 번호로는 그 프리릴리스와 그 앞의 정식 릴리스(`2.0.0`)를 함께 담고 있어 거부 이유가 이 규칙뿐일 때만 `notices`에 `counterpart_prerelease_excluded`를 붙이고 요약 끝에도 적습니다. `^19.0.0`과 `19.0.0-rc.1`처럼 번호로도 범위 밖이면 붙이지 않습니다. 예를 들어 ts-api-utils 2.0.0(`>=4.8.4`)과 typescript 5.8.0-beta를 비교하면 이 알림이 붙습니다.

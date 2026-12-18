@@ -310,6 +310,11 @@ _OPTIONAL_PEER_WITHOUT_RANGE: Final = (
     " {declaring} marks {package} as an optional peer in peerDependenciesMeta but gives "
     "it no range in peerDependencies, so npm checks no version of it."
 )
+_DEV_DEPENDENCY: Final = (
+    " {declaring} lists {package} in devDependencies, which npm installs only when "
+    "{declaring} itself is the project being installed, never for a project that "
+    "depends on it, so its range there is not a requirement."
+)
 _COUNTERPART_DECLARES: Final = (
     " {declared_about} does declare a requirement on {declaring}; swap the two "
     "arguments to have that declaration evaluated."
@@ -427,6 +432,7 @@ TEMPLATES: Final[tuple[str, ...]] = (
     _NO_DISTRIBUTION_FOR_RUNTIME,
     _INSTALLED_UNDER_ALIAS,
     _OPTIONAL_PEER_WITHOUT_RANGE,
+    _DEV_DEPENDENCY,
     _BUNDLED,
     _PLATFORM_RESTRICTED,
     _YANKED,
@@ -858,6 +864,10 @@ def _resolved_summary(
         )
     if "counterpart_optional_peer_without_range" in codes:
         summary += _OPTIONAL_PEER_WITHOUT_RANGE.format(
+            declaring=declaring, package=name_of(relation.declared_about)
+        )
+    if "counterpart_dev_dependency" in codes:
+        summary += _DEV_DEPENDENCY.format(
             declaring=declaring, package=name_of(relation.declared_about)
         )
     if isinstance(verdict, Unknown) and "runtime_named_as_package" in codes:
