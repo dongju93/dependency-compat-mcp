@@ -1933,8 +1933,9 @@ def _note_pip_skip(
 
     numpy 1.26.4 declares ``Requires-Python: >=3.9,<3.13``, so CPython 3.13.0 is
     ``unsupported``. pip enforces that field before it looks at any file: a pinned
-    install finds no matching distribution, and an unpinned one falls back to the newest
-    release whose Requires-Python admits the interpreter. Both are what a caller asking
+    install finds no matching distribution, and an unpinned one picks the newest release
+    whose Requires-Python admits the interpreter *and* that has a file pip can install
+    there; a wheel-only release built for other CPythons is skipped as well. Both are what a caller asking
     "can I use this release" next needs to know. Added only when every range the verdict
     cites is the subject's own Requires-Python gate.
     """

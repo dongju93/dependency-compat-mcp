@@ -478,8 +478,8 @@ def test_an_excluded_runtime_gets_no_wheel_notice() -> None:
     assert result["summary"].endswith(
         " Declared range: >=3.9,<3.13. pip does not install pypi:numpy 1.26.4 on "
         "runtime:python 3.13.0: a pinned install finds no matching distribution, and an "
-        "unpinned one falls back to the newest numpy release whose Requires-Python "
-        "admits it, if there is one."
+        "unpinned one picks another numpy release: the newest whose Requires-Python "
+        "admits it and that has a file installable there, if any."
     )
 
 
@@ -500,7 +500,7 @@ def test_the_pip_fallback_is_noted_with_the_runtime_given_first() -> None:
 
     assert result["verdict"] == "unsupported"
     assert [notice["code"] for notice in result["notices"]] == ["pip_skips_release"]
-    assert "falls back to the newest django release" in result["summary"]
+    assert "picks another django release" in result["summary"]
 
 
 def test_a_violated_installation_gate_is_unsupported() -> None:

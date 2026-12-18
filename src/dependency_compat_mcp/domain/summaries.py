@@ -340,8 +340,9 @@ _RESOLUTION_CONFLICT: Final = (
 # what pip does instead is the next thing the caller needs.
 _PIP_SKIPS_RELEASE: Final = (
     " pip does not install {declaring} on {declared_about}: a pinned install finds no "
-    "matching distribution, and an unpinned one falls back to the newest {package} "
-    "release whose Requires-Python admits it, if there is one."
+    "matching distribution, and an unpinned one picks another {package} release: the "
+    "newest whose Requires-Python admits it and that has a file installable there, if "
+    "any."
 )
 # Appended to `no_declared_relationship` when the subject names the counterpart only in
 # `peerDependenciesMeta`: "no relationship" alone would hide that the publisher mentions it.
