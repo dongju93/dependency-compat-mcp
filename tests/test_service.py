@@ -4657,6 +4657,93 @@ def test_no_environment_wheel_notice_where_it_would_add_nothing(
     assert not [code for code in codes if "wheel" in code or "distribution" in code]
 
 
+def test_a_counterpart_without_a_wheel_for_the_stated_platform_is_named() -> None:
+    result = _wheel_check(
+        _wheel_service(sdist=False),
+        {
+            "python_version": "3.12",
+            "sys_platform": "darwin",
+            "platform_machine": "arm64",
+        },
+    )
+
+    (notice,) = result["notices"]
+    assert notice["code"] == "counterpart_no_distribution_for_environment"
+    (cited,) = [
+        item for item in result["evidence"] if item["id"] in notice["evidence_ids"]
+    ]
+    assert "built for CPython 3.12 on macOS arm64" in cited["substantiates"]
+    assert result["summary"].endswith(
+        " None of pypi:lib 2.2's wheels is built for the stated CPython 3.12 on macOS "
+        "arm64, and no source distribution is published, so pip cannot install it there."
+    )
+
+
+@pytest.mark.parametrize(
+    "environment",
+    [
+        {"python_version": "3.12", "sys_platform": "linux"},
+        {"python_version": "3.12", "platform_system": "Linux"},
+        {"python_version": "3.12", "sys_platform": "linux", "platform_machine": "mips"},
+        # A platform whose wheel tags are not read narrows nothing.
+        {"python_version": "3.12", "sys_platform": "freebsd14"},
+    ],
+)
+def test_a_wheel_for_the_stated_platform_or_an_unread_one_adds_no_notice(
+    environment: dict[str, str],
+) -> None:
+    result = _wheel_check(_wheel_service(), environment)
+
+    assert result["notices"] == []
+
+
+def test_a_wheel_for_another_architecture_does_not_count() -> None:
+    result = _wheel_check(
+        _wheel_service(),
+        {
+            "python_version": "3.12",
+            "sys_platform": "linux",
+            "platform_machine": "aarch64",
+        },
+    )
+
+    assert [notice["code"] for notice in result["notices"]] == [
+        "counterpart_no_wheel_for_environment"
+    ]
+    assert result["summary"].endswith(
+        " None of pypi:lib 2.2's wheels is built for the stated CPython 3.12 on Linux "
+        "aarch64, so pip would build it from the source distribution there."
+    )
+
+
+def test_a_counterpart_the_marker_leaves_out_gets_no_file_notices() -> None:
+    service = build_service(
+        FakeFetcher(
+            payloads={
+                pypi_url("app", "1.0"): pypi_release(
+                    "app",
+                    "1.0",
+                    requires_dist=['lib>=2; sys_platform == "win32"'],
+                    files=(("app-1.0-py3-none-any.whl", "bdist_wheel"),),
+                ),
+                pypi_url("lib", "2.2"): pypi_release(
+                    "lib",
+                    "2.2",
+                    requires_python=">=3.13",
+                    requires_dist=[],
+                    files=(("lib-2.2-cp313-cp313-win_amd64.whl", "bdist_wheel"),),
+                ),
+            }
+        )
+    )
+    result = _wheel_check(service, {"python_version": "3.12", "sys_platform": "linux"})
+
+    # pip never installs lib here, so neither its Requires-Python nor its wheels matter.
+    assert [notice["code"] for notice in result["notices"]] == [
+        "counterpart_environment_excluded"
+    ]
+
+
 def test_a_subject_without_a_wheel_for_the_stated_cpython_is_named() -> None:
     result = asyncio.run(
         _wheel_service().check_compatibility(

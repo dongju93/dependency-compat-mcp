@@ -55,7 +55,12 @@ from dependency_compat_mcp.domain.targets import (
     name_of,
     shares_runtime_name,
 )
-from dependency_compat_mcp.domain.wheels import cpython_coverage, fits_cpython
+from dependency_compat_mcp.domain.wheels import (
+    StatedPlatform,
+    cpython_coverage,
+    fits_cpython,
+    stated_platform,
+)
 
 __all__ = [
     "NODE_RUNTIME",
@@ -196,8 +201,12 @@ def _note_environment_wheels(
     The pair's answer is about Requires-Dist; whether pip can install each release in the
     caller's interpreter without a compiler is what its wheels say. numpy 1.26.4 ships
     wheels for CPython 3.9-3.12 only, so ``{"python_version": "3.13"}`` makes pip build it
-    from source. A release whose Requires-Python already rules the interpreter out is left
-    to that notice: its wheels are moot there.
+    from source. When the environment also names a platform (``sys_platform`` or
+    ``platform_system``, and ``platform_machine``), only wheels for that platform count:
+    triton 3.1.0 ships Linux wheels only and no source distribution, so on macOS pip has
+    nothing to install. A release whose Requires-Python already rules the interpreter out
+    is left to that notice, and a counterpart the subject's marker or extras leave out of
+    the install is skipped: its wheels are moot there.
     """
     subject = relation.declaring
     if not isinstance(subject, PyPITarget) or not isinstance(
@@ -208,16 +217,22 @@ def _note_environment_wheels(
     if line is None:
         return verdict, ()
     major, minor = line
+    platform = stated_platform(dict(subject.environment or ()))
+    where = f"CPython {major}.{minor}" + (
+        "" if platform is None else f" on {platform.render()}"
+    )
     added: list[Evidence] = []
     for target, document, side in (
         (subject, declaring, "subject"),
         (relation.declared_about, declared, "counterpart"),
     ):
-        if document is None or _excluding_requires_python(
-            document, subject.environment
+        if (
+            document is None
+            or (side == "counterpart" and _counterpart_left_out(verdict))
+            or _excluding_requires_python(document, subject.environment)
         ):
             continue
-        builds_from_source = _wheel_gap(document, major, minor)
+        builds_from_source = _wheel_gap(document, major, minor, platform)
         if builds_from_source is None:
             continue
         fallback = (
@@ -230,7 +245,7 @@ def _note_environment_wheels(
             document,
             target,
             f"None of the wheels {target.name} {target.version} publishes is built "
-            f"for CPython {major}.{minor}; {fallback}",
+            f"for {where}; {fallback}",
         )
         if evidence is None:
             continue
@@ -257,6 +272,16 @@ def requires_python_notice(target: Target, document: ReleaseDocument) -> Notice 
     )
 
 
+def _counterpart_left_out(verdict: Verdict) -> bool:
+    """Whether a notice already says pip does not install the counterpart for this
+    install at all; what its own files or Requires-Python say is then moot."""
+    return any(
+        notice.code
+        in {"counterpart_environment_excluded", "counterpart_extra_not_selected"}
+        for notice in verdict.notices
+    )
+
+
 def _note_requires_python_environment(
     verdict: Verdict,
     relation: ResolvedRelation,
@@ -270,7 +295,8 @@ def _note_requires_python_environment(
     never install black there. The same holds for the counterpart: pandas 2.2.3 with
     numpy 2.2.0 on 3.9 is ``supported`` by pandas's range, yet numpy 2.2.0 requires
     ``>=3.10``. Only PyPI pairs read it; against a Python runtime the runtime is the
-    interpreter and Requires-Python is the very gate being judged.
+    interpreter and Requires-Python is the very gate being judged. A counterpart the
+    subject's marker or extras leave out of the install is skipped.
     """
     subject = relation.declaring
     if not isinstance(subject, PyPITarget) or not isinstance(
@@ -282,6 +308,8 @@ def _note_requires_python_environment(
         ("subject_requires_python_excludes_environment", declaring, False),
         ("counterpart_requires_python_excludes_environment", declared, True),
     ):
+        if renamed and _counterpart_left_out(verdict):
+            continue
         found = _excluding_requires_python(document, subject.environment)
         if found is None:
             continue
@@ -340,8 +368,14 @@ def wheel_coverage_notice(
     )
 
 
-def _wheel_gap(document: ReleaseDocument, major: int, minor: int) -> bool | None:
-    """Whether pip falls back to the source distribution on CPython ``major.minor``.
+def _wheel_gap(
+    document: ReleaseDocument,
+    major: int,
+    minor: int,
+    platform: StatedPlatform | None = None,
+) -> bool | None:
+    """Whether pip falls back to the source distribution on CPython ``major.minor``, on
+    ``platform`` when one is given.
 
     ``None`` when a wheel fits, or when the release ships no wheel at all (a pure source
     release builds from source everywhere, which is no gap at this version). ``True``
@@ -350,10 +384,10 @@ def _wheel_gap(document: ReleaseDocument, major: int, minor: int) -> bool | None
     """
     if not (document.wheel_tags or document.yanked_wheel_tags):
         return None
-    if fits_cpython(document.wheel_tags, major, minor):
+    if fits_cpython(document.wheel_tags, major, minor, platform):
         return None
     if not document.has_sdist and fits_cpython(
-        document.yanked_wheel_tags, major, minor
+        document.yanked_wheel_tags, major, minor, platform
     ):
         return None
     return document.has_sdist or document.has_yanked_sdist

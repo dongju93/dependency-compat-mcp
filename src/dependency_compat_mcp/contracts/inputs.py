@@ -102,7 +102,8 @@ class TargetInput(BaseModel):
                 + ". python_version is filled from python_full_version when only the "
                 "latter is given. Only the declaring side's environment is read; it "
                 "applies to the whole install, so a stated Python is also checked "
-                "against both releases' Requires-Python and wheels. Against "
+                "against both releases' Requires-Python and wheels, and a stated "
+                "sys_platform or platform_machine narrows the wheels counted. Against "
                 "runtime:python the runtime is the interpreter, and an environment "
                 "naming another Python is refused."
             ),
