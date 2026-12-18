@@ -354,6 +354,56 @@ def test_conditional_gate_admitting_the_version_stays_unverified_scope() -> None
     assert codes(verdict) == ("marker_guarded_claim",)
 
 
+def test_an_open_admitting_guard_is_not_a_cause_beside_an_unconditional_gate() -> None:
+    """`numpy>=1.25; extra == "dev"` next to `numpy>=1.23` cannot change any outcome.
+
+    The question stays open because of the unconditional gate's ceiling, so that is the
+    cause the caller is given; the guard is still reported as unverified scope.
+    """
+    verdict = evaluate(
+        evaluation(
+            gate(">=3.10", evidence_id="ev-plain"),
+            gate(">=3.12", condition=marker("extra_guarded"), evidence_id="ev-extra"),
+            release_facts=facts(declared_about_released_at=moment(2026)),
+        )
+    )
+    assert isinstance(verdict, Unknown)
+    assert verdict.causes == (
+        UnprovenClaim(kind="open_upper_bound", evidence_ids=("ev-plain",)),
+    )
+    assert codes(verdict) == ("extra_guarded_claim",)
+
+
+def test_a_bounded_admitting_guard_stays_a_cause() -> None:
+    # With its condition, `<3.14` closes the ceiling the unconditional gate leaves open,
+    # so in that environment the answer could differ, and the caller has to be told.
+    verdict = evaluate(
+        evaluation(
+            gate(">=3.10", evidence_id="ev-plain"),
+            gate(
+                ">=3.12,<3.14",
+                condition=marker("environment_dependent"),
+                evidence_id="ev-guarded",
+            ),
+            release_facts=facts(declared_about_released_at=moment(2026)),
+        )
+    )
+    assert isinstance(verdict, Unknown)
+    assert causes(verdict) == ("conditional_claim", "open_upper_bound")
+
+
+def test_an_open_admitting_guard_alone_is_still_the_cause() -> None:
+    # With no unconditional gate there is nothing else to explain the answer.
+    verdict = evaluate(
+        evaluation(
+            gate(">=3.12", condition=marker("extra_guarded"), evidence_id="ev-extra")
+        )
+    )
+    assert isinstance(verdict, Unknown)
+    assert causes(verdict) == ("conditional_claim",)
+    assert cause_evidence_ids(verdict.causes[0]) == ("ev-extra",)
+
+
 def test_conditional_rejection_does_not_soften_an_unconditional_violation() -> None:
     verdict = evaluate(
         evaluation(
