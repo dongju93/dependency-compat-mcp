@@ -154,6 +154,17 @@ _CLAIM_OUTSIDE_RANGE: Final = (
     "{declaring}'s stated range does not cover {declared_about}, "
     "so it neither includes nor excludes it."
 )
+# The same fact as `_CLAIM_OUTSIDE_RANGE`, with the side named when the release misses
+# every branch on one side. Still no exclusion: a stated floor of 18.18.0 is where the
+# author's statement starts, not a statement about 18.17.0.
+_CLAIM_BELOW_RANGE: Final = (
+    "{declared_about} is older than every version {declaring}'s stated range names, "
+    "so that range neither includes nor excludes it."
+)
+_CLAIM_ABOVE_RANGE: Final = (
+    "{declared_about} is newer than every version {declaring}'s stated range names, "
+    "so that range neither includes nor excludes it."
+)
 _UNCOMPARABLE_CLAIM: Final = (
     "{declaring}'s declared expression could not be compared with {declared_about} "
     "under a single version scheme."
@@ -283,6 +294,8 @@ TEMPLATES: Final[tuple[str, ...]] = (
     _LIFECYCLE_UNAVAILABLE,
     _TIER_C_ONLY,
     _CLAIM_OUTSIDE_RANGE,
+    _CLAIM_BELOW_RANGE,
+    _CLAIM_ABOVE_RANGE,
     _UNCOMPARABLE_CLAIM,
     _DECLARED_WITHOUT_RANGE,
     _DECLARING_IS_LATEST,
@@ -316,6 +329,10 @@ def _cause_template(cause: DecisionCause) -> tuple[str, dict[str, str]]:
             # The marker is quoted verbatim from the registry entry. Paraphrasing it would
             # be the one thing 04 forbids: a summary asserting more than the evidence.
             return template, {"expression": condition.expression}
+        case UnprovenClaim(kind="claim_outside_range", position="below"):
+            return _CLAIM_BELOW_RANGE, {}
+        case UnprovenClaim(kind="claim_outside_range", position="above"):
+            return _CLAIM_ABOVE_RANGE, {}
         case UnprovenClaim(kind=kind):
             return _UNPROVEN_TEMPLATES[kind], {}
         case _:

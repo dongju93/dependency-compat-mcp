@@ -65,6 +65,7 @@ from dependency_compat_mcp.domain.targets import ExactVersion, TargetId, version
 from dependency_compat_mcp.domain.versions import (
     admits,
     admitted_under_ceiling,
+    position_outside,
     release_tuple,
 )
 
@@ -400,7 +401,11 @@ def _classify_statement(
             bucket="indeterminate",
             evidence_id=statement.evidence_id,
             cause=UnprovenClaim(
-                kind="claim_outside_range", evidence_ids=(statement.evidence_id,)
+                kind="claim_outside_range",
+                evidence_ids=(statement.evidence_id,),
+                position=position_outside(
+                    statement.expression, statement.scheme, version
+                ),
             ),
         )
     match statement.stance:

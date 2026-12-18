@@ -21,6 +21,7 @@ from typing import Final, Literal, assert_never
 
 from dependency_compat_mcp.domain.claims import EvidenceId, MarkerCondition
 from dependency_compat_mcp.domain.errors import InvariantViolation
+from dependency_compat_mcp.domain.versions import RangePosition
 
 __all__ = [
     "CAUSE_KINDS",
@@ -241,9 +242,18 @@ class UnprovenClaim:
 
     kind: UnprovenKind
     evidence_ids: tuple[EvidenceId, ...]
+    # Only for `claim_outside_range`: whether the release is older than every branch of
+    # the stated range, newer than every branch, or neither. It narrows what the caller
+    # reads, never the verdict, because a range still says nothing about what it leaves
+    # out (03).
+    position: RangePosition | None = None
 
     def __post_init__(self) -> None:
         _require_evidence(self.kind, self.evidence_ids)
+        if self.position is not None and self.kind != "claim_outside_range":
+            raise InvariantViolation(
+                f"only claim_outside_range carries a position, not {self.kind!r}"
+            )
 
 
 def _require_evidence(kind: CauseKind, evidence_ids: tuple[EvidenceId, ...]) -> None:
@@ -302,8 +312,10 @@ def _cause_identity(cause: DecisionCause) -> tuple[CauseKind, str]:
             # Two different markers are two different reasons, so the expression is part
             # of the identity. Merging them would hide one of them from the caller.
             return ("conditional_claim", condition.expression)
-        case UnprovenClaim(kind=kind):
-            return (kind, "")
+        case UnprovenClaim(kind=kind, position=position):
+            # Two statements missing the release on different sides are two different
+            # facts, so the position is part of the identity rather than merged away.
+            return (kind, position or "")
         case _:
             assert_never(cause)
 
@@ -314,8 +326,10 @@ def _with_evidence(
     match cause:
         case ConditionalClaim(condition=condition):
             return ConditionalClaim(condition=condition, evidence_ids=evidence_ids)
-        case UnprovenClaim(kind=kind):
-            return UnprovenClaim(kind=kind, evidence_ids=evidence_ids)
+        case UnprovenClaim(kind=kind, position=position):
+            return UnprovenClaim(
+                kind=kind, evidence_ids=evidence_ids, position=position
+            )
         case _:
             assert_never(cause)
 

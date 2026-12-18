@@ -578,6 +578,53 @@ def test_statement_whose_range_misses_the_version_is_not_an_exclusion() -> None:
     assert verdict.reason == "insufficient_evidence"
 
 
+def test_a_pep440_statement_outside_its_range_names_no_side() -> None:
+    verdict = evaluate(evaluation(statement("supports", ">=3.10,<3.13")))
+    assert isinstance(verdict, Unknown)
+    assert verdict.causes == (
+        UnprovenClaim(kind="claim_outside_range", evidence_ids=("ev-statement",)),
+    )
+
+
+@pytest.mark.parametrize(
+    ("expression", "node", "position"),
+    [
+        ("^18.18.0 || ^20.9.0", "18.17.0", "below"),
+        ("^18.18.0 || ^20.9.0", "19.1.0", "between"),
+        ("^18.18.0 || ^20.9.0", "22.0.0", "above"),
+    ],
+)
+def test_an_npm_statement_outside_its_range_names_the_side(
+    expression: str, node: str, position: str
+) -> None:
+    """eslint 9.15.0's engines.node: 18.17.0 is older than every branch it names.
+
+    The verdict stays `unknown` either way; the side is only what the caller reads.
+    """
+    runtime = parse_target("runtime", "node", node)
+    package = parse_target("npm", "eslint", "9.15.0")
+    verdict = evaluate(
+        evaluation(
+            statement("supports", expression, about=runtime, scheme="semver"),
+            relation=relation_of(package, runtime),
+        )
+    )
+    assert isinstance(verdict, Unknown)
+    assert verdict.reason == "insufficient_evidence"
+    assert verdict.causes == (
+        UnprovenClaim(
+            kind="claim_outside_range",
+            evidence_ids=("ev-statement",),
+            position=position,  # pyrefly: ignore[bad-argument-type]
+        ),
+    )
+
+
+def test_only_a_range_miss_carries_a_position() -> None:
+    with pytest.raises(InvariantViolation):
+        UnprovenClaim(kind="tier_c_only", evidence_ids=("ev",), position="below")
+
+
 def test_corroboration_matches_a_release_prefix() -> None:
     patch_release = parse_target("runtime", "python", "3.13.1")
     verdict = evaluate(

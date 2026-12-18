@@ -10,9 +10,9 @@ questions about a gate (03 step 5): is the upper bound closed, and where does th
 bound sit? Both are answered structurally, from the parsed range, not by string matching.
 """
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from typing import Final, assert_never
+from typing import Final, Literal, assert_never
 
 import nodesemver
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
@@ -27,6 +27,7 @@ from dependency_compat_mcp.domain.targets import (
 
 __all__ = [
     "BoundedVersion",
+    "RangePosition",
     "admits",
     "admitted_under_ceiling",
     "any_newer_semver",
@@ -35,6 +36,7 @@ __all__ = [
     "parse_expression",
     "parse_semver_range",
     "parse_specifier_set",
+    "position_outside",
     "release_tuple",
     "valid_expression",
 ]
@@ -54,6 +56,10 @@ _PEP440_LOWER_OPS: Final[frozenset[str]] = frozenset({">", ">=", "==", "===", "~
 _SEMVER_EXACT_OPS: Final[frozenset[str]] = frozenset({"", "="})
 _SEMVER_UPPER_OPS: Final[frozenset[str]] = frozenset({"<", "<="}) | _SEMVER_EXACT_OPS
 _SEMVER_LOWER_OPS: Final[frozenset[str]] = frozenset({">", ">="}) | _SEMVER_EXACT_OPS
+
+# Where a version a range does not admit sits against it. `between` covers a gap inside a
+# union (`^18.18.0 || ^20.9.0` and 19.x) as well as anything not plainly on one side.
+type RangePosition = Literal["below", "above", "between"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -288,3 +294,56 @@ def _pep440_release(raw: str) -> tuple[int, ...] | None:
         return Version(raw.rstrip(".*")).release
     except InvalidVersion:
         return None
+
+
+def _semver_side(
+    branch: Sequence[nodesemver.Comparator], raw: str
+) -> Literal["below", "above"] | None:
+    """Which side of one ``||`` branch ``raw`` falls on, if it misses on one side only.
+
+    A branch is a conjunction, so missing a single lower comparator puts the version
+    below the branch and missing a single upper one puts it above. An exact comparator
+    bounds both sides, so it is read by comparing the two versions directly.
+    """
+    below = above = False
+    for comparator in branch:
+        operator = comparator.operator
+        if operator is None or comparator.test(raw):
+            continue
+        bound = str(comparator.semver)
+        if operator in _SEMVER_EXACT_OPS:
+            below = below or nodesemver.lt(raw, bound, loose=False)
+            above = above or nodesemver.gt(raw, bound, loose=False)
+        elif operator in (">", ">="):
+            below = True
+        elif operator in ("<", "<="):
+            above = True
+    if below == above:
+        return None
+    return "below" if below else "above"
+
+
+def position_outside(
+    expression: str, scheme: VersionScheme, version: ExactVersion
+) -> RangePosition | None:
+    """Where ``version`` sits against an npm range that does not admit it.
+
+    ``below`` means it is older than every branch of the range, ``above`` newer than
+    every branch, and ``between`` anything else. ``None`` when the range admits the
+    version, cannot be read, or is not npm SemVer. A pre-release is left out because
+    npm excludes it from most ranges by a rule about pre-release tags, not by position,
+    so reporting a side for it would misstate why it was not admitted.
+    """
+    if scheme != "semver" or not isinstance(version, SemverVersion):
+        return None
+    if version.parsed.prerelease:
+        return None
+    parsed = parse_semver_range(expression)
+    if parsed is None or admits(expression, scheme, version) is not False:
+        return None
+    sides = {_semver_side(branch, version.raw) for branch in parsed.set}
+    if sides == {"below"}:
+        return "below"
+    if sides == {"above"}:
+        return "above"
+    return "between"

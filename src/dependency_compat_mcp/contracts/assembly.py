@@ -297,7 +297,13 @@ def _causes_out(
                         | "uncomparable_claim"
                         | "declared_without_range"
                     ):
-                        out.append(UnprovenClaimOut(kind=kind, evidence_ids=public_ids))
+                        out.append(
+                            UnprovenClaimOut(
+                                kind=kind,
+                                evidence_ids=public_ids,
+                                position=cause.position,
+                            )
+                        )
                     case never:
                         assert_never(never)
             case _:
