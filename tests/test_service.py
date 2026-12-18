@@ -2533,6 +2533,25 @@ def test_an_engines_range_that_misses_node_names_the_side(
         )
 
 
+def test_a_prerelease_node_gets_no_engines_mismatch_notice() -> None:
+    """npm's engine check includes pre-releases, unlike its dependency ranges."""
+    fetcher = FakeFetcher(
+        payloads={
+            npm_url("lint", "9.0.0"): npm_manifest(
+                "lint", "9.0.0", engines={"node": ">=18"}
+            )
+        }
+    )
+    result = _check(
+        build_service(fetcher),
+        ("npm", "lint", "9.0.0"),
+        ("runtime", "node", "22.0.0-rc.1"),
+    )
+
+    assert all(n["code"] != "engines_node_mismatch" for n in result["notices"])
+    assert "EBADENGINE" not in result["summary"]
+
+
 def test_a_closed_branch_of_a_dependency_union_is_supported() -> None:
     fetcher = FakeFetcher(
         payloads={

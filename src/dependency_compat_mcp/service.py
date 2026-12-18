@@ -1752,6 +1752,11 @@ def _note_engines_node_mismatch(
     on the range, though: it warns with EBADENGINE, and refuses under engine-strict. That
     is an installer fact, not a compatibility verdict, so it is a notice on the statements
     that leave the release out, matched with npm's own ``satisfies``.
+
+    npm's engine check (npm-install-checks ``checkEngine``) passes ``includePrerelease``,
+    unlike the dependency ranges ``versions.admits`` models, so it accepts
+    ``22.0.0-rc.1`` under ``>=18``. A pre-release Node.js is left without the notice
+    rather than judged by the wrong rule.
     """
     document = declaring_side.document
     if (
@@ -1761,6 +1766,8 @@ def _note_engines_node_mismatch(
     ):
         return verdict
     version = relation.declared_about.version
+    if "-" in version.raw:
+        return verdict
     outside = tuple(
         claim.evidence_id
         for claim in document.claims
