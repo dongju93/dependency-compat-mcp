@@ -1412,6 +1412,99 @@ def _fsevents_fetcher() -> FakeFetcher:
     )
 
 
+def _node_builds_fetcher() -> FakeFetcher:
+    return FakeFetcher(
+        payloads={
+            npm_url("left-pad", "1.3.0"): npm_manifest(
+                "left-pad", "1.3.0", engines={"node": ">=4.0.0 <23.0.0"}
+            ),
+            NODE_RELEASE_INDEX_URL: [
+                {
+                    "version": "v15.14.0",
+                    "date": "2021-04-06",
+                    "files": [
+                        "headers",
+                        "linux-x64",
+                        "osx-x64-tar",
+                        "src",
+                        "win-x64-zip",
+                    ],
+                },
+                {
+                    "version": "v22.17.0",
+                    "date": "2025-06-24",
+                    "files": ["linux-x64", "osx-arm64-tar", "osx-x64-tar", "src"],
+                },
+            ],
+        }
+    )
+
+
+def test_a_node_release_without_a_build_for_the_stated_platform_is_noticed() -> None:
+    """nodejs.org lists no osx-arm64 file for Node.js 15.14.0: no official binary there."""
+    result = _check(
+        build_service(_node_builds_fetcher()),
+        ("npm", "left-pad", "1.3.0", None, {"os": "darwin", "cpu": "arm64"}),
+        ("runtime", "node", "15.14.0"),
+    )
+
+    assert result["verdict"] == "supported"
+    (notice,) = [
+        n for n in result["notices"] if n["code"] == "runtime_no_build_for_environment"
+    ]
+    assert notice["detail"] == "linux-x64, osx-x64, win-x64"
+    (evidence,) = [e for e in result["evidence"] if e["id"] in notice["evidence_ids"]]
+    assert evidence["url"] == NODE_RELEASE_INDEX_URL
+    assert evidence["source_type"] == "official_release_index"
+    assert result["summary"].endswith(
+        " nodejs.org publishes no official build of runtime:node 15.14.0 for the stated "
+        "platform, os darwin and cpu arm64."
+    )
+
+
+@pytest.mark.parametrize(
+    ("version", "environment"),
+    [
+        ("22.17.0", {"os": "darwin", "cpu": "arm64"}),
+        ("15.14.0", {"os": "darwin", "cpu": "x64"}),
+        ("15.14.0", {"cpu": "arm64"}),
+        ("15.14.0", None),
+    ],
+)
+def test_a_node_release_with_a_build_for_the_stated_platform_gets_no_notice(
+    version: str, environment: dict[str, str] | None
+) -> None:
+    result = _check(
+        build_service(_node_builds_fetcher()),
+        ("npm", "left-pad", "1.3.0", None, environment),
+        ("runtime", "node", version),
+    )
+
+    assert "runtime_no_build_for_environment" not in {
+        n["code"] for n in result["notices"]
+    }
+
+
+def test_a_node_index_without_files_gives_no_build_notice() -> None:
+    """The shared fixture's index lists no files: that is no statement about builds."""
+    fetcher = FakeFetcher(
+        payloads={
+            npm_url("left-pad", "1.3.0"): npm_manifest(
+                "left-pad", "1.3.0", engines={"node": ">=4.0.0 <23.0.0"}
+            )
+        }
+    )
+    result = _check(
+        build_service(fetcher),
+        ("npm", "left-pad", "1.3.0", None, {"os": "freebsd"}),
+        ("runtime", "node", "22.17.0"),
+    )
+
+    assert "runtime_no_build_for_environment" not in {
+        n["code"] for n in result["notices"]
+    }
+
+
 def test_context_says_npm_refuses_a_release_on_the_stated_platform() -> None:
     """fsevents 2.3.3 lists os darwin; on a stated Linux npm stops with EBADPLATFORM."""
     service = build_service(_fsevents_fetcher())

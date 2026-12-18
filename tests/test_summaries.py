@@ -159,6 +159,8 @@ EXPECTED_TEMPLATES: tuple[str, ...] = (
     " The stated platform, {stated}, is not one of them.",
     " {declaring} installs only on {platforms}, so npm refuses it on the stated "
     "platform, {stated}.",
+    " nodejs.org publishes no official build of {declared_about} for the stated "
+    "platform, {stated}.",
     " {target} has been yanked from PyPI; pip installs it only when that exact version "
     "is pinned.",
     " {target} is marked deprecated by its publisher, and npm warns when installing it.",

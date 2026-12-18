@@ -111,6 +111,7 @@ type NoticeCode = Literal[
     "platform_excludes_environment",
     "subject_platform_excludes_environment",
     "counterpart_platform_excludes_environment",
+    "runtime_no_build_for_environment",
     "engines_node_mismatch",
     "engines_node_undeclared",
     "subject_package_not_found",
@@ -166,6 +167,7 @@ NOTICE_CODES: Final[tuple[NoticeCode, ...]] = (
     "platform_excludes_environment",
     "subject_platform_excludes_environment",
     "counterpart_platform_excludes_environment",
+    "runtime_no_build_for_environment",
     "engines_node_mismatch",
     "engines_node_undeclared",
     "subject_package_not_found",
@@ -240,6 +242,10 @@ NOTICE_DETAILS: Final[dict[NoticeCode, str]] = {
     "platform_excludes_environment": _PLATFORM,
     "subject_platform_excludes_environment": _PLATFORM,
     "counterpart_platform_excludes_environment": _PLATFORM,
+    "runtime_no_build_for_environment": (
+        "the platforms nodejs.org publishes an official build of the Node.js release "
+        "for, as 'linux-arm64, linux-x64, osx-x64, win-x64'"
+    ),
     "counterpart_dev_dependency": (
         "the range the declaring release gives the other one in devDependencies, verbatim"
     ),

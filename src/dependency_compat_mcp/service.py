@@ -122,6 +122,7 @@ from dependency_compat_mcp.domain.evaluate import (
     evaluate,
     release_state_notices,
 )
+from dependency_compat_mcp.domain.node_builds import NodeBuilds
 from dependency_compat_mcp.domain.relations import (
     ResolvedRelation,
     UnsupportedRelation,
@@ -194,6 +195,8 @@ class _Collected:
     deprecated: DeprecatedInfo | None = None
     # When the support schedule behind `eol` was read, for a runtime side that read one.
     eol_as_of: datetime | None = None
+    # The official builds a Node.js release index lists for this release, if any.
+    builds: NodeBuilds | None = None
 
 
 @dataclass(slots=True)
@@ -414,7 +417,11 @@ class CompatibilityService:
             # as for the latest-release pointer; the decision itself cannot move.
             verdict = self._evaluate(relation, declaring_side, declared_side)
         verdict, note_evidence = annotate(
-            verdict, relation, declaring_side.document, declared_side.document
+            verdict,
+            relation,
+            declaring_side.document,
+            declared_side.document,
+            runtime_builds=declared_side.builds,
         )
         return self._check_result(
             relation,
@@ -1548,8 +1555,9 @@ def _runtime_collected(
     if lifecycle is not None:
         checks.append(lifecycle_check(target, lifecycle, role=role))
 
+    builds: NodeBuilds | None = None
     match release:
-        case RuntimeReleaseFound(released_at=released_at):
+        case RuntimeReleaseFound(released_at=released_at, builds=builds):
             released, found = released_at, True
         case RuntimeReleaseAbsent() | RuntimeReleaseUnavailable():
             released, found = None, False
@@ -1566,6 +1574,7 @@ def _runtime_collected(
         eol_as_of=(
             lifecycle.retrieved_at if isinstance(lifecycle, RuntimeLifecycle) else None
         ),
+        builds=builds,
     )
 
 
