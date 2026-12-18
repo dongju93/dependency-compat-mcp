@@ -188,6 +188,9 @@ EXPECTED_TEMPLATES: tuple[str, ...] = (
     "A required source for {target} could not be read, "
     "so no compatibility context was collected.",
     "No compatibility context was found for {target}.",
+    " Its npm manifest lists no dependencies, peerDependencies, optionalDependencies or "
+    "engines.node range.",
+    " Its PyPI metadata lists no Requires-Python and no Requires-Dist.",
     " PyPI's metadata for {declaring} records no dependency list, so a requirement on "
     "{declared_about} is not ruled out.",
     " PyPI's metadata for {target} records no dependency list, so its package "

@@ -403,6 +403,15 @@ _CONTEXT_LOOKUP_FAILED: Final = (
     "so no compatibility context was collected."
 )
 _CONTEXT_EVIDENCE_NOT_FOUND: Final = "No compatibility context was found for {target}."
+# Appended to the context `evidence_not_found` when the release's metadata was read and
+# simply declares nothing: "nothing was found" alone reads as "nothing could be read".
+_CONTEXT_NPM_DECLARES_NOTHING: Final = (
+    " Its npm manifest lists no dependencies, peerDependencies, optionalDependencies or "
+    "engines.node range."
+)
+_CONTEXT_PYPI_DECLARES_NOTHING: Final = (
+    " Its PyPI metadata lists no Requires-Python and no Requires-Dist."
+)
 # Appended when PyPI's JSON gives `requires_dist: null`. Many older releases that do have
 # dependencies read this way, so without the sentence "no source was found" reads as "it
 # depends on nothing" - the one conclusion the evidence does not support.
@@ -526,6 +535,8 @@ TEMPLATES: Final[tuple[str, ...]] = (
     _CONTEXT_RELEASE_NOT_FOUND,
     _CONTEXT_LOOKUP_FAILED,
     _CONTEXT_EVIDENCE_NOT_FOUND,
+    _CONTEXT_NPM_DECLARES_NOTHING,
+    _CONTEXT_PYPI_DECLARES_NOTHING,
     _DEPENDENCIES_UNRECORDED,
     _CONTEXT_DEPENDENCIES_UNRECORDED,
     _CONTEXT_WHEELS,
@@ -1296,6 +1307,26 @@ def _render_cpython_versions(detail: str) -> str:
     return f"{listed}, plus {open_ended}" if listed else open_ended
 
 
+def _declares_nothing_sentence(outcome: ContextOutcome, target: Target) -> str:
+    """Name the fields that came back empty, so "nothing found" is not "nothing read".
+
+    Left out where PyPI recorded no dependency list: that limitation's own sentence says
+    the requirements are missing, which is the opposite of "it declares none".
+    """
+    if any(
+        limitation.code == "dependency_metadata_unrecorded"
+        for limitation in outcome.limitations
+    ):
+        return ""
+    match namespace_of(target):
+        case "npm":
+            return _CONTEXT_NPM_DECLARES_NOTHING
+        case "pypi":
+            return _CONTEXT_PYPI_DECLARES_NOTHING
+        case _:
+            return ""
+
+
 def _context_summary(
     outcome: ContextOutcome, target: Target, *, sources: Iterable[SourceCheck]
 ) -> str:
@@ -1330,9 +1361,10 @@ def _context_summary(
                         target=rendered
                     ) + _failed_source_sentences(sources)
                 case "evidence_not_found":
-                    template = _CONTEXT_EVIDENCE_NOT_FOUND
+                    return _CONTEXT_EVIDENCE_NOT_FOUND.format(
+                        target=rendered
+                    ) + _declares_nothing_sentence(outcome, target)
                 case never:
                     assert_never(never)
-            return template.format(target=rendered)
         case _:
             assert_never(outcome)
