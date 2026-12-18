@@ -196,6 +196,22 @@ def npm_url(name: str, version: str) -> str:
     return f"https://registry.npmjs.org/{encoded_name}/{version}"
 
 
+def npm_packument_url(name: str) -> str:
+    return f"https://registry.npmjs.org/{name.replace('/', '%2F')}"
+
+
+def npm_packument(name: str, published: Mapping[str, str]) -> dict[str, Any]:
+    """The part of ``https://registry.npmjs.org/{name}`` we read: its ``time`` map."""
+    return {
+        "name": name,
+        "time": {
+            "created": "2010-01-01T00:00:00.000Z",
+            "modified": "2026-01-01T00:00:00.000Z",
+            **published,
+        },
+    }
+
+
 def build_service(
     fetcher: FakeFetcher,
     *,

@@ -78,6 +78,7 @@ type SourceType = Literal[
 type SourceId = Literal[
     "pypi_json",
     "npm_registry",
+    "npm_publish_time",
     "python_release_index",
     "python_release_cycle",
     "node_release_index",
@@ -93,6 +94,7 @@ _ROLE_ORDER: Final[dict[str, int]] = {"declaring": 0, "declared_about": 1}
 SOURCE_IDS: Final[tuple[SourceId, ...]] = (
     "pypi_json",
     "npm_registry",
+    "npm_publish_time",
     "python_release_index",
     "python_release_cycle",
     "node_release_index",

@@ -7,6 +7,7 @@ caller-visible outcome - verdict, reason, direction, limitations - not as an int
 """
 
 import asyncio
+from collections.abc import Mapping
 from typing import Any, override
 
 import pytest
@@ -23,6 +24,8 @@ from tests.conftest import (
     FakeFetcher,
     build_service,
     npm_manifest,
+    npm_packument,
+    npm_packument_url,
     npm_url,
     pypi_release,
     pypi_url,
@@ -1434,8 +1437,9 @@ def test_the_two_runtime_documents_are_reported_as_separate_rows() -> None:
     """One row each: merged, the caller could not tell which document failed."""
     fetcher = FakeFetcher(
         payloads={
+            # Closed, so no publication date is needed and only these three are read.
             npm_url("react", "19.1.1"): npm_manifest(
-                "react", "19.1.1", engines={"node": ">=18"}
+                "react", "19.1.1", engines={"node": ">=18 <23"}
             )
         }
     )
@@ -1616,3 +1620,193 @@ def test_a_stalled_release_index_is_still_a_required_failure() -> None:
         "pypi_json",
         "python_release_index",
     ]
+
+
+# --------------------------------------------------------------------------------------
+# npm publication dates, read from the packument only when release order decides
+# --------------------------------------------------------------------------------------
+
+
+def _open_engines_fetcher(
+    published: Mapping[str, str] | None, **extra: object
+) -> FakeFetcher:
+    payloads: dict[str, object] = {
+        npm_url("react", "19.1.1"): npm_manifest(
+            "react", "19.1.1", engines={"node": ">=18"}
+        ),
+        **extra,
+    }
+    if published is not None:
+        payloads[npm_packument_url("react")] = npm_packument("react", published)
+    return FakeFetcher(payloads=payloads)
+
+
+def test_open_engines_is_supported_for_a_runtime_that_predates_the_release() -> None:
+    """Node 22.17.0 (2025-06-24) existed when react 19.1.1 shipped, and was not EOL."""
+    fetcher = _open_engines_fetcher({"19.1.1": "2025-07-28T17:00:00.000Z"})
+    result = _check(
+        build_service(fetcher),
+        ("npm", "react", "19.1.1"),
+        ("runtime", "node", "22.17.0"),
+    )
+
+    assert result["verdict"] == "supported"
+    row = _row(result, "npm_publish_time")
+    assert row["outcome"] == "ok"
+    assert row["required"] is False
+    assert row["role"] == "declaring"
+    assert result["limitations"] == []
+
+
+def test_open_engines_stays_open_for_a_runtime_newer_than_the_release() -> None:
+    fetcher = _open_engines_fetcher({"19.1.1": "2024-12-05T00:00:00.000Z"})
+    result = _check(
+        build_service(fetcher),
+        ("npm", "react", "19.1.1"),
+        ("runtime", "node", "22.17.0"),
+    )
+
+    assert result["verdict"] == "unknown"
+    assert _kinds(result) == ["open_upper_bound"]
+
+
+def test_open_engines_with_a_dead_runtime_line_is_a_stale_floor() -> None:
+    """Node 18 reached end of life on 2025-04-30, before this release shipped."""
+    fetcher = _open_engines_fetcher({"19.1.1": "2025-07-28T17:00:00.000Z"})
+    result = _check(
+        build_service(fetcher),
+        ("npm", "react", "19.1.1"),
+        ("runtime", "node", "18.0.0"),
+    )
+
+    assert result["verdict"] == "unknown"
+    assert _kinds(result) == ["stale_lower_bound"]
+
+
+@pytest.mark.parametrize(
+    ("published", "failures", "detail"),
+    [
+        pytest.param(None, {}, "not_found", id="no-packument"),
+        pytest.param(
+            None,
+            {npm_packument_url("react"): "response_too_large"},
+            "response_too_large",
+            id="too-large",
+        ),
+        pytest.param({"19.0.0": "2024-12-05T00:00:00.000Z"}, {}, "version_missing"),
+    ],
+)
+def test_an_unreadable_publication_date_leaves_release_order_unavailable(
+    published: Mapping[str, str] | None, failures: dict[str, str], detail: str
+) -> None:
+    fetcher = _open_engines_fetcher(published)
+    fetcher = FakeFetcher(payloads=fetcher.payloads, failures=failures)
+    result = _check(
+        build_service(fetcher),
+        ("npm", "react", "19.1.1"),
+        ("runtime", "node", "22.17.0"),
+    )
+
+    assert result["verdict"] == "unknown"
+    assert result["reason"] == "insufficient_evidence"
+    assert _kinds(result) == ["release_order_unavailable"]
+    row = _row(result, "npm_publish_time")
+    assert (row["outcome"], row["required"], row["detail"]) == ("failed", False, detail)
+    assert {"code": "source_unavailable"} in result["limitations"]
+
+
+def test_the_packument_is_not_read_when_release_order_cannot_matter() -> None:
+    fetcher = FakeFetcher(
+        payloads={
+            npm_url("react", "19.1.1"): npm_manifest(
+                "react", "19.1.1", engines={"node": ">=18 <23"}
+            ),
+            npm_packument_url("react"): npm_packument(
+                "react", {"19.1.1": "2025-07-28T17:00:00.000Z"}
+            ),
+        }
+    )
+    result = _check(
+        build_service(fetcher),
+        ("npm", "react", "19.1.1"),
+        ("runtime", "node", "22.17.0"),
+    )
+
+    assert result["verdict"] == "supported"
+    assert npm_packument_url("react") not in fetcher.calls
+
+
+def test_both_npm_sides_are_dated_for_an_open_dependency_range() -> None:
+    fetcher = FakeFetcher(
+        payloads={
+            npm_url("react-dom", "19.1.1"): npm_manifest(
+                "react-dom", "19.1.1", peer_dependencies={"react": ">=18.0.0"}
+            ),
+            npm_url("react", "18.3.1"): npm_manifest("react", "18.3.1"),
+            npm_packument_url("react-dom"): npm_packument(
+                "react-dom", {"19.1.1": "2025-07-28T17:00:00.000Z"}
+            ),
+            npm_packument_url("react"): npm_packument(
+                "react", {"18.3.1": "2024-04-26T16:42:00.000Z"}
+            ),
+        }
+    )
+    result = _check(
+        build_service(fetcher),
+        ("npm", "react-dom", "19.1.1"),
+        ("npm", "react", "18.3.1"),
+    )
+
+    assert result["verdict"] == "supported"
+    rows = [c for c in result["sources_checked"] if c["source"] == "npm_publish_time"]
+    assert sorted(row["role"] for row in rows) == ["declared_about", "declaring"]
+
+
+def test_publication_dates_share_one_packument_per_package() -> None:
+    fetcher = _open_engines_fetcher({"19.1.1": "2025-07-28T17:00:00.000Z"})
+    service = build_service(fetcher)
+
+    async def scenario() -> list[str]:
+        results = await asyncio.gather(
+            *(
+                service.check_compatibility(
+                    parse_target("npm", "react", "19.1.1"),
+                    parse_target("runtime", "node", version),
+                )
+                for version in ("22.17.0", "20.0.0", "22.17.0")
+            )
+        )
+        await service.check_compatibility(
+            parse_target("npm", "react", "19.1.1"),
+            parse_target("runtime", "node", "20.0.0"),
+        )
+        return [result.model_dump(mode="json")["verdict"] for result in results]
+
+    assert asyncio.run(scenario()) == ["supported"] * 3
+    assert fetcher.calls.count(npm_packument_url("react")) == 1
+
+
+def test_a_spent_budget_reports_the_publication_date_as_timed_out() -> None:
+    class SlowPackument(FakeFetcher):
+        @override
+        async def get_json(self, url: str) -> HttpResult:
+            if url == npm_packument_url("react"):
+                await asyncio.sleep(10)
+            return await super().get_json(url)
+
+    base = _open_engines_fetcher({"19.1.1": "2025-07-28T17:00:00.000Z"})
+    fetcher = SlowPackument(payloads=base.payloads)
+    result = _check(
+        build_service(fetcher, request_budget_seconds=0.2),
+        ("npm", "react", "19.1.1"),
+        ("runtime", "node", "22.17.0"),
+    )
+
+    assert result["verdict"] == "unknown"
+    assert _kinds(result) == ["release_order_unavailable"]
+    row = _row(result, "npm_publish_time")
+    assert (row["outcome"], row["required"], row["detail"]) == (
+        "failed",
+        False,
+        "timeout",
+    )

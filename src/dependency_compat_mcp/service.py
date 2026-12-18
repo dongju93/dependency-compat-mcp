@@ -24,11 +24,16 @@ the MCP layer:
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Final, assert_never
 
-from dependency_compat_mcp.adapters.npm import NpmAdapter
+from dependency_compat_mcp.adapters.npm import (
+    NpmAdapter,
+    PublishTimes,
+    PublishTimesFailed,
+    PublishTimesLookup,
+)
 from dependency_compat_mcp.adapters.protocol import (
     LookupFailed,
     ReleaseDocument,
@@ -87,10 +92,12 @@ from dependency_compat_mcp.domain.context import (
     RuntimeEol,
     build_context,
 )
+from dependency_compat_mcp.domain.diagnostics import cause_kind
 from dependency_compat_mcp.domain.errors import InvariantViolation
 from dependency_compat_mcp.domain.evaluate import (
     EvaluationInput,
     Unknown,
+    Verdict,
     evaluate,
     release_state_notices,
 )
@@ -204,6 +211,11 @@ class CompatibilityService:
     _lifecycle_flights: SingleFlight[SourceId, RuntimeLifecycleLookup] = field(
         init=False, repr=False
     )
+    # npm publication instants, keyed by package name: one packument answers every version.
+    _publish_time_cache: TtlCache[str, PublishTimes] = field(init=False, repr=False)
+    _publish_time_flights: SingleFlight[str, PublishTimesLookup] = field(
+        init=False, repr=False
+    )
 
     def __post_init__(self) -> None:
         if self.request_budget_seconds <= 0:
@@ -218,6 +230,8 @@ class CompatibilityService:
         self._release_flights = SingleFlight()
         self._index_flights = SingleFlight()
         self._lifecycle_flights = SingleFlight()
+        self._publish_time_cache = TtlCache(ttl_seconds=self.cache_ttl_seconds)
+        self._publish_time_flights = SingleFlight()
 
     # ----------------------------------------------------------------------------------
     # check_compatibility
@@ -267,17 +281,28 @@ class CompatibilityService:
     async def _check_resolved(
         self, relation: ResolvedRelation
     ) -> CheckCompatibilityResult:
+        deadline = asyncio.get_running_loop().time() + self.request_budget_seconds
         declaring_side, declared_side = await self._collect_both(
             relation.declaring, relation.declared_about
         )
+        verdict = self._evaluate(relation, declaring_side, declared_side)
+        if _waits_on_release_order(verdict):
+            # Only now is the packument worth its size: the verdict is decided except for
+            # which release came first, and an npm side is the one missing its date.
+            declaring_side, declared_side = await self._add_publish_times(
+                relation, declaring_side, declared_side, deadline
+            )
+            verdict = self._evaluate(relation, declaring_side, declared_side)
+        return self._check_result(relation, declaring_side, declared_side, verdict)
 
-        declared_about_id = TargetId.of(relation.declared_about)
-        claims: tuple[Claim, ...] = ()
-        evidence: list[Evidence] = []
-        if declaring_side.document is not None:
-            claims = select_claims(declaring_side.document, declared_about_id)
-            evidence.extend(declaring_side.document.evidence)
+    def _evaluate(
+        self,
+        relation: ResolvedRelation,
+        declaring_side: _Collected,
+        declared_side: _Collected,
+    ) -> Verdict:
 
+        claims = _selected_claims(relation, declaring_side)
         checks = (*declaring_side.checks, *declared_side.checks)
 
         facts = ReleaseFacts(
@@ -293,7 +318,7 @@ class CompatibilityService:
                 or declaring_side.document.dependencies_recorded
             ),
         )
-        verdict = evaluate(
+        return evaluate(
             EvaluationInput(
                 relation=relation,
                 claims=claims,
@@ -303,6 +328,21 @@ class CompatibilityService:
                 declared_about_release_found=declared_side.found,
             )
         )
+
+    def _check_result(
+        self,
+        relation: ResolvedRelation,
+        declaring_side: _Collected,
+        declared_side: _Collected,
+        verdict: Verdict,
+    ) -> CheckCompatibilityResult:
+        claims = _selected_claims(relation, declaring_side)
+        evidence: list[Evidence] = (
+            list(declaring_side.document.evidence)
+            if declaring_side.document is not None
+            else []
+        )
+        checks = (*declaring_side.checks, *declared_side.checks)
         referenced: set[EvidenceId] = {claim_evidence_id(claim) for claim in claims}
         return build_check_result(
             subject=relation.subject,
@@ -313,6 +353,87 @@ class CompatibilityService:
             evidence=evidence,
             referenced_evidence_ids=referenced,
             sources=checks,
+        )
+
+    async def _add_publish_times(
+        self,
+        relation: ResolvedRelation,
+        declaring_side: _Collected,
+        declared_side: _Collected,
+        deadline: float,
+    ) -> tuple[_Collected, _Collected]:
+        """Give each found npm side without a date its publication instant, if it can be read.
+
+        The lookup is optional: the verdict was already settled except for release order,
+        so a packument that cannot be read - too large, a failure, the budget spent - leaves
+        that order unavailable and is reported as a non-required row, never as
+        ``lookup_failed``. It runs inside what is left of the call's budget, not a new one.
+        """
+        sides: tuple[tuple[_Collected, Target, LookupRole], ...] = (
+            (declaring_side, relation.declaring, "declaring"),
+            (declared_side, relation.declared_about, "declared_about"),
+        )
+        tasks: list[asyncio.Task[_Collected]] = []
+        try:
+            async with asyncio.timeout_at(deadline):
+                async with asyncio.TaskGroup() as group:
+                    tasks = [
+                        group.create_task(self._with_publish_time(side, target, role))
+                        for side, target, role in sides
+                    ]
+        except TimeoutError:
+            pass
+        # The tasks are created before the block first yields, so even a deadline that
+        # has already passed finds one task per side here, cancelled.
+        settled = [
+            task.result()
+            if task.done() and not task.cancelled()
+            else _publish_time_failed(side, target, role, "timeout")
+            for task, (side, target, role) in zip(tasks, sides, strict=True)
+        ]
+        return settled[0], settled[1]
+
+    async def _with_publish_time(
+        self, side: _Collected, target: Target, role: LookupRole
+    ) -> _Collected:
+        if not _wants_publish_time(side, target) or not isinstance(target, NpmTarget):
+            return side
+        name = str(target.name)
+        times = self._publish_time_cache.get(name)
+        if times is None:
+
+            async def fetch_and_store() -> PublishTimesLookup:
+                fetched = await self.npm.fetch_publish_times(target.name)
+                if isinstance(fetched, PublishTimes):
+                    self._publish_time_cache.set(name, fetched)
+                return fetched
+
+            lookup = await self._publish_time_flights.run(name, fetch_and_store)
+            match lookup:
+                case PublishTimesFailed(detail=detail):
+                    return _publish_time_failed(side, target, role, detail)
+                case PublishTimes():
+                    times = lookup
+                case _:
+                    assert_never(lookup)
+        released_at = times.at(str(target.version))
+        if released_at is None:
+            # The packument was read but holds no instant for this version; nothing
+            # orders it, and saying so is a narrower coverage, not a missing release.
+            return _publish_time_failed(side, target, role, "version_missing")
+        return replace(
+            side,
+            released_at=released_at,
+            checks=(
+                *side.checks,
+                SourceCheck(
+                    source=self.npm.publish_time_source_id,
+                    target=target,
+                    role=role,
+                    outcome="ok",
+                    required=False,
+                ),
+            ),
         )
 
     # ----------------------------------------------------------------------------------
@@ -729,6 +850,46 @@ class CompatibilityService:
         """
         if self.fetcher is not None:
             await self.fetcher.aclose()
+
+
+def _selected_claims(
+    relation: ResolvedRelation, declaring_side: _Collected
+) -> tuple[Claim, ...]:
+    if declaring_side.document is None:
+        return ()
+    return select_claims(declaring_side.document, TargetId.of(relation.declared_about))
+
+
+def _waits_on_release_order(verdict: Verdict) -> bool:
+    """Is this verdict open only for want of a publication date?"""
+    return isinstance(verdict, Unknown) and any(
+        cause_kind(cause) == "release_order_unavailable" for cause in verdict.causes
+    )
+
+
+def _wants_publish_time(side: _Collected, target: Target) -> bool:
+    return isinstance(target, NpmTarget) and side.found and side.released_at is None
+
+
+def _publish_time_failed(
+    side: _Collected, target: Target, role: LookupRole, detail: str
+) -> _Collected:
+    if not _wants_publish_time(side, target):
+        return side
+    return replace(
+        side,
+        checks=(
+            *side.checks,
+            SourceCheck(
+                source="npm_publish_time",
+                target=target,
+                role=role,
+                outcome="failed",
+                required=False,
+                detail=detail,
+            ),
+        ),
+    )
 
 
 def _runtime_collected(
