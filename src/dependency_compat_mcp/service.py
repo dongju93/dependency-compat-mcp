@@ -29,6 +29,8 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Final, Literal, assert_never
 
+from packaging.version import Version
+
 from dependency_compat_mcp.adapters.npm import (
     NpmAdapter,
     PublishTimes,
@@ -41,6 +43,9 @@ from dependency_compat_mcp.adapters.protocol import (
     CoreMetadataFailed,
     CoreMetadataLookup,
     CoreMetadataRef,
+    IndexFiles,
+    IndexFilesFailed,
+    IndexFilesLookup,
     LatestRelease,
     LatestReleaseFailed,
     LatestReleaseLookup,
@@ -82,7 +87,7 @@ from dependency_compat_mcp.contracts.outputs import (
     CheckCompatibilityResult,
     GetCompatibilityContextResult,
 )
-from dependency_compat_mcp.domain import versions
+from dependency_compat_mcp.domain import versions, wheels
 from dependency_compat_mcp.domain.claims import (
     Claim,
     CompatibilityStatement,
@@ -292,9 +297,9 @@ class CompatibilityService:
     _project_status_flights: SingleFlight[str, ProjectStatusLookup] = field(
         init=False, repr=False
     )
-    # PyPI upload dates by version, keyed by project name; read for open ranges only.
-    _release_time_cache: TtlCache[str, PublishTimes] = field(init=False, repr=False)
-    _release_time_flights: SingleFlight[str, PublishTimesLookup] = field(
+    # PyPI's simple-index file lists, keyed by project name; read only when asked for.
+    _index_files_cache: TtlCache[str, IndexFiles] = field(init=False, repr=False)
+    _index_files_flights: SingleFlight[str, IndexFilesLookup] = field(
         init=False, repr=False
     )
     # Documents re-read because they lacked a release, keyed like their own caches.
@@ -333,10 +338,10 @@ class CompatibilityService:
             ttl_seconds=self.cache_ttl_seconds, clock=self.clock
         )
         self._project_status_flights = SingleFlight()
-        self._release_time_cache = TtlCache(
+        self._index_files_cache = TtlCache(
             ttl_seconds=self.cache_ttl_seconds, clock=self.clock
         )
-        self._release_time_flights = SingleFlight()
+        self._index_files_flights = SingleFlight()
         self._rechecked = TtlCache(ttl_seconds=self._absence_ttl(), clock=self.clock)
 
     def _absence_ttl(self) -> float:
@@ -544,13 +549,16 @@ class CompatibilityService:
         admitted, declaring_side, declared_side = await self._newest_admitted(
             relation, verdict, declaring_side, declared_side, declared_status, deadline
         )
+        picked, declaring_side = await self._pip_pick(
+            relation, verdict, declaring_side, deadline
+        )
         if (declaring_side.checks, declared_side.checks) != checks_before:
             # Re-derived so a failed packument row is reported as a coverage limitation;
             # the decision itself cannot move.
             verdict = self._evaluate(relation, declaring_side, declared_side)
         verdict = replace(
             verdict,
-            notices=sorted_notices((*verdict.notices, *missing, *admitted)),
+            notices=sorted_notices((*verdict.notices, *missing, *admitted, *picked)),
         )
         verdict, note_evidence = annotate(
             verdict,
@@ -977,10 +985,14 @@ class CompatibilityService:
                 )
                 if open_range and published_by is not None and published:
                     # The index's version list carries no dates; its file list does.
-                    times, declared_side = await self._recorded_release_times(
-                        declared_side, target, deadline
+                    files, declared_side = await self._recorded_index_files(
+                        declared_side, target, "declared_about", deadline
                     )
-                    released_at = times.by_version if times is not None else None
+                    released_at = (
+                        wheels.earliest_uploads(files.files)
+                        if files is not None
+                        else None
+                    )
             case NpmTarget():
                 times, declared_side = await self._recorded_publish_times(
                     declared_side, target, "declared_about", deadline
@@ -1122,45 +1134,87 @@ class CompatibilityService:
             )
         return (times if isinstance(times, PublishTimes) else None), side
 
-    async def _recorded_release_times(
-        self, side: _Collected, target: PyPITarget, deadline: float
-    ) -> tuple[PublishTimes | None, _Collected]:
-        """PyPI's upload dates for ``target``'s project, with their row added to ``side``.
+    async def _recorded_index_files(
+        self, side: _Collected, target: PyPITarget, role: LookupRole, deadline: float
+    ) -> tuple[IndexFiles | None, _Collected]:
+        """PyPI's file list for ``target``'s project, with its row added once to ``side``.
 
-        Read only when an open range has to be settled by release order: the file list
-        grows with every upload, so no other answer pays for it.
+        Read only when an answer needs what no other document holds - upload dates for
+        an open range, or the files pip would choose from - because the list grows with
+        every upload.
         """
         name = str(target.name)
-        times: PublishTimesLookup | None = self._release_time_cache.get(name)
-        if times is None:
+        files: IndexFilesLookup | None = self._index_files_cache.get(name)
+        if files is None:
 
-            async def fetch_and_store() -> PublishTimesLookup:
-                fetched = await self.pypi.fetch_release_times(target.name)
-                if isinstance(fetched, PublishTimes):
-                    self._release_time_cache.set(name, fetched)
+            async def fetch_and_store() -> IndexFilesLookup:
+                fetched = await self.pypi.fetch_index_files(target.name)
+                if isinstance(fetched, IndexFiles):
+                    self._index_files_cache.set(name, fetched)
                 return fetched
 
             try:
                 async with asyncio.timeout_at(deadline):
-                    times = await self._release_time_flights.run(name, fetch_and_store)
+                    files = await self._index_files_flights.run(name, fetch_and_store)
             except TimeoutError:
-                times = PublishTimesFailed(detail="timeout")
-        read = isinstance(times, PublishTimes)
-        side = replace(
-            side,
-            checks=(
-                *side.checks,
-                SourceCheck(
-                    source=self.pypi.release_time_source_id,
-                    target=_release_of(target),
-                    role="declared_about",
-                    outcome="ok" if read else "failed",
-                    required=False,
-                    detail=None if isinstance(times, PublishTimes) else times.detail,
+                files = IndexFilesFailed(detail="timeout")
+        release = _release_of(target)
+        if not any(
+            check.source == self.pypi.index_files_source_id and check.target == release
+            for check in side.checks
+        ):
+            side = replace(
+                side,
+                checks=(
+                    *side.checks,
+                    SourceCheck(
+                        source=self.pypi.index_files_source_id,
+                        target=release,
+                        role=role,
+                        outcome="ok" if isinstance(files, IndexFiles) else "failed",
+                        required=False,
+                        detail=None if isinstance(files, IndexFiles) else files.detail,
+                    ),
                 ),
-            ),
+            )
+        return (files if isinstance(files, IndexFiles) else None), side
+
+    async def _pip_pick(
+        self,
+        relation: ResolvedRelation,
+        verdict: Verdict,
+        side: _Collected,
+        deadline: float,
+    ) -> tuple[tuple[Notice, ...], _Collected]:
+        """Name the release an unpinned ``pip install`` would take on the rejected Python.
+
+        When a release's Requires-Python excludes the runtime, the summary already says
+        pip falls back to another release. Which one is a fact of the index now: the
+        newest final release with an unyanked file whose ``requires-python`` admits the
+        interpreter and that installs there, on the platform the caller stated if any.
+        The file list is read for it, as an optional row on the declaring side.
+        """
+        declaring, runtime = relation.declaring, relation.declared_about
+        if not (
+            isinstance(verdict, Unsupported)
+            and isinstance(declaring, PyPITarget)
+            and isinstance(runtime, PythonRuntimeTarget)
+        ):
+            return (), side
+        files, side = await self._recorded_index_files(
+            side, declaring, "declaring", deadline
         )
-        return (times if isinstance(times, PublishTimes) else None), side
+        if files is None:
+            return (), side
+        environment = dict(declaring.environment or ())
+        picked = wheels.pip_pick(
+            files.files,
+            runtime.version.parsed,
+            wheels.stated_platform(environment) if environment else None,
+        )
+        if picked is None or Version(picked) == declaring.version.parsed:
+            return (), side
+        return (Notice(code="pip_picks_release", detail=picked),), side
 
     async def _newest_in_line(
         self, target: PyPITarget | NpmTarget, deadline: float

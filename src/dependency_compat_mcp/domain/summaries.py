@@ -416,6 +416,8 @@ _PIP_SKIPS_RELEASE: Final = (
     "newest whose Requires-Python admits it and that has a file installable there, if "
     "any."
 )
+# Appended after `_PIP_SKIPS_RELEASE` when the index names the release pip falls back to.
+_PIP_PICKS_RELEASE: Final = " On PyPI's index now, that is {package} {picked}."
 # Appended to `evidence_not_found` when the npm release has no engines.node: the manifest
 # was read, and the absence itself decides what npm does.
 _ENGINES_NODE_UNDECLARED: Final = (
@@ -608,6 +610,7 @@ TEMPLATES: Final[tuple[str, ...]] = (
     _PEER_CONFLICT,
     _RESOLUTION_CONFLICT,
     _PIP_SKIPS_RELEASE,
+    _PIP_PICKS_RELEASE,
     _ENGINES_NODE_UNDECLARED,
     _RELEASE_NOT_FOUND,
     _DECLARING_NOT_FOUND,
@@ -1207,6 +1210,12 @@ def _resolved_summary(
             package=name_of(relation.declaring),
             declared_about=declared_about,
         )
+        for notice in verdict.notices:
+            if notice.code == "pip_picks_release" and notice.detail:
+                summary += _PIP_PICKS_RELEASE.format(
+                    package=f"pypi:{name_of(relation.declaring)}",
+                    picked=notice.detail,
+                )
     if isinstance(verdict, Unknown) and verdict.reason == "lookup_failed":
         summary += _failed_source_sentences(sources)
     if isinstance(verdict, Unknown) and any(

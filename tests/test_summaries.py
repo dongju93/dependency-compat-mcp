@@ -102,6 +102,7 @@ EXPECTED_TEMPLATES: tuple[str, ...] = (
     "matching distribution, and an unpinned one picks another {package} release: the "
     "newest whose Requires-Python admits it and that has a file installable there, if "
     "any.",
+    " On PyPI's index now, that is {package} {picked}.",
     " {declaring} declares no engines.node range, so npm checks no Node.js version "
     "when installing it; its publisher states nothing about which versions it runs on.",
     "No release was found for {declaring} or {declared_about}, "
@@ -1119,6 +1120,7 @@ def _template_skeletons() -> set[str]:
                 index="python.org",
                 ranges="Requires-Python >=3.7 in 2.31.0, >=3.8 in 2.32.3",
                 changes="dropped chardet",
+                picked="2.1.3",
             )
         )
         for template in TEMPLATES

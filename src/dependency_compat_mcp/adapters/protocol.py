@@ -33,7 +33,7 @@ from dependency_compat_mcp.domain.targets import (
     Target,
     TargetId,
 )
-from dependency_compat_mcp.domain.wheels import WheelTag
+from dependency_compat_mcp.domain.wheels import IndexFile, WheelTag
 
 __all__ = [
     "AliasedDependency",
@@ -43,6 +43,9 @@ __all__ = [
     "CoreMetadataLookup",
     "CoreMetadataRef",
     "DevDependency",
+    "IndexFiles",
+    "IndexFilesFailed",
+    "IndexFilesLookup",
     "LatestRelease",
     "LatestReleaseFailed",
     "LatestReleaseLookup",
@@ -345,6 +348,23 @@ class PublishTimesFailed:
 
 
 type PublishTimesLookup = PublishTimes | PublishTimesFailed
+
+
+@dataclass(frozen=True, slots=True)
+class IndexFiles:
+    """Every file the JSON simple index lists for a project, as the index states it."""
+
+    files: tuple[IndexFile, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class IndexFilesFailed:
+    """The file list could not be read. ``detail`` is a stable code."""
+
+    detail: str
+
+
+type IndexFilesLookup = IndexFiles | IndexFilesFailed
 
 
 class RegistryAdapter(Protocol):

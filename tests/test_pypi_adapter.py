@@ -23,13 +23,13 @@ from dependency_compat_mcp.adapters.protocol import (
     CoreMetadata,
     CoreMetadataFailed,
     CoreMetadataRef,
+    IndexFiles,
+    IndexFilesFailed,
     LatestRelease,
     LatestReleaseFailed,
     LookupFailed,
     ProjectStatus,
     ProjectStatusFailed,
-    PublishTimes,
-    PublishTimesFailed,
     ReleaseDocument,
     ReleaseNotFound,
     evidence_index,
@@ -39,10 +39,10 @@ from dependency_compat_mcp.adapters.pypi import (
     PROJECT_KEYS,
     PyPIAdapter,
     parse_core_metadata,
+    parse_index_files,
     parse_latest,
     parse_project_status,
     parse_release,
-    parse_release_times,
     with_core_metadata,
 )
 from dependency_compat_mcp.domain.claims import (
@@ -59,7 +59,7 @@ from dependency_compat_mcp.domain.targets import (
     TargetId,
     parse_target,
 )
-from dependency_compat_mcp.domain.wheels import WheelTag
+from dependency_compat_mcp.domain.wheels import IndexFile, WheelTag
 from dependency_compat_mcp.infra.http import (
     HttpBytesOk,
     HttpBytesResult,
@@ -717,33 +717,67 @@ def test_an_unread_simple_index_page_states_no_status(
 
 
 # --------------------------------------------------------------------------------------
-# Release dates from the simple index's file list
+# Files listed by the simple index
 # --------------------------------------------------------------------------------------
 
 
-def _file(filename: str, uploaded: object) -> dict[str, object]:
-    return {"filename": filename, "upload-time": uploaded}
+def _file(filename: str, uploaded: object, **extra: object) -> dict[str, object]:
+    return {"filename": filename, "upload-time": uploaded, **extra}
 
 
-def test_each_version_is_dated_by_its_first_upload() -> None:
-    times = parse_release_times(
+def test_each_listed_file_keeps_its_version_upload_and_constraints() -> None:
+    files = parse_index_files(
         SAMPLE_NAME,
         {
             "name": "Sample_Project",
             "files": [
-                _file("sample_project-1.0-py3-none-any.whl", "2024-03-01T00:00:00Z"),
-                _file("sample-project-1.0.tar.gz", "2024-02-01T00:00:00Z"),
-                _file("sample_project-2.0.0-py3-none-any.whl", "2025-01-01T00:00:00Z"),
+                _file(
+                    "sample_project-1.0-cp312-cp312-manylinux_2_17_x86_64.whl",
+                    "2024-03-01T00:00:00Z",
+                    **{"requires-python": ">=3.9", "yanked": False},
+                ),
+                _file(
+                    "sample-project-1.0.tar.gz",
+                    "2024-02-01T00:00:00Z",
+                    **{"requires-python": "", "yanked": "broken build"},
+                ),
             ],
         },
     )
 
-    assert times == PublishTimes(
-        by_version={
-            "1.0": datetime(2024, 2, 1, tzinfo=UTC),
-            "2.0.0": datetime(2025, 1, 1, tzinfo=UTC),
-        }
+    assert files == IndexFiles(
+        files=(
+            IndexFile(
+                version="1.0",
+                uploaded=datetime(2024, 3, 1, tzinfo=UTC),
+                requires_python=">=3.9",
+                yanked=False,
+                tags=(WheelTag("cp312", "cp312", "manylinux_2_17_x86_64"),),
+            ),
+            IndexFile(
+                version="1.0",
+                uploaded=datetime(2024, 2, 1, tzinfo=UTC),
+                requires_python=None,
+                yanked=True,
+                tags=None,
+            ),
+        )
     )
+
+
+@pytest.mark.parametrize("uploaded", ["yesterday", None])
+def test_a_file_without_a_readable_upload_time_is_kept_undated(
+    uploaded: object,
+) -> None:
+    files = parse_index_files(
+        SAMPLE_NAME,
+        {
+            "name": "sample-project",
+            "files": [_file("sample-project-1.0.tar.gz", uploaded)],
+        },
+    )
+    assert isinstance(files, IndexFiles)
+    assert [(f.version, f.uploaded) for f in files.files] == [("1.0", None)]
 
 
 @pytest.mark.parametrize(
@@ -755,19 +789,15 @@ def test_each_version_is_dated_by_its_first_upload() -> None:
         pytest.param(
             _file("other-1.0.tar.gz", "2020-01-01T00:00:00Z"), id="other-project"
         ),
-        pytest.param(_file("sample-project-1.0.tar.gz", "yesterday"), id="bad-time"),
-        pytest.param(_file("sample-project-1.0.tar.gz", None), id="no-time"),
         pytest.param({"upload-time": "2020-01-01T00:00:00Z"}, id="no-name"),
         pytest.param("sample-project-1.0.tar.gz", id="not-an-object"),
     ],
 )
-def test_a_file_that_names_no_version_of_the_project_dates_nothing(
+def test_a_file_that_names_no_version_of_the_project_is_left_out(
     entry: object,
 ) -> None:
-    times = parse_release_times(
-        SAMPLE_NAME, {"name": "sample-project", "files": [entry]}
-    )
-    assert times == PublishTimes(by_version={})
+    files = parse_index_files(SAMPLE_NAME, {"name": "sample-project", "files": [entry]})
+    assert files == IndexFiles(files=())
 
 
 @pytest.mark.parametrize(
@@ -779,17 +809,17 @@ def test_a_file_that_names_no_version_of_the_project_dates_nothing(
         pytest.param({"files": []}, id="no-name"),
     ],
 )
-def test_an_unreadable_file_list_dates_nothing(payload: object) -> None:
-    assert parse_release_times(SAMPLE_NAME, payload) == PublishTimesFailed(
+def test_an_unreadable_file_list_lists_nothing(payload: object) -> None:
+    assert parse_index_files(SAMPLE_NAME, payload) == IndexFilesFailed(
         detail="invalid_document"
     )
 
 
-def test_the_release_dates_are_read_from_the_trimmed_simple_index_page() -> None:
+def test_the_files_are_read_from_the_trimmed_simple_index_page() -> None:
     fetcher = ok({"name": "sample-project", "files": []})
-    times = run(PyPIAdapter(fetcher).fetch_release_times(SAMPLE_NAME))
+    files = run(PyPIAdapter(fetcher).fetch_index_files(SAMPLE_NAME))
 
-    assert times == PublishTimes(by_version={})
+    assert files == IndexFiles(files=())
     assert fetcher.requested == [STATUS_URL]
     assert fetcher.kept == [frozenset({"name", "files"})]
 
@@ -801,9 +831,9 @@ def test_the_release_dates_are_read_from_the_trimmed_simple_index_page() -> None
         (HttpFailed(url=STATUS_URL, detail="response_too_large"), "response_too_large"),
     ],
 )
-def test_an_unread_file_list_dates_nothing(result: HttpResult, detail: str) -> None:
-    times = run(PyPIAdapter(FakeFetcher(result)).fetch_release_times(SAMPLE_NAME))
-    assert times == PublishTimesFailed(detail=detail)
+def test_an_unread_file_list_lists_nothing(result: HttpResult, detail: str) -> None:
+    files = run(PyPIAdapter(FakeFetcher(result)).fetch_index_files(SAMPLE_NAME))
+    assert files == IndexFilesFailed(detail=detail)
 
 
 # --------------------------------------------------------------------------------------

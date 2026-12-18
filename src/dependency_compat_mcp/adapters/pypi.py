@@ -63,6 +63,9 @@ from dependency_compat_mcp.adapters.protocol import (
     CoreMetadataFailed,
     CoreMetadataLookup,
     CoreMetadataRef,
+    IndexFiles,
+    IndexFilesFailed,
+    IndexFilesLookup,
     LatestRelease,
     LatestReleaseFailed,
     LatestReleaseLookup,
@@ -70,9 +73,6 @@ from dependency_compat_mcp.adapters.protocol import (
     ProjectStatus,
     ProjectStatusFailed,
     ProjectStatusLookup,
-    PublishTimes,
-    PublishTimesFailed,
-    PublishTimesLookup,
     ReleaseDocument,
     ReleaseLookup,
     ReleaseNotFound,
@@ -100,7 +100,11 @@ from dependency_compat_mcp.domain.targets import (
     TargetId,
     parse_pypi_name,
 )
-from dependency_compat_mcp.domain.wheels import WheelTag, parse_wheel_filename
+from dependency_compat_mcp.domain.wheels import (
+    IndexFile,
+    WheelTag,
+    parse_wheel_filename,
+)
 from dependency_compat_mcp.infra.http import (
     BytesFetcher,
     HttpBytesOk,
@@ -115,7 +119,7 @@ __all__ = [
     "FILES_HOST",
     "PYPI_HOST",
     "PyPIAdapter",
-    "parse_release_times",
+    "parse_index_files",
     "with_core_metadata",
 ]
 
@@ -149,7 +153,7 @@ class PyPIAdapter:
     latest_source_id: SourceId = "pypi_latest"
     core_metadata_source_id: SourceId = "pypi_core_metadata"
     project_status_source_id: SourceId = "pypi_project_status"
-    release_time_source_id: SourceId = "pypi_release_time"
+    index_files_source_id: SourceId = "pypi_index_files"
 
     __slots__ = ("_fetcher", "_files")
 
@@ -237,24 +241,24 @@ class PyPIAdapter:
             case _:  # pragma: no cover - exhaustive over HttpResult
                 assert_never(result)
 
-    async def fetch_release_times(self, name: CanonicalName) -> PublishTimesLookup:
-        """Date every version of ``name`` by the first upload of its files.
+    async def fetch_index_files(self, name: CanonicalName) -> IndexFilesLookup:
+        """Read every file the JSON simple index lists for ``name``.
 
-        The JSON simple index lists each file with its PEP 700 ``upload-time``, and the
-        file name says which version it belongs to. Only ``name`` and ``files`` are kept,
-        under the trimmed-read ceiling; a project whose file list alone passes the
-        per-value limit leaves its releases undated. A 404 is a failure, as for the
-        project status read from the same page.
+        Each file carries its PEP 700 ``upload-time`` and its ``requires-python``, and the
+        file name says which version it belongs to and where a wheel installs. Only
+        ``name`` and ``files`` are kept, under the trimmed-read ceiling; a project whose
+        file list alone passes the per-value limit is not read. A 404 is a failure, as for
+        the project status read from the same page.
         """
         url = project_status_url(name)
         result = await self._fetcher.get_json(url, keep=_FILE_KEYS)
         match result:
             case HttpNotFound():
-                return PublishTimesFailed(detail="not_found")
+                return IndexFilesFailed(detail="not_found")
             case HttpFailed(detail=detail):
-                return PublishTimesFailed(detail=detail)
+                return IndexFilesFailed(detail=detail)
             case HttpOk(payload=payload):
-                return parse_release_times(name, payload)
+                return parse_index_files(name, payload)
             case _:  # pragma: no cover - exhaustive over HttpResult
                 assert_never(result)
 
@@ -316,38 +320,55 @@ def parse_project_status(
     )
 
 
-def parse_release_times(name: CanonicalName, payload: object) -> PublishTimesLookup:
-    """Each version's earliest file upload on a simple-index page for ``name``. Pure.
+def parse_index_files(name: CanonicalName, payload: object) -> IndexFilesLookup:
+    """The wheels and sdists a simple-index page for ``name`` lists. Pure.
 
-    The page must name the project that was asked for, so another project's dates are
+    The page must name the project that was asked for, so another project's files are
     never lent to this one. A file's version comes from its wheel or sdist name, which
     must name the same project; any other file - an egg, an installer, a name that does
-    not parse - dates nothing, and neither does a file without a readable
-    ``upload-time``. Keys are normalised versions (``str(Version(...))``).
+    not parse - is left out. A file without a readable ``upload-time`` is kept undated,
+    and a ``yanked`` value other than ``false`` marks it yanked (PEP 592: it is either
+    ``true`` or the reason).
     """
     if not isinstance(payload, dict):
-        return PublishTimesFailed(detail="invalid_document")
+        return IndexFilesFailed(detail="invalid_document")
     raw_name = payload.get("name")
-    files = payload.get("files")
-    if not isinstance(raw_name, str) or not isinstance(files, list):
-        return PublishTimesFailed(detail="invalid_document")
+    entries = payload.get("files")
+    if not isinstance(raw_name, str) or not isinstance(entries, list):
+        return IndexFilesFailed(detail="invalid_document")
     try:
         if parse_pypi_name(raw_name) != name:
-            return PublishTimesFailed(detail="invalid_document")
+            return IndexFilesFailed(detail="invalid_document")
     except InputError:
-        return PublishTimesFailed(detail="invalid_document")
-    by_version: dict[str, datetime] = {}
-    for entry in files:
+        return IndexFilesFailed(detail="invalid_document")
+    files: list[IndexFile] = []
+    for entry in entries:
         if not isinstance(entry, dict):
             continue
-        moment = _parse_timestamp(entry.get("upload-time"))
-        version = _file_version(entry.get("filename"), str(name))
-        if moment is None or version is None:
+        filename = entry.get("filename")
+        version = _file_version(filename, str(name))
+        if version is None or not isinstance(filename, str):
             continue
-        earliest = by_version.get(version)
-        if earliest is None or moment < earliest:
-            by_version[version] = moment
-    return PublishTimes(by_version=by_version)
+        requires_python = entry.get("requires-python")
+        yanked = entry.get("yanked")
+        files.append(
+            IndexFile(
+                version=version,
+                uploaded=_parse_timestamp(entry.get("upload-time")),
+                requires_python=(
+                    requires_python
+                    if isinstance(requires_python, str) and requires_python
+                    else None
+                ),
+                yanked=yanked is not None and yanked is not False,
+                tags=(
+                    parse_wheel_filename(filename)
+                    if filename.endswith(".whl")
+                    else None
+                ),
+            )
+        )
+    return IndexFiles(files=tuple(files))
 
 
 def _file_version(filename: object, project: str) -> str | None:

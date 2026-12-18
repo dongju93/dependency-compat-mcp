@@ -534,6 +534,113 @@ def test_an_excluded_runtime_gets_no_wheel_notice() -> None:
     )
 
 
+def test_an_excluded_runtime_names_the_release_pip_takes_instead() -> None:
+    def listed(filename: str, requires_python: str) -> dict[str, object]:
+        return {
+            "filename": filename,
+            "upload-time": "2024-02-05T00:00:00Z",
+            "requires-python": requires_python,
+        }
+
+    fetcher = FakeFetcher(
+        payloads={
+            pypi_url("numpy", "1.26.4"): pypi_release(
+                "numpy",
+                "1.26.4",
+                requires_python=">=3.9,<3.13",
+                files=_NUMPY_1_26_FILES,
+            ),
+            _status_url("numpy"): {
+                "name": "numpy",
+                "versions": ["1.26.4", "2.1.3", "2.2.0"],
+                "files": [
+                    listed("numpy-1.26.4-cp312-cp312-win_amd64.whl", ">=3.9,<3.13"),
+                    listed("numpy-2.1.3-cp313-cp313-win_amd64.whl", ">=3.10"),
+                    listed("numpy-2.2.0-cp313-cp313-win_amd64.whl", ">=3.10"),
+                    {
+                        "filename": "numpy-2.2.0.tar.gz",
+                        "upload-time": "2024-12-08T00:00:00Z",
+                        "requires-python": ">=3.10",
+                        "yanked": True,
+                    },
+                ],
+            },
+        }
+    )
+    result = _check(
+        build_service(fetcher),
+        ("pypi", "numpy", "1.26.4"),
+        ("runtime", "python", "3.13.0"),
+    )
+
+    assert result["verdict"] == "unsupported"
+    assert [(n["code"], n["detail"]) for n in result["notices"]] == [
+        ("pip_skips_release", None),
+        ("pip_picks_release", "2.2.0"),
+        ("newest_admitted", "3.12.0"),
+    ]
+    assert (
+        "if any. On PyPI's index now, that is pypi:numpy 2.2.0. The newest"
+        in (result["summary"])
+    )
+    row = _row(result, "pypi_index_files")
+    assert (row["role"], row["outcome"], row["required"]) == ("declaring", "ok", False)
+    assert result["limitations"] == []
+
+
+def test_a_platform_without_a_wheel_moves_the_pick_back() -> None:
+    fetcher = FakeFetcher(
+        payloads={
+            pypi_url("numpy", "1.26.4"): pypi_release(
+                "numpy",
+                "1.26.4",
+                requires_python=">=3.9,<3.13",
+                files=_NUMPY_1_26_FILES,
+            ),
+            _status_url("numpy"): {
+                "name": "numpy",
+                "files": [
+                    {
+                        "filename": "numpy-2.1.3-cp313-cp313-manylinux_2_17_x86_64.whl",
+                        "requires-python": ">=3.10",
+                    },
+                    {
+                        "filename": "numpy-2.2.0-cp313-cp313-win_amd64.whl",
+                        "requires-python": ">=3.10",
+                    },
+                ],
+            },
+        }
+    )
+    result = _check(
+        build_service(fetcher),
+        ("pypi", "numpy", "1.26.4", None, {"sys_platform": "linux"}),
+        ("runtime", "python", "3.13.0"),
+    )
+
+    notice = next(n for n in result["notices"] if n["code"] == "pip_picks_release")
+    assert notice["detail"] == "2.1.3"
+
+
+def test_an_unread_file_list_names_no_pick() -> None:
+    fetcher = FakeFetcher(
+        payloads={
+            pypi_url("numpy", "1.26.4"): pypi_release(
+                "numpy", "1.26.4", requires_python=">=3.9,<3.13"
+            ),
+        },
+        failures={_status_url("numpy"): "response_too_large"},
+    )
+    result = _check(
+        build_service(fetcher),
+        ("pypi", "numpy", "1.26.4"),
+        ("runtime", "python", "3.13.0"),
+    )
+
+    assert "pip_picks_release" not in [n["code"] for n in result["notices"]]
+    assert _row(result, "pypi_index_files")["outcome"] == "failed"
+
+
 def test_the_pip_fallback_is_noted_with_the_runtime_given_first() -> None:
     """The note follows the relation, not the argument order."""
     fetcher = FakeFetcher(
@@ -586,7 +693,7 @@ def test_a_rejected_release_names_the_newest_the_closed_range_admits() -> None:
         "3.8.1."
     )
     # A closed range settles it without dates, so the file list is not read.
-    assert all(c["source"] != "pypi_release_time" for c in result["sources_checked"])
+    assert all(c["source"] != "pypi_index_files" for c in result["sources_checked"])
 
 
 def _asgiref_fetcher(**candidates: dict[str, object]) -> FakeFetcher:
@@ -769,7 +876,7 @@ def test_an_open_pypi_range_counts_releases_uploaded_before_the_declaring_one() 
         "role": "declared_about",
         "outcome": "ok",
         "required": False,
-    }.items() <= _row(result, "pypi_release_time").items()
+    }.items() <= _row(result, "pypi_index_files").items()
 
 
 def test_an_open_range_names_no_release_it_cannot_date() -> None:
@@ -782,7 +889,7 @@ def test_an_open_range_names_no_release_it_cannot_date() -> None:
 
     assert result["verdict"] == "unsupported"
     assert all(n["code"] != "newest_admitted" for n in result["notices"])
-    row = _row(result, "pypi_release_time")
+    row = _row(result, "pypi_index_files")
     assert (row["outcome"], row["detail"]) == ("failed", "invalid_document")
 
 

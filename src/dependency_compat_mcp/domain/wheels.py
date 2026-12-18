@@ -16,17 +16,24 @@ wheel counted as fitting, so a gap is never claimed on a guess.
 """
 
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Final
 
+from packaging.specifiers import InvalidSpecifier, SpecifierSet
+from packaging.version import InvalidVersion, Version
+
 __all__ = [
+    "IndexFile",
     "StatedPlatform",
     "WheelCoverage",
     "WheelTag",
     "cpython_coverage",
+    "earliest_uploads",
     "fits_cpython",
     "parse_wheel_filename",
+    "pip_pick",
     "stated_platform",
 ]
 
@@ -252,3 +259,75 @@ def _fits(tag: WheelTag, major: int, minor: int) -> bool:
         f"cp{major}{minor}",
         f"cp{major}{minor}m",
     }
+
+
+@dataclass(frozen=True, slots=True)
+class IndexFile:
+    """One file the JSON simple index lists for a project (PEP 691, PEP 700).
+
+    ``version`` is the normalised version its wheel or sdist name carries. ``tags`` is
+    ``None`` for a source distribution, which pip can try to build anywhere.
+    ``requires_python`` is the file's ``requires-python`` verbatim, ``None`` when absent.
+    """
+
+    version: str
+    uploaded: datetime | None
+    requires_python: str | None
+    yanked: bool
+    tags: tuple[WheelTag, ...] | None
+
+
+def earliest_uploads(files: Iterable[IndexFile]) -> Mapping[str, datetime]:
+    """Each version's first upload: when the release itself appeared on the index."""
+    earliest: dict[str, datetime] = {}
+    for file in files:
+        if file.uploaded is None:
+            continue
+        seen = earliest.get(file.version)
+        if seen is None or file.uploaded < seen:
+            earliest[file.version] = file.uploaded
+    return earliest
+
+
+def pip_pick(
+    files: Iterable[IndexFile],
+    python: Version,
+    platform: StatedPlatform | None = None,
+) -> str | None:
+    """The release ``pip install <project>`` picks on CPython ``python``, or ``None``.
+
+    pip's order: the newest final release with a file that is not yanked, whose
+    ``requires-python`` admits the interpreter, and that it can install there - a source
+    distribution, or a wheel :func:`fits_cpython` accepts on ``platform`` (any platform
+    when it is ``None``). A ``requires-python`` pip could not read rules its file out, so a
+    release is never named on a reading this module did not make. Pre-releases are left
+    out, as pip leaves them out while any final release qualifies.
+    """
+    # pip checks Requires-Python against ``sys.version_info[:3]``, so 3.14.0rc1 counts
+    # as 3.14.0 there.
+    interpreter = Version(".".join(str(part) for part in (*python.release, 0, 0)[:3]))
+    best: Version | None = None
+    for file in files:
+        if file.yanked:
+            continue
+        try:
+            version = Version(file.version)
+        except InvalidVersion:
+            continue
+        if version.is_prerelease or (best is not None and version <= best):
+            continue
+        if file.requires_python:
+            try:
+                admitted = SpecifierSet(file.requires_python).contains(
+                    interpreter, prereleases=True
+                )
+            except InvalidSpecifier:
+                continue
+            if not admitted:
+                continue
+        if file.tags is not None and not fits_cpython(
+            file.tags, python.major, python.minor, platform
+        ):
+            continue
+        best = version
+    return None if best is None else str(best)

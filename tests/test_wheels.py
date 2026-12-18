@@ -1,14 +1,20 @@
 """Wheel tags: which CPython versions a release's built files can be installed on."""
 
+from datetime import UTC, datetime
+
 import pytest
+from packaging.version import Version
 
 from dependency_compat_mcp.domain.wheels import (
+    IndexFile,
     StatedPlatform,
     WheelCoverage,
     WheelTag,
     cpython_coverage,
+    earliest_uploads,
     fits_cpython,
     parse_wheel_filename,
+    pip_pick,
     stated_platform,
 )
 
@@ -217,3 +223,91 @@ def test_fits_cpython_narrows_to_the_stated_platform() -> None:
     assert fits_cpython(tags, 3, 12) is True
     assert fits_cpython(tags, 3, 12, _platform(sys_platform="linux")) is True
     assert fits_cpython(tags, 3, 12, _platform(sys_platform="darwin")) is False
+
+
+# --------------------------------------------------------------------------------------
+# What an unpinned pip install takes from the index's file list
+# --------------------------------------------------------------------------------------
+
+
+def _index_file(
+    version: str,
+    *,
+    requires_python: str | None = None,
+    wheel: str | None = None,
+    yanked: bool = False,
+    uploaded: datetime | None = None,
+) -> IndexFile:
+    tags = parse_wheel_filename(f"pkg-{version}-{wheel}.whl") if wheel else None
+    return IndexFile(
+        version=version,
+        uploaded=uploaded,
+        requires_python=requires_python,
+        yanked=yanked,
+        tags=tags,
+    )
+
+
+def test_pip_takes_the_newest_release_with_a_wheel_for_the_interpreter() -> None:
+    files = [
+        _index_file("1.26.4", requires_python=">=3.9", wheel="cp312-cp312-win_amd64"),
+        _index_file("2.1.3", requires_python=">=3.10", wheel="cp313-cp313-win_amd64"),
+        _index_file("2.2.0", requires_python=">=3.10", wheel="cp312-cp312-win_amd64"),
+    ]
+    assert pip_pick(files, Version("3.13.0")) == "2.1.3"
+
+
+def test_an_sdist_whose_requires_python_admits_the_interpreter_is_installable() -> None:
+    files = [
+        _index_file("1.0", wheel="cp312-cp312-win_amd64"),
+        _index_file("1.1", requires_python=">=3.8"),
+    ]
+    assert pip_pick(files, Version("3.13.0")) == "1.1"
+
+
+@pytest.mark.parametrize(
+    "newest",
+    [
+        pytest.param(_index_file("2.0", yanked=True), id="yanked"),
+        pytest.param(_index_file("2.0", requires_python="<3.13"), id="excluded"),
+        pytest.param(_index_file("2.0", requires_python="not a spec"), id="unreadable"),
+        pytest.param(_index_file("2.0rc1"), id="prerelease"),
+        pytest.param(
+            _index_file("2.0", wheel="cp313-cp313t-win_amd64"), id="free-threaded"
+        ),
+    ],
+)
+def test_pip_passes_over_a_file_it_would_not_take(newest: IndexFile) -> None:
+    assert pip_pick([_index_file("1.0"), newest], Version("3.13.0")) == "1.0"
+
+
+def test_a_stated_platform_rules_out_wheels_built_for_another() -> None:
+    files = [
+        _index_file("1.0", wheel="cp313-cp313-manylinux_2_17_x86_64"),
+        _index_file("2.0", wheel="cp313-cp313-win_amd64"),
+    ]
+    linux = stated_platform({"sys_platform": "linux"})
+    assert pip_pick(files, Version("3.13.0")) == "2.0"
+    assert pip_pick(files, Version("3.13.0"), linux) == "1.0"
+
+
+def test_nothing_is_picked_when_no_file_qualifies() -> None:
+    assert (
+        pip_pick([_index_file("1.0", requires_python="<3")], Version("3.13.0")) is None
+    )
+
+
+def test_each_version_is_dated_by_its_first_upload() -> None:
+    first = datetime(2024, 2, 1, tzinfo=UTC)
+    files = [
+        _index_file("1.0", uploaded=datetime(2024, 3, 1, tzinfo=UTC)),
+        _index_file("1.0", uploaded=first),
+        _index_file("2.0"),
+    ]
+    assert earliest_uploads(files) == {"1.0": first}
+
+
+def test_a_prerelease_interpreter_is_matched_as_its_numeric_release() -> None:
+    """pip compares Requires-Python with ``sys.version_info[:3]``."""
+    files = [_index_file("1.0"), _index_file("2.0", requires_python=">=3.14")]
+    assert pip_pick(files, Version("3.14.0rc1")) == "2.0"
