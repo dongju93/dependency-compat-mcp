@@ -417,6 +417,7 @@ class CompatibilityService:
         verdict = _note_runtime_lookalike(verdict, relation)
         verdict = _note_same_package(verdict, relation)
         verdict = _note_engines_node_mismatch(verdict, relation, declaring_side)
+        verdict = _note_engines_node_undeclared(verdict, relation, declaring_side)
         verdict, wheel_evidence = _note_wheel_coverage(
             verdict, relation, declaring_side
         )
@@ -1784,6 +1785,38 @@ def _note_engines_node_mismatch(
     if not outside:
         return verdict
     notice = Notice(code="engines_node_mismatch", evidence_ids=outside)
+    return replace(verdict, notices=sorted_notices((*verdict.notices, notice)))
+
+
+def _note_engines_node_undeclared(
+    verdict: Verdict,
+    relation: ResolvedRelation,
+    declaring_side: _Collected,
+) -> Verdict:
+    """Say what npm does when the release declares no ``engines.node`` at all.
+
+    vue 3.5.13 has no ``engines`` field, so nothing relates it to any Node.js and the
+    answer is ``evidence_not_found``. That alone reads as "nothing could be read", when
+    the manifest was read and simply states no range: npm runs no Node.js version check
+    for such a release (``engines.npm`` is checked on its own and is not this), and the
+    publisher has said nothing about where it runs. The
+    notice carries no evidence id, because the point is the absence of a declaration.
+    """
+    document = declaring_side.document
+    if (
+        document is None
+        or not isinstance(verdict, Unknown)
+        or verdict.reason != "evidence_not_found"
+        or not isinstance(relation.declaring, NpmTarget)
+        or not isinstance(relation.declared_about, NodeRuntimeTarget)
+        or any(
+            isinstance(claim, CompatibilityStatement | InstallationGate)
+            and claim.declared_about == _NODE_RUNTIME
+            for claim in document.claims
+        )
+    ):
+        return verdict
+    notice = Notice(code="engines_node_undeclared")
     return replace(verdict, notices=sorted_notices((*verdict.notices, notice)))
 
 

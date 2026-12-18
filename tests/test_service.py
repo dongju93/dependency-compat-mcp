@@ -2673,6 +2673,52 @@ def test_a_prerelease_node_gets_no_engines_mismatch_notice() -> None:
     assert "EBADENGINE" not in result["summary"]
 
 
+@pytest.mark.parametrize("engines", [None, {"npm": ">=8"}])
+def test_a_release_without_engines_node_says_npm_installs_it_anywhere(
+    engines: dict[str, str] | None,
+) -> None:
+    """vue 3.5.13 declares no engines.node: the manifest was read and states no range."""
+    fetcher = FakeFetcher(
+        payloads={
+            npm_url("vue", "3.5.13"): npm_manifest("vue", "3.5.13", engines=engines)
+        }
+    )
+    result = _check(
+        build_service(fetcher),
+        ("npm", "vue", "3.5.13"),
+        ("runtime", "node", "22.17.0"),
+    )
+
+    assert result["verdict"] == "unknown"
+    assert result["reason"] == "evidence_not_found"
+    (notice,) = result["notices"]
+    assert notice["code"] == "engines_node_undeclared"
+    assert notice["evidence_ids"] == []
+    assert result["summary"] == (
+        "No source relating npm:vue 3.5.13 to runtime:node 22.17.0 was found. "
+        "npm:vue 3.5.13 declares no engines.node range, so npm checks no Node.js "
+        "version when installing it; its publisher states nothing about which versions "
+        "it runs on."
+    )
+
+
+def test_a_release_with_engines_node_gets_no_undeclared_notice() -> None:
+    fetcher = FakeFetcher(
+        payloads={
+            npm_url("lint", "9.0.0"): npm_manifest(
+                "lint", "9.0.0", engines={"node": ">=18"}
+            )
+        }
+    )
+    result = _check(
+        build_service(fetcher),
+        ("npm", "lint", "9.0.0"),
+        ("runtime", "node", "16.0.0"),
+    )
+
+    assert all(n["code"] != "engines_node_undeclared" for n in result["notices"])
+
+
 def test_a_closed_branch_of_a_dependency_union_is_supported() -> None:
     fetcher = FakeFetcher(
         payloads={
