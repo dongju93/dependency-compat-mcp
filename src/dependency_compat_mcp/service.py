@@ -398,6 +398,7 @@ class CompatibilityService:
         )
         verdict = _note_prerelease_exclusion(verdict, relation, declaring_side)
         verdict = _note_nested_copy(verdict, relation, declaring_side)
+        verdict, platform_evidence = _note_platform_restriction(verdict, declared_side)
         return self._check_result(
             relation,
             declaring_side,
@@ -411,6 +412,7 @@ class CompatibilityService:
                 *alias_evidence,
                 *peer_evidence,
                 *bundled_evidence,
+                *platform_evidence,
             ),
         )
 
@@ -1544,6 +1546,31 @@ def _note_bundled_copy(
     return (
         replace(verdict, notices=sorted_notices((*verdict.notices, notice))),
         evidence,
+    )
+
+
+def _note_platform_restriction(
+    verdict: Verdict, declared_side: _Collected
+) -> tuple[Verdict, tuple[Evidence, ...]]:
+    """Say so when the release the verdict is about installs on some platforms only.
+
+    esbuild 0.24.0 requires ``@esbuild/linux-x64`` at ``0.24.0`` as an optional
+    dependency, and the verdict says the version fits. It does not say that npm installs
+    that package on Linux x64 alone, refusing it elsewhere or skipping it when optional,
+    which the package's own ``os`` and ``cpu`` fields state. The verdict stands.
+    """
+    document = declared_side.document
+    if document is None or document.platform is None:
+        return verdict, ()
+    platform = document.platform
+    notice = Notice(
+        code="counterpart_platform_restricted",
+        evidence_ids=(platform.evidence.id,),
+        detail=platform.render(),
+    )
+    return (
+        replace(verdict, notices=sorted_notices((*verdict.notices, notice))),
+        (platform.evidence,),
     )
 
 

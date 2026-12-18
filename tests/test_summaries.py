@@ -120,6 +120,8 @@ EXPECTED_TEMPLATES: tuple[str, ...] = (
     "it no range in peerDependencies, so npm checks no version of it.",
     " {declaring} ships its own copy of {package} (bundleDependencies), so npm uses that "
     "copy rather than installing a {package} release from the registry.",
+    " {declared_about} installs only on {platforms}; npm refuses it on other platforms, "
+    "and skips it when it is an optional dependency.",
     " {target} has been yanked from PyPI; pip installs it only when that exact version "
     "is pinned.",
     " {target} is marked deprecated by its publisher, and npm warns when installing it.",
