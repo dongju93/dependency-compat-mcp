@@ -39,6 +39,7 @@ from dependency_compat_mcp.domain.diagnostics import (
     LimitationCode,
     NoticeCode,
     OtherUnprovenKind,
+    RangeReading,
 )
 from dependency_compat_mcp.domain.relations import Direction, RuleName
 from dependency_compat_mcp.domain.targets import Namespace, VersionScheme
@@ -240,6 +241,11 @@ class ConditionalClaimOut(_Out):
     # declaration is not a reason the verdict stayed open, so it cannot be named here.
     condition: MarkerGuardOut
     evidence_ids: Annotated[tuple[str, ...], Field(min_length=1)]
+    # How the declaration's own range reads the counterpart where the condition holds:
+    # `admits`, `admits_without_upper_bound` or `excludes`. Not a verdict for that
+    # environment - an open range there would still need the release-order reading - and
+    # null when the range cannot be compared or several ranges share the marker.
+    range_reading: RangeReading | None = None
 
 
 class UnprovenClaimOut(_Out):

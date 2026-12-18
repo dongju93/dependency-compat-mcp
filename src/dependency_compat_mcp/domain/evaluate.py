@@ -52,6 +52,7 @@ from dependency_compat_mcp.domain.diagnostics import (
     Limitation,
     LimitationCode,
     Notice,
+    RangeReading,
     UnprovenClaim,
     UnprovenKind,
     guard_of,
@@ -289,7 +290,11 @@ def _claim_evidence_id(claim: Claim) -> EvidenceId:
 
 
 def _conditional_cause(
-    condition: MarkerCondition, evidence_id: EvidenceId
+    condition: MarkerCondition,
+    evidence_id: EvidenceId,
+    *,
+    range_reading: RangeReading | None,
+    range_expression: str,
 ) -> DecisionCause:
     """Wrap an undecidable marker as the cause it is.
 
@@ -302,7 +307,12 @@ def _conditional_cause(
         raise InvariantViolation(
             f"a decided marker reached the conditional branch: {condition.expression!r}"
         )
-    return ConditionalClaim(condition=guard, evidence_ids=(evidence_id,))
+    return ConditionalClaim(
+        condition=guard,
+        evidence_ids=(evidence_id,),
+        range_reading=range_reading,
+        range_expression=range_expression if range_reading is not None else None,
+    )
 
 
 def _classify_gate(gate: InstallationGate, version: ExactVersion) -> _Outcome:
@@ -322,6 +332,13 @@ def _classify_gate(gate: InstallationGate, version: ExactVersion) -> _Outcome:
             and admitted_under_ceiling(gate.expression, gate.scheme, version)
             is not True
         )
+        reading: RangeReading | None
+        if admitted is None or gate.not_a_range:
+            reading = None
+        elif not admitted:
+            reading = "excludes"
+        else:
+            reading = "admits_without_upper_bound" if inert else "admits"
         match condition.decidability:
             case "always_false":
                 return _DoesNotApply()
@@ -332,7 +349,12 @@ def _classify_gate(gate: InstallationGate, version: ExactVersion) -> _Outcome:
                     bucket="indeterminate",
                     evidence_id=gate.evidence_id,
                     limitation="marker_guarded_claim",
-                    cause=_conditional_cause(condition, gate.evidence_id),
+                    cause=_conditional_cause(
+                        condition,
+                        gate.evidence_id,
+                        range_reading=reading,
+                        range_expression=gate.expression,
+                    ),
                     blocks_support=blocks_support,
                     inert=inert,
                 )
@@ -341,7 +363,12 @@ def _classify_gate(gate: InstallationGate, version: ExactVersion) -> _Outcome:
                     bucket="indeterminate",
                     evidence_id=gate.evidence_id,
                     limitation="extra_guarded_claim",
-                    cause=_conditional_cause(condition, gate.evidence_id),
+                    cause=_conditional_cause(
+                        condition,
+                        gate.evidence_id,
+                        range_reading=reading,
+                        range_expression=gate.expression,
+                    ),
                     blocks_support=blocks_support,
                     inert=inert,
                 )

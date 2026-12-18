@@ -16,7 +16,7 @@ the verbatim marker, rather than a bare code the caller has to re-interpret.
 """
 
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Final, Literal, assert_never
 
 from dependency_compat_mcp.domain.claims import EvidenceId, MarkerCondition
@@ -37,6 +37,7 @@ __all__ = [
     "Notice",
     "NoticeCode",
     "OtherUnprovenKind",
+    "RangeReading",
     "UnprovenClaim",
     "UnprovenKind",
     "cause_evidence_ids",
@@ -188,6 +189,8 @@ type OtherUnprovenKind = Literal[
 
 type UnprovenKind = Literal["open_upper_bound"] | OtherUnprovenKind
 
+type RangeReading = Literal["admits", "admits_without_upper_bound", "excludes"]
+
 type CauseKind = Literal["conditional_claim"] | UnprovenKind
 
 # Priority order, most actionable to the caller first, and the tie-break that makes the
@@ -234,11 +237,21 @@ class ClaimGuard:
 
 @dataclass(frozen=True, slots=True)
 class ConditionalClaim:
-    """A claim that neither applies nor drops out until an environment is supplied."""
+    """A claim that neither applies nor drops out until an environment is supplied.
+
+    ``range_reading`` is how the claim's own range reads the counterpart release in an
+    environment where the condition holds, by the installer's rules: ``admits``, admits
+    but has no upper bound, or ``excludes``. It is not a verdict for that environment -
+    an open range still needs the release-order reading an unconditional one gets - and it
+    is ``None`` when the range cannot be compared, or when several claims under the same
+    marker read differently. ``range_expression`` is that range, for the summary only.
+    """
 
     condition: ClaimGuard
     evidence_ids: tuple[EvidenceId, ...]
     kind: Literal["conditional_claim"] = "conditional_claim"
+    range_reading: RangeReading | None = None
+    range_expression: str | None = None
 
     def __post_init__(self) -> None:
         _require_evidence(self.kind, self.evidence_ids)
@@ -332,8 +345,8 @@ def _with_evidence(
     cause: DecisionCause, evidence_ids: tuple[EvidenceId, ...]
 ) -> DecisionCause:
     match cause:
-        case ConditionalClaim(condition=condition):
-            return ConditionalClaim(condition=condition, evidence_ids=evidence_ids)
+        case ConditionalClaim():
+            return replace(cause, evidence_ids=evidence_ids)
         case UnprovenClaim(kind=kind, position=position):
             return UnprovenClaim(
                 kind=kind, evidence_ids=evidence_ids, position=position
@@ -353,7 +366,16 @@ def sorted_causes(causes: Iterable[DecisionCause]) -> tuple[DecisionCause, ...]:
     evidence: dict[tuple[CauseKind, str], list[EvidenceId]] = {}
     for cause in causes:
         identity = _cause_identity(cause)
-        merged.setdefault(identity, cause)
+        kept = merged.setdefault(identity, cause)
+        if (
+            isinstance(kept, ConditionalClaim)
+            and isinstance(cause, ConditionalClaim)
+            and (kept.range_reading, kept.range_expression)
+            != (cause.range_reading, cause.range_expression)
+        ):
+            # Two ranges under one marker apply together; neither reading alone describes
+            # the pair, so neither is reported.
+            merged[identity] = replace(kept, range_reading=None, range_expression=None)
         seen = evidence.setdefault(identity, [])
         for identifier in cause_evidence_ids(cause):
             if identifier not in seen:

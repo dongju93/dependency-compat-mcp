@@ -263,7 +263,7 @@ def _causes_out(
     for cause in causes:
         public_ids = tuple(mapping[i] for i in cause_evidence_ids(cause))
         match cause:
-            case ConditionalClaim(condition=condition):
+            case ConditionalClaim(condition=condition, range_reading=reading):
                 out.append(
                     ConditionalClaimOut(
                         condition=MarkerGuardOut(
@@ -272,6 +272,7 @@ def _causes_out(
                             variables=condition.variables,
                         ),
                         evidence_ids=public_ids,
+                        range_reading=reading,
                     )
                 )
             case UnprovenClaim(kind=kind):
