@@ -29,8 +29,6 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Final, assert_never
 
-from packaging.version import InvalidVersion, Version
-
 from dependency_compat_mcp.adapters.npm import (
     NpmAdapter,
     PublishTimes,
@@ -71,6 +69,7 @@ from dependency_compat_mcp.contracts.outputs import (
     CheckCompatibilityResult,
     GetCompatibilityContextResult,
 )
+from dependency_compat_mcp.domain import versions
 from dependency_compat_mcp.domain.claims import (
     Claim,
     CompatibilityStatement,
@@ -337,16 +336,23 @@ class CompatibilityService:
             )
             verdict = self._evaluate(relation, declaring_side, declared_side)
         latest: str | None = None
+        no_newer = False
         if _has_open_upper_bound(verdict):
             # Only an open upper bound sends the caller to a newer declaring release, so
             # only then is the pointer to the newest one worth a request.
-            latest, check = await self._latest_declaring(relation.declaring, deadline)
+            latest, no_newer, check = await self._latest_declaring(
+                relation.declaring, deadline
+            )
             if check is not None:
                 declaring_side = replace(
                     declaring_side, checks=(*declaring_side.checks, check)
                 )
+                # Re-derived so a failed optional row is reported as a coverage
+                # limitation like every other one; the decision itself cannot move,
+                # because no claim or fact changed.
+                verdict = self._evaluate(relation, declaring_side, declared_side)
         return self._check_result(
-            relation, declaring_side, declared_side, verdict, latest
+            relation, declaring_side, declared_side, verdict, latest, no_newer
         )
 
     def _evaluate(
@@ -390,6 +396,7 @@ class CompatibilityService:
         declared_side: _Collected,
         verdict: Verdict,
         latest: str | None = None,
+        no_newer: bool = False,
     ) -> CheckCompatibilityResult:
         claims = _selected_claims(relation, declaring_side)
         evidence: list[Evidence] = (
@@ -399,7 +406,7 @@ class CompatibilityService:
         )
         checks = (*declaring_side.checks, *declared_side.checks)
         referenced: set[EvidenceId] = {claim_evidence_id(claim) for claim in claims}
-        is_latest = latest is not None and _same_release(relation.declaring, latest)
+        is_latest = latest is not None and no_newer
         return build_check_result(
             subject=relation.subject,
             counterpart=relation.counterpart,
@@ -417,11 +424,17 @@ class CompatibilityService:
 
     async def _latest_declaring(
         self, target: Target, deadline: float
-    ) -> tuple[str | None, SourceCheck | None]:
-        """The registry's latest release of the declaring package, and the row saying so.
+    ) -> tuple[str | None, bool, SourceCheck | None]:
+        """The registry's latest release of the declaring package, whether no release at
+        all is newer than ``target``, and the row saying what was read.
 
         Optional, like the publish-time lookup: it runs inside what is left of the call's
         budget, and a failure only leaves the pointer out. The verdict never depends on it.
+
+        The latest pointer alone never proves that no newer release exists: npm's other
+        dist-tags and PyPI's pre-releases sit above it and can be asked about by exact
+        version. So "no newer release" is claimed only from a full version list - npm's
+        packument ``time`` map - and never on PyPI, whose list this lookup does not read.
         """
         source: SourceId
         match target:
@@ -431,29 +444,43 @@ class CompatibilityService:
                 source = self.npm.latest_source_id
             case _:
                 # A runtime declares nothing, so it is never the declaring side here.
-                return None, None
+                return None, False, None
+        no_newer = False
         try:
             async with asyncio.timeout_at(deadline):
                 lookup = await self._latest_lookup(target)
+                if isinstance(lookup, LatestRelease) and isinstance(target, NpmTarget):
+                    times = await self._publish_times(target)
+                    no_newer = isinstance(times, PublishTimes) and not (
+                        versions.any_newer_semver(times.by_version, target.version)
+                    )
         except TimeoutError:
             lookup = LatestReleaseFailed(detail="timeout")
         match lookup:
             case LatestRelease(version=version):
-                return version, SourceCheck(
-                    source=source,
-                    target=target,
-                    role="declaring",
-                    outcome="ok",
-                    required=False,
+                return (
+                    version,
+                    no_newer,
+                    SourceCheck(
+                        source=source,
+                        target=target,
+                        role="declaring",
+                        outcome="ok",
+                        required=False,
+                    ),
                 )
             case LatestReleaseFailed(detail=detail):
-                return None, SourceCheck(
-                    source=source,
-                    target=target,
-                    role="declaring",
-                    outcome="failed",
-                    required=False,
-                    detail=detail,
+                return (
+                    None,
+                    False,
+                    SourceCheck(
+                        source=source,
+                        target=target,
+                        role="declaring",
+                        outcome="failed",
+                        required=False,
+                        detail=detail,
+                    ),
                 )
             case _:
                 assert_never(lookup)
@@ -1031,20 +1058,6 @@ def _has_open_upper_bound(verdict: Verdict) -> bool:
     return isinstance(verdict, Unknown) and any(
         cause_kind(cause) == "open_upper_bound" for cause in verdict.causes
     )
-
-
-def _same_release(target: Target, version: str) -> bool:
-    """Is ``version`` - as the registry wrote it - the release ``target`` names?"""
-    match target:
-        case PyPITarget():
-            try:
-                return Version(version) == target.version.parsed
-            except InvalidVersion:
-                return False
-        case NpmTarget():
-            return version == target.version.raw
-        case _:
-            return False
 
 
 def _waits_on_release_order(verdict: Verdict) -> bool:

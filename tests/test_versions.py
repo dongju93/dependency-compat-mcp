@@ -26,6 +26,7 @@ from dependency_compat_mcp.domain.targets import (
 from dependency_compat_mcp.domain.versions import (
     admits,
     admitted_under_ceiling,
+    any_newer_semver,
     bounded_above,
     lower_bound,
 )
@@ -365,3 +366,18 @@ def test_property_a_closed_ceiling_excludes_a_version_above_every_ceiling() -> N
             checked += 1
 
     assert checked > 0
+
+
+@pytest.mark.parametrize(
+    ("candidates", "expected"),
+    [
+        pytest.param(["1.0.0", "0.9.0"], False, id="none-newer"),
+        pytest.param(["1.0.1"], True, id="patch"),
+        pytest.param(["2.0.0-rc.1"], True, id="pre-release-counts"),
+        pytest.param(["1.0.0-rc.1"], False, id="earlier-pre-release"),
+        pytest.param(["not a version", "1.0.0"], False, id="invalid-skipped"),
+        pytest.param([], False, id="empty"),
+    ],
+)
+def test_any_newer_semver(candidates: list[str], expected: bool) -> None:
+    assert any_newer_semver(candidates, _sem("1.0.0")) is expected

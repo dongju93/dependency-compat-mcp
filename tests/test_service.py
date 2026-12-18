@@ -256,8 +256,8 @@ def test_an_open_ceiling_names_the_newer_declaring_release_to_ask_about() -> Non
     assert "latest release" not in result["summary"]
 
 
-def test_an_open_ceiling_on_the_latest_release_sends_the_caller_nowhere() -> None:
-    """No newer declaring release exists, so the server does not invent a path to one."""
+def test_pypi_latest_alone_never_withdraws_the_action() -> None:
+    """PyPI's latest skips pre-releases, so it cannot prove no newer release exists."""
     fetcher = _open_ceiling_fetcher(
         **{pypi_project_url("example-pkg"): pypi_project("Example_Pkg", "1.0")}
     )
@@ -269,13 +269,9 @@ def test_an_open_ceiling_on_the_latest_release_sends_the_caller_nowhere() -> Non
 
     assert result["verdict"] == "unknown"
     cause = result["decision_causes"][0]
-    assert cause["kind"] == "open_upper_bound"
-    assert cause["next_actions"] == []
+    assert cause["next_actions"] == ["check_newer_declaring_release"]
     assert cause["latest_declaring_version"] == "1.0"
-    assert result["summary"].endswith(
-        "pypi:example-pkg 1.0 is the latest release its registry lists, "
-        "so no newer release states it."
-    )
+    assert "latest release" not in result["summary"]
 
 
 @pytest.mark.parametrize(
@@ -314,6 +310,21 @@ def test_an_unread_latest_release_keeps_the_action_and_says_why(
         False,
         detail,
     )
+    # Reported like every other optional source that could not be read.
+    assert "source_unavailable" in _codes(result, "limitations")
+
+
+def test_a_read_latest_release_adds_no_limitation() -> None:
+    fetcher = _open_ceiling_fetcher(
+        **{pypi_project_url("example-pkg"): pypi_project("example-pkg", "2.0")}
+    )
+    result = _check(
+        build_service(fetcher),
+        ("pypi", "example-pkg", "1.0"),
+        ("runtime", "python", "3.13.0"),
+    )
+
+    assert "source_unavailable" not in _codes(result, "limitations")
 
 
 def test_the_latest_release_is_only_read_for_an_open_upper_bound() -> None:
@@ -1794,14 +1805,25 @@ def test_open_engines_stays_open_for_a_runtime_newer_than_the_release() -> None:
 
 
 @pytest.mark.parametrize(
-    ("latest", "next_actions"),
+    ("latest", "others", "next_actions"),
     [
-        pytest.param("19.1.1", [], id="latest"),
-        pytest.param("19.2.0", ["check_newer_declaring_release"], id="newer"),
+        pytest.param("19.1.1", {}, [], id="latest"),
+        pytest.param(
+            "19.2.0",
+            {"19.2.0": "2025-01-01T00:00:00.000Z"},
+            ["check_newer_declaring_release"],
+            id="newer",
+        ),
+        pytest.param(
+            "19.1.1",
+            {"20.0.0-rc.1": "2025-01-01T00:00:00.000Z"},
+            ["check_newer_declaring_release"],
+            id="newer-under-another-tag",
+        ),
     ],
 )
 def test_open_engines_reads_latest_from_the_same_packument(
-    latest: str, next_actions: list[str]
+    latest: str, others: dict[str, str], next_actions: list[str]
 ) -> None:
     fetcher = FakeFetcher(
         payloads={
@@ -1809,7 +1831,9 @@ def test_open_engines_reads_latest_from_the_same_packument(
                 "react", "19.1.1", engines={"node": ">=18"}
             ),
             npm_packument_url("react"): npm_packument(
-                "react", {"19.1.1": "2024-12-05T00:00:00.000Z"}, latest=latest
+                "react",
+                {"19.1.1": "2024-12-05T00:00:00.000Z", **others},
+                latest=latest,
             ),
         }
     )
@@ -1825,6 +1849,8 @@ def test_open_engines_reads_latest_from_the_same_packument(
     assert _row(result, "npm_latest")["outcome"] == "ok"
     # One packument answers both the release date and the latest pointer.
     assert fetcher.calls.count(npm_packument_url("react")) == 1
+    says_latest = "is the latest release its registry lists" in result["summary"]
+    assert says_latest is (next_actions == [])
 
 
 def test_open_engines_without_a_latest_tag_keeps_the_action() -> None:
