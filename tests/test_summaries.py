@@ -102,6 +102,8 @@ EXPECTED_TEMPLATES: tuple[str, ...] = (
     "matching distribution, and an unpinned one picks another {package} release: the "
     "newest whose Requires-Python admits it and that has a file installable there, if "
     "any.",
+    " {declaring} declares no engines.node range, so npm installs it on any Node.js "
+    "without a warning; its publisher states nothing about which versions it runs on.",
     "No release was found for {declaring} or {declared_about}, "
     "so the pair was not evaluated.",
     "No release was found for {declaring}, so the pair was not evaluated.",
