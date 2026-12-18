@@ -97,7 +97,7 @@ from dependency_compat_mcp.domain.context import (
     RuntimeEol,
     build_context,
 )
-from dependency_compat_mcp.domain.diagnostics import cause_kind
+from dependency_compat_mcp.domain.diagnostics import Notice, cause_kind, sorted_notices
 from dependency_compat_mcp.domain.errors import InvariantViolation
 from dependency_compat_mcp.domain.evaluate import (
     EvaluationInput,
@@ -351,8 +351,17 @@ class CompatibilityService:
                 # limitation like every other one; the decision itself cannot move,
                 # because no claim or fact changed.
                 verdict = self._evaluate(relation, declaring_side, declared_side)
+        verdict, reverse_evidence = _note_reverse_declaration(
+            verdict, relation, declaring_side, declared_side
+        )
         return self._check_result(
-            relation, declaring_side, declared_side, verdict, latest, no_newer
+            relation,
+            declaring_side,
+            declared_side,
+            verdict,
+            latest,
+            no_newer,
+            reverse_evidence,
         )
 
     def _evaluate(
@@ -397,13 +406,17 @@ class CompatibilityService:
         verdict: Verdict,
         latest: str | None = None,
         no_newer: bool = False,
+        extra_evidence: tuple[Evidence, ...] = (),
     ) -> CheckCompatibilityResult:
         claims = _selected_claims(relation, declaring_side)
-        evidence: list[Evidence] = (
-            list(declaring_side.document.evidence)
-            if declaring_side.document is not None
-            else []
-        )
+        evidence: list[Evidence] = [
+            *(
+                declaring_side.document.evidence
+                if declaring_side.document is not None
+                else ()
+            ),
+            *extra_evidence,
+        ]
         checks = (*declaring_side.checks, *declared_side.checks)
         referenced: set[EvidenceId] = {claim_evidence_id(claim) for claim in claims}
         is_latest = latest is not None and no_newer
@@ -1052,6 +1065,59 @@ def _selected_claims(
     if declaring_side.document is None:
         return ()
     return select_claims(declaring_side.document, TargetId.of(relation.declared_about))
+
+
+def _note_reverse_declaration(
+    verdict: Verdict,
+    relation: ResolvedRelation,
+    declaring_side: _Collected,
+    declared_side: _Collected,
+) -> tuple[Verdict, tuple[Evidence, ...]]:
+    """Say so when the counterpart declares the edge the subject does not.
+
+    A dependency rule is directional: ``react -> react-dom`` asks what react declares, and
+    react declares nothing about react-dom, so the answer stays ``no_declared_relationship``.
+    But react-dom's own manifest, already read to confirm the release exists, names react
+    as a peer - the declaration the caller most likely meant to ask about. It is reported
+    as a notice with that evidence and never evaluated here: reading it would answer the
+    other question, which the caller has to ask by swapping the arguments. The same holds
+    when the subject's dependency list was never recorded (numpy 2.1.0 on PyPI): nothing
+    was seen on its side, and pandas's requirement on numpy is still the other question.
+    """
+    if not (
+        isinstance(verdict, Unknown)
+        and verdict.reason in ("no_declared_relationship", "evidence_not_found")
+    ):
+        return verdict, ()
+    document = declared_side.document
+    if document is None:
+        return verdict, ()
+    claims = [
+        claim
+        for claim in select_claims(document, TargetId.of(relation.declaring))
+        if isinstance(claim, InstallationGate)
+    ]
+    if not claims:
+        return verdict, ()
+    wanted = {claim.evidence_id for claim in claims}
+    taken = (
+        {item.id for item in declaring_side.document.evidence}
+        if declaring_side.document is not None
+        else set()
+    )
+    evidence = tuple(item for item in document.evidence if item.id in wanted)
+    # An id the declaring document already uses would make two catalogue entries share
+    # it; the notice is a pointer, so it is left out rather than allowed to blur them.
+    if not evidence or any(item.id in taken for item in evidence):
+        return verdict, ()
+    notice = Notice(
+        code="counterpart_declares_subject",
+        evidence_ids=tuple(item.id for item in evidence),
+    )
+    return (
+        replace(verdict, notices=sorted_notices((*verdict.notices, notice))),
+        evidence,
+    )
 
 
 def _has_open_upper_bound(verdict: Verdict) -> bool:

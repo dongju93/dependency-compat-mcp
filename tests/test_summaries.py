@@ -83,6 +83,8 @@ EXPECTED_TEMPLATES: tuple[str, ...] = (
     "Explicit statements about {declared_about} disagree, so {declaring} was not judged.",
     "No source relating {declaring} to {declared_about} was found.",
     "{declaring} declares no relationship to {declared_about}.",
+    " {declared_about} does declare a requirement on {declaring}; swap the two "
+    "arguments to have that declaration evaluated.",
     "{declaring}'s requirement for {declared_about} is conditional on {expression}; "
     "the request carries no environment, so compatibility is unknown.",
     "{declaring}'s requirement for {declared_about} applies only when {expression} is "
