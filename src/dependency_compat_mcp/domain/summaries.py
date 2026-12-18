@@ -261,6 +261,13 @@ _RUNTIME_LOOKALIKE: Final = (
     " {lookalike} names a package, not the {runtime} runtime; to check against the "
     'runtime itself, pass namespace "runtime" with name "{runtime}".'
 )
+# Appended when both arguments name one package: the likely question is whether moving
+# between two releases breaks anything, which no declaration this server reads can answer.
+_SAME_PACKAGE: Final = (
+    " Both arguments name {package}; a release declares nothing about other releases of "
+    "its own package, and whether moving between two releases breaks anything is not "
+    "something this check can answer."
+)
 # Appended when the subject also depends on the counterpart under an npm alias: the verdict
 # is about the counterpart's own name, and without this the aliased copy looks forgotten.
 _INSTALLED_UNDER_ALIAS: Final = (
@@ -428,6 +435,7 @@ TEMPLATES: Final[tuple[str, ...]] = (
     _NO_DECLARED_RELATIONSHIP,
     _COUNTERPART_DECLARES,
     _RUNTIME_LOOKALIKE,
+    _SAME_PACKAGE,
     _NO_WHEEL_FOR_RUNTIME,
     _NO_DISTRIBUTION_FOR_RUNTIME,
     _INSTALLED_UNDER_ALIAS,
@@ -879,6 +887,8 @@ def _resolved_summary(
         summary += _RUNTIME_LOOKALIKE.format(
             lookalike=render_target(lookalike), runtime=name_of(lookalike)
         )
+    if isinstance(verdict, Unknown) and "same_package" in codes:
+        summary += _SAME_PACKAGE.format(package=name_of(relation.declared_about))
     if relation.direction == "reversed":
         # Without this the caller cannot tell that the server answered by reading the other
         # argument's declaration, which is the one mistake 04 wants surfaced.

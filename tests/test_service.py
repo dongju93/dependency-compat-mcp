@@ -1749,6 +1749,46 @@ def test_npm_node_in_an_open_answer_points_at_the_runtime() -> None:
     )
 
 
+def test_two_releases_of_one_package_are_noticed() -> None:
+    """requests 2.32.3 against 2.31.0 is an upgrade question, not a declaration."""
+    fetcher = FakeFetcher(
+        payloads={
+            pypi_url("requests", "2.32.3"): pypi_release("requests", "2.32.3"),
+            pypi_url("requests", "2.31.0"): pypi_release("requests", "2.31.0"),
+        }
+    )
+    result = _check(
+        build_service(fetcher),
+        ("pypi", "requests", "2.32.3"),
+        ("pypi", "Requests", "2.31.0"),
+    )
+
+    assert result["verdict"] == "unknown"
+    assert "same_package" in [n["code"] for n in result["notices"]]
+    assert result["summary"].endswith(
+        " Both arguments name requests; a release declares nothing about other "
+        "releases of its own package, and whether moving between two releases breaks "
+        "anything is not something this check can answer."
+    )
+
+
+def test_different_packages_get_no_same_package_notice() -> None:
+    fetcher = FakeFetcher(
+        payloads={
+            npm_url("react", "18.3.1"): npm_manifest("react", "18.3.1"),
+            npm_url("react-dom", "18.3.1"): npm_manifest("react-dom", "18.3.1"),
+        }
+    )
+    result = _check(
+        build_service(fetcher),
+        ("npm", "react", "18.3.1"),
+        ("npm", "react-dom", "18.3.1"),
+    )
+
+    assert result["reason"] == "no_declared_relationship"
+    assert all(n["code"] != "same_package" for n in result["notices"])
+
+
 def test_a_missing_version_of_a_real_package_names_its_latest_release() -> None:
     """The package exists, so the caller is told which release to try instead."""
     fetcher = FakeFetcher(

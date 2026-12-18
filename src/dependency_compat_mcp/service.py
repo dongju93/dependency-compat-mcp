@@ -412,6 +412,7 @@ class CompatibilityService:
             verdict, relation, declaring_side, declared_side
         )
         verdict = _note_runtime_lookalike(verdict, relation)
+        verdict = _note_same_package(verdict, relation)
         verdict, wheel_evidence = _note_wheel_coverage(
             verdict, relation, declaring_side
         )
@@ -1441,6 +1442,29 @@ def _note_runtime_lookalike(verdict: Verdict, relation: ResolvedRelation) -> Ver
         notices=sorted_notices(
             (*verdict.notices, Notice(code="runtime_named_as_package"))
         ),
+    )
+
+
+def _note_same_package(verdict: Verdict, relation: ResolvedRelation) -> Verdict:
+    """Say so when both arguments name one package.
+
+    ``requests 2.32.3`` against ``requests 2.31.0`` asks what a release declares about an
+    older copy of itself, which no registry records, so the answer stays open. The caller
+    most likely wanted to know whether upgrading breaks anything, which is out of scope;
+    the notice says that instead of leaving a bare ``no_declared_relationship``. Only an
+    ``Unknown`` gets it, since a self-reference that was evaluated already answers.
+    """
+    declaring, declared_about = relation.declaring, relation.declared_about
+    if (
+        not isinstance(verdict, Unknown)
+        or not isinstance(declaring, PyPITarget | NpmTarget)
+        or type(declaring) is not type(declared_about)
+        or declaring.name != name_of(declared_about)
+    ):
+        return verdict
+    return replace(
+        verdict,
+        notices=sorted_notices((*verdict.notices, Notice(code="same_package"))),
     )
 
 
