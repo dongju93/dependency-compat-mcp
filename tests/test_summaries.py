@@ -188,6 +188,8 @@ EXPECTED_TEMPLATES: tuple[str, ...] = (
     "{target} was released on {released_at}; "
     "its release line reaches end of life on {eol_at}.",
     "{target} was released on {released_at}; "
+    "its release line reached end of life on {eol_at}.",
+    "{target} was released on {released_at}; "
     "its publisher states no end-of-life date for the release line.",
     "{target} was released on {released_at}; "
     "its official support schedule could not be read.",
@@ -722,11 +724,11 @@ def test_an_available_context_counts_conditional_and_optional_constraints() -> N
     )
 
 
-def _lifecycle(eol: RuntimeEol) -> ContextAvailable:
+def _lifecycle(eol: RuntimeEol, as_of: datetime | None = None) -> ContextAvailable:
     return ContextAvailable(
         constraints=(),
         lifecycle=ReleaseLifecycle(
-            released_at=datetime(2024, 10, 7, tzinfo=UTC), eol=eol
+            released_at=datetime(2024, 10, 7, tzinfo=UTC), eol=eol, as_of=as_of
         ),
         notices=(),
         limitations=(),
@@ -740,6 +742,26 @@ def test_a_published_end_of_life_is_named_with_its_date() -> None:
     assert summary == (
         "runtime:python 3.13.0 was released on 2024-10-07; "
         "its release line reaches end of life on 2029-10-31."
+    )
+
+
+@pytest.mark.parametrize(
+    ("as_of", "verb"),
+    [
+        (datetime(2029, 10, 30, 23, 59, tzinfo=UTC), "reaches"),
+        (datetime(2029, 10, 31, 0, 0, tzinfo=UTC), "reached"),
+        (datetime(2030, 1, 5, 12, 0, tzinfo=UTC), "reached"),
+    ],
+)
+def test_a_passed_end_of_life_is_stated_in_the_past(as_of: datetime, verb: str) -> None:
+    """Measured against when the schedule was read, so a caller with no clock of its own
+    does not read a date that has already gone by as one still ahead."""
+    summary = summarise_context(
+        _lifecycle(EolPublished(at=datetime(2029, 10, 31, tzinfo=UTC)), as_of), PYTHON
+    )
+    assert summary == (
+        "runtime:python 3.13.0 was released on 2024-10-07; "
+        f"its release line {verb} end of life on 2029-10-31."
     )
 
 

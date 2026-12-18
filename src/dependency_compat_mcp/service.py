@@ -57,6 +57,7 @@ from dependency_compat_mcp.adapters.pypi import (
 )
 from dependency_compat_mcp.adapters.runtimes import (
     RuntimeIndexLookup,
+    RuntimeLifecycle,
     RuntimeLifecycleLookup,
     RuntimeReleaseAbsent,
     RuntimeReleaseAdapter,
@@ -189,6 +190,8 @@ class _Collected:
     found: bool
     checks: tuple[SourceCheck, ...]
     deprecated: DeprecatedInfo | None = None
+    # When the support schedule behind `eol` was read, for a runtime side that read one.
+    eol_as_of: datetime | None = None
 
 
 @dataclass(slots=True)
@@ -2055,6 +2058,9 @@ def _runtime_collected(
         yanked=None,
         found=found,
         checks=tuple(checks),
+        eol_as_of=(
+            lifecycle.retrieved_at if isinstance(lifecycle, RuntimeLifecycle) else None
+        ),
     )
 
 
@@ -2100,7 +2106,9 @@ def _lifecycle_of(target: Target, side: _Collected) -> ReleaseLifecycle | None:
                     "a runtime release found in the official index must carry its date"
                 )
             return ReleaseLifecycle(
-                released_at=side.released_at, eol=_runtime_eol(side.eol)
+                released_at=side.released_at,
+                eol=_runtime_eol(side.eol),
+                as_of=side.eol_as_of,
             )
         case _:
             assert_never(target)
