@@ -230,6 +230,7 @@ def parse_release(
         has_sdist=_has_sdist(files, yanked=False),
         yanked_wheel_tags=_wheel_tags(files, yanked=True),
         has_yanked_sdist=_has_sdist(files, yanked=True),
+        files_retrieved_at=retrieved_at,
     )
 
 

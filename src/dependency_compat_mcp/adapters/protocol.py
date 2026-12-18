@@ -124,6 +124,9 @@ class ReleaseDocument:
     # that fits the interpreter is yanked - which is the question this service answers.
     yanked_wheel_tags: tuple[WheelTag, ...] = ()
     has_yanked_sdist: bool = False
+    # PyPI only: when the file list above was read, so evidence about the files can cite
+    # the same fetch even when the release declares nothing else.
+    files_retrieved_at: datetime | None = None
     # npm only: dependencies installed under another name (`"string-width-cjs":
     # "npm:string-width@^4.2.0"`). They are not gates on the package's own name, so they
     # carry no claim; the evidence travels with them and is cited only when reported.
