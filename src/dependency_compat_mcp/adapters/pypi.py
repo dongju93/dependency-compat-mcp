@@ -104,6 +104,8 @@ PYPI_HOST: Final = "pypi.org"
 FILES_HOST: Final = "files.pythonhosted.org"
 _SHA256_RE: Final = re.compile(r"^[0-9a-f]{64}$")
 _HASH_DIR_RE: Final = re.compile(r"^[0-9a-f]+$")
+# A header line break followed by whitespace continues the same value (RFC 5322 folding).
+_FOLD_RE: Final = re.compile(r"\r?\n[ \t]+")
 
 _PYTHON_RUNTIME: Final = TargetId(namespace="runtime", name=CanonicalName("python"))
 _CLASSIFIER_PREFIX: Final = "Programming Language :: Python :: "
@@ -353,8 +355,11 @@ def parse_core_metadata(
     entries = message.get_all("Requires-Dist") or []
     return CoreMetadata(
         ref=ref,
-        # `compat32` hands back a `Header` for a value it could not decode as ASCII.
-        requires_dist=tuple(entry.strip() for entry in map(str, entries)),
+        # `compat32` hands back a `Header` for a value it could not decode as ASCII, and
+        # keeps a folded value's line breaks, which no requirement parser accepts.
+        requires_dist=tuple(
+            _FOLD_RE.sub(" ", entry).strip() for entry in map(str, entries)
+        ),
         retrieved_at=retrieved_at,
     )
 

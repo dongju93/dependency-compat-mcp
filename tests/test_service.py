@@ -1480,6 +1480,34 @@ def test_the_counterparts_core_metadata_is_read_for_a_reverse_declaration() -> N
     ]
 
 
+def test_a_failed_counterpart_core_metadata_read_is_a_coverage_limitation() -> None:
+    numpy_body = _metadata("numpy", "1.19.5")
+    numpy, numpy_url = _with_wheel_metadata(
+        pypi_release("numpy", "1.19.5", requires_dist=None), numpy_body
+    )
+    plot, plot_url = _with_wheel_metadata(
+        pypi_release("plot", "3.3.4", requires_dist=None), b"unread"
+    )
+    fetcher = FakeFetcher(
+        payloads={
+            pypi_url("numpy", "1.19.5"): numpy,
+            pypi_url("plot", "3.3.4"): plot,
+        },
+        files={numpy_url: numpy_body},
+        failures={plot_url: "timeout"},
+    )
+    result = _check(
+        build_service(fetcher), ("pypi", "numpy", "1.19.5"), ("pypi", "plot", "3.3.4")
+    )
+
+    assert result["reason"] == "no_declared_relationship"
+    assert _core_rows(result) == [
+        ("declaring", "ok", False, None),
+        ("declared_about", "failed", False, "timeout"),
+    ]
+    assert {"code": "source_unavailable"} in result["limitations"]
+
+
 def test_a_settled_verdict_does_not_read_the_counterparts_core_metadata() -> None:
     app_body = _metadata("app", "1.0", "library>=2")
     app, app_url = _with_wheel_metadata(

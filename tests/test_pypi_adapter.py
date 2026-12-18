@@ -791,6 +791,22 @@ def test_core_metadata_yields_its_requires_dist_entries_verbatim() -> None:
     )
 
 
+def test_a_folded_requires_dist_value_is_unfolded() -> None:
+    body = b"Name: sample-project\nVersion: 5.2.1\nRequires-Dist: library\n (>=2)\n"
+    ref = CoreMetadataRef(
+        filename=WHEEL, url=METADATA_URL, sha256=hashlib.sha256(body).hexdigest()
+    )
+    metadata = parse_core_metadata(ref, body, retrieved_at=RETRIEVED_AT)
+    assert isinstance(metadata, CoreMetadata)
+    assert metadata.requires_dist == ("library (>=2)",)
+    document = with_core_metadata(unrecorded_document(wheel_entry()), metadata)
+    [gate] = select_claims(
+        document, TargetId(namespace="pypi", name=CanonicalName("library"))
+    )
+    assert isinstance(gate, InstallationGate)
+    assert gate.expression == ">=2"
+
+
 def test_core_metadata_that_does_not_match_its_digest_is_refused() -> None:
     assert parse_core_metadata(
         core_ref(), METADATA_BODY + b"Requires-Dist: evil\n", retrieved_at=RETRIEVED_AT

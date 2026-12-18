@@ -405,6 +405,9 @@ class CompatibilityService:
             declared_side = await self._with_core_metadata(
                 declared_side, relation.declared_about, "declared_about", deadline
             )
+            # Re-derived so a failed optional row is reported as a coverage limitation,
+            # as for the latest-release pointer; the decision itself cannot move.
+            verdict = self._evaluate(relation, declaring_side, declared_side)
         verdict, reverse_evidence = _note_reverse_declaration(
             verdict, relation, declaring_side, declared_side
         )
