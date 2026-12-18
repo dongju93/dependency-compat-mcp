@@ -437,6 +437,7 @@ class CompatibilityService:
         verdict = _note_nested_copy(verdict, relation, declaring_side)
         verdict = _note_peer_conflict(verdict, relation, declaring_side)
         verdict = _note_resolution_conflict(verdict, relation, declaring_side)
+        verdict = _note_pip_skip(verdict, relation, declaring_side)
         verdict, platform_evidence = _note_platform_restriction(verdict, declared_side)
         return self._check_result(
             relation,
@@ -1920,6 +1921,40 @@ def _note_resolution_conflict(
     if not cited or not all(identifier in gates for identifier in cited):
         return verdict
     notice = Notice(code="counterpart_resolution_conflict", evidence_ids=cited)
+    return replace(verdict, notices=sorted_notices((*verdict.notices, notice)))
+
+
+def _note_pip_skip(
+    verdict: Verdict,
+    relation: ResolvedRelation,
+    declaring_side: _Collected,
+) -> Verdict:
+    """Say what pip does with a release whose Requires-Python excludes the runtime.
+
+    numpy 1.26.4 declares ``Requires-Python: >=3.9,<3.13``, so CPython 3.13.0 is
+    ``unsupported``. pip enforces that field before it looks at any file: a pinned
+    install finds no matching distribution, and an unpinned one falls back to the newest
+    release whose Requires-Python admits the interpreter. Both are what a caller asking
+    "can I use this release" next needs to know. Added only when every range the verdict
+    cites is the subject's own Requires-Python gate.
+    """
+    document = declaring_side.document
+    if (
+        document is None
+        or not isinstance(verdict, Unsupported)
+        or not isinstance(relation.declaring, PyPITarget)
+        or not isinstance(relation.declared_about, PythonRuntimeTarget)
+    ):
+        return verdict
+    gates = {
+        claim.evidence_id
+        for claim in document.claims
+        if isinstance(claim, InstallationGate)
+    }
+    cited = verdict.verdict_evidence_ids
+    if not cited or not all(identifier in gates for identifier in cited):
+        return verdict
+    notice = Notice(code="pip_skips_release", evidence_ids=cited)
     return replace(verdict, notices=sorted_notices((*verdict.notices, notice)))
 
 

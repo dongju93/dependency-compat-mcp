@@ -471,8 +471,36 @@ def test_an_excluded_runtime_gets_no_wheel_notice() -> None:
     )
 
     assert result["verdict"] == "unsupported"
-    assert result["notices"] == []
-    assert result["summary"].endswith(" Declared range: >=3.9,<3.13.")
+    # No wheel notice: pip never reaches the files once Requires-Python excludes 3.13.
+    (notice,) = result["notices"]
+    assert notice["code"] == "pip_skips_release"
+    assert notice["evidence_ids"] == result["verdict_evidence_ids"]
+    assert result["summary"].endswith(
+        " Declared range: >=3.9,<3.13. pip does not install pypi:numpy 1.26.4 on "
+        "runtime:python 3.13.0: a pinned install finds no matching distribution, and an "
+        "unpinned one falls back to the newest numpy release whose Requires-Python "
+        "admits it, if there is one."
+    )
+
+
+def test_the_pip_fallback_is_noted_with_the_runtime_given_first() -> None:
+    """The note follows the relation, not the argument order."""
+    fetcher = FakeFetcher(
+        payloads={
+            pypi_url("django", "4.0"): pypi_release(
+                "Django", "4.0", requires_python=">=3.8,<3.12"
+            )
+        }
+    )
+    result = _check(
+        build_service(fetcher),
+        ("runtime", "python", "3.13.0"),
+        ("pypi", "django", "4.0"),
+    )
+
+    assert result["verdict"] == "unsupported"
+    assert [notice["code"] for notice in result["notices"]] == ["pip_skips_release"]
+    assert "falls back to the newest django release" in result["summary"]
 
 
 def test_a_violated_installation_gate_is_unsupported() -> None:

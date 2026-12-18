@@ -336,6 +336,13 @@ _RESOLUTION_CONFLICT: Final = (
     "{declaring} together with {declared_about}; pip 20.3 and later stop with "
     "ResolutionImpossible."
 )
+# Appended to `unsupported` when the release's own Requires-Python excludes the runtime:
+# what pip does instead is the next thing the caller needs.
+_PIP_SKIPS_RELEASE: Final = (
+    " pip does not install {declaring} on {declared_about}: a pinned install finds no "
+    "matching distribution, and an unpinned one falls back to the newest {package} "
+    "release whose Requires-Python admits it, if there is one."
+)
 # Appended to `no_declared_relationship` when the subject names the counterpart only in
 # `peerDependenciesMeta`: "no relationship" alone would hide that the publisher mentions it.
 _OPTIONAL_PEER_WITHOUT_RANGE: Final = (
@@ -457,6 +464,7 @@ TEMPLATES: Final[tuple[str, ...]] = (
     _NESTED_COPY,
     _PEER_CONFLICT,
     _RESOLUTION_CONFLICT,
+    _PIP_SKIPS_RELEASE,
     _RELEASE_NOT_FOUND,
     _DECLARING_NOT_FOUND,
     _DECLARED_ABOUT_NOT_FOUND,
@@ -953,6 +961,12 @@ def _resolved_summary(
         summary += _RESOLUTION_CONFLICT.format(
             declaring=declaring,
             package=name_of(relation.declared_about),
+            declared_about=declared_about,
+        )
+    if any(notice.code == "pip_skips_release" for notice in verdict.notices):
+        summary += _PIP_SKIPS_RELEASE.format(
+            declaring=declaring,
+            package=name_of(relation.declaring),
             declared_about=declared_about,
         )
     if isinstance(verdict, Unknown) and verdict.reason == "lookup_failed":

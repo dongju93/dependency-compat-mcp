@@ -98,6 +98,9 @@ EXPECTED_TEMPLATES: tuple[str, ...] = (
     " A Python environment holds one copy of {package}, so pip and uv cannot install "
     "{declaring} together with {declared_about}; pip 20.3 and later stop with "
     "ResolutionImpossible.",
+    " pip does not install {declaring} on {declared_about}: a pinned install finds no "
+    "matching distribution, and an unpinned one falls back to the newest {package} "
+    "release whose Requires-Python admits it, if there is one.",
     "No release was found for {declaring} or {declared_about}, "
     "so the pair was not evaluated.",
     "No release was found for {declaring}, so the pair was not evaluated.",
