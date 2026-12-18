@@ -12,6 +12,7 @@ bound sit? Both are answered structurally, from the parsed range, not by string 
 
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Final, Literal, assert_never
 
 import nodesemver
@@ -35,6 +36,7 @@ __all__ = [
     "excluded_only_as_prerelease",
     "excludes_stated_python",
     "lower_bound",
+    "newest_admitted",
     "newest_in_line",
     "newest_release",
     "parse_expression",
@@ -420,11 +422,75 @@ def newest_release(candidates: Iterable[str], version: ExactVersion) -> str | No
     return max(finals, key=lambda final: final[1])[2] if finals else None
 
 
+def newest_admitted(
+    candidates: Iterable[str] | Mapping[str, datetime],
+    version: ExactVersion,
+    ranges: Sequence[tuple[str, VersionScheme]],
+    *,
+    published_by: datetime | None = None,
+) -> str | None:
+    """The newest final release among ``candidates`` that every one of ``ranges`` covers.
+
+    The same filter as :func:`newest_in_line`, across epochs. A release is taken the way
+    the decision procedure would call it supported: every range admits it, and either a
+    part closed above admits it or it was out by ``published_by``, when the declaring
+    release was published. ``candidates`` carries each release's publication instant
+    where the list has one; without it, or without ``published_by``, only a closed part
+    settles it. A range that cannot be compared covers nothing, so a pointer is never named
+    on a reading the server could not make.
+    """
+    if not ranges:
+        return None
+    dates = candidates if isinstance(candidates, Mapping) else {}
+    # Any epoch: a range is not a release line, and `>=1,<2!0` admits `1!1.0`.
+    _, _, finals = _final_releases(candidates, version, any_epoch=True)
+    for _, _, spelled in sorted(finals, key=lambda final: final[1], reverse=True):
+        exact = _exact(spelled, version)
+        if exact is None:
+            continue
+        released = dates.get(spelled)
+        out_in_time = (
+            published_by is not None
+            and released is not None
+            and released <= published_by
+        )
+        if all(
+            admits(expression, scheme, exact) is True for expression, scheme in ranges
+        ) and (
+            out_in_time
+            or any(
+                admitted_under_ceiling(expression, scheme, exact) is True
+                for expression, scheme in ranges
+            )
+        ):
+            return spelled
+    return None
+
+
+def _exact(spelled: str, like: ExactVersion) -> ExactVersion | None:
+    """``spelled`` as an exact release of ``like``'s scheme, or ``None``."""
+    match like:
+        case Pep440Version():
+            try:
+                parsed = Version(spelled)
+            except InvalidVersion:
+                return None
+            return Pep440Version(raw=str(parsed), parsed=parsed)
+        case SemverVersion():
+            try:
+                semver = nodesemver.make_semver(spelled, loose=False)
+            except ValueError, TypeError:
+                return None
+            return SemverVersion(raw=spelled, parsed=semver)
+        case _:
+            assert_never(like)
+
+
 type _Final = tuple[tuple[int, ...], Version | tuple[int, ...], str]
 
 
 def _final_releases(
-    candidates: Iterable[str], version: ExactVersion
+    candidates: Iterable[str], version: ExactVersion, *, any_epoch: bool = False
 ) -> tuple[tuple[int, ...], str, list[_Final]]:
     """``version``'s release numbers and epoch prefix, and every other final candidate.
 
@@ -443,7 +509,7 @@ def _final_releases(
                 if (
                     pep440.is_prerelease
                     or pep440.is_devrelease
-                    or pep440.epoch != parsed.epoch
+                    or (not any_epoch and pep440.epoch != parsed.epoch)
                     or pep440 == parsed
                 ):
                     continue

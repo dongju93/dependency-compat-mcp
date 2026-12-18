@@ -31,6 +31,7 @@ from dependency_compat_mcp.domain.versions import (
     excluded_only_as_prerelease,
     excludes_stated_python,
     lower_bound,
+    newest_admitted,
     newest_in_line,
     newest_release,
     position_outside,
@@ -569,3 +570,47 @@ def test_precedes_orders_within_one_scheme_only() -> None:
     assert precedes(_sem("4.21.2"), _sem("5.0.0"))
     assert precedes(_sem("5.0.0-rc.1"), _sem("5.0.0"))
     assert not precedes(_pep("1.0"), _sem("2.0.0"))
+
+
+def test_newest_admitted_takes_a_closed_range_at_its_word() -> None:
+    assert (
+        newest_admitted(
+            ("3.6.0", "3.8.1", "3.9.0rc1", "4.0.0"),
+            _pep("3.6.0"),
+            (("<4,>=3.8.1", "pep440"),),
+        )
+        == "3.8.1"
+    )
+    assert newest_admitted(
+        ("19.0.0", "18.3.1"), _sem("17.0.2"), (("^18", "semver"),)
+    ) == ("18.3.1")
+
+
+def test_newest_admitted_needs_a_date_before_an_open_range_covers_a_release() -> None:
+    from datetime import UTC, datetime
+
+    published = {
+        "1.0.0": datetime(2020, 1, 1, tzinfo=UTC),
+        "2.0.0": datetime(2024, 1, 1, tzinfo=UTC),
+    }
+    by = datetime(2022, 1, 1, tzinfo=UTC)
+    ranges = ((">=1.0.0", "semver"),)
+
+    assert newest_admitted(published, _sem("0.9.0"), ranges, published_by=by) == "1.0.0"
+    assert newest_admitted(published, _sem("0.9.0"), ranges) is None
+    assert (
+        newest_admitted(tuple(published), _sem("0.9.0"), ranges, published_by=by)
+        is None
+    )
+
+
+def test_newest_admitted_names_nothing_on_a_range_it_cannot_read() -> None:
+    assert newest_admitted(("1.0",), _pep("0.9"), (("not a range", "pep440"),)) is None
+    assert newest_admitted(("1.0",), _pep("0.9"), ()) is None
+
+
+def test_newest_admitted_looks_across_epochs() -> None:
+    assert (
+        newest_admitted(("1.0", "1!1.0"), _pep("0.5"), ((">=1,<2!0", "pep440"),))
+        == "1!1.0"
+    )
