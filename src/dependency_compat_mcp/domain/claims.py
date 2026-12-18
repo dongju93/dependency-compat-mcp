@@ -222,16 +222,25 @@ _PYTHON_VERSION_TOKEN_RE: Final = re.compile(
     r"|'(?P<single>[^']*)'|\"(?P<double>[^\"]*)\""
 )
 _MINOR_LITERAL_RE: Final = re.compile(r"(\d+)\.(\d+)")
+_ORDERED_OPERATORS: Final = frozenset({"<", "<=", ">", ">=", "==", "!="})
 
 
 def _python_version_literals(expression: str) -> list[tuple[int, int]] | None:
-    """The `"X.Y"` literals of a `python_version`-only marker, or ``None`` if it is not one."""
+    """The `"X.Y"` literals of a `python_version`-only marker, or ``None`` if it is not one.
+
+    Besides the tokens, the shape is checked: every comparison has to set `python_version`
+    against one literal. A comparison of two literals (`"1.0" < "2.0"`) parses as a marker
+    but is not a statement about the environment, and packaging cannot evaluate it.
+    """
+    kinds: list[str] = []
     literals: list[tuple[int, int]] = []
     position = 0
     while position < len(expression):
         token = _PYTHON_VERSION_TOKEN_RE.match(expression, position)
         if token is None:
             return None
+        position = token.end()
+        text = token.group()
         literal = token.group("single")
         if literal is None:
             literal = token.group("double")
@@ -240,7 +249,25 @@ def _python_version_literals(expression: str) -> list[tuple[int, int]] | None:
             if parsed is None:
                 return None
             literals.append((int(parsed.group(1)), int(parsed.group(2))))
-        position = token.end()
+            kinds.append("literal")
+        elif text == "python_version":
+            kinds.append("variable")
+        elif text in _ORDERED_OPERATORS:
+            kinds.append("operator")
+        elif not text.isspace():
+            kinds.append(text)
+    operands = ("variable", "literal")
+    for index, kind in enumerate(kinds):
+        if kind == "operator":
+            if not 0 < index < len(kinds) - 1:
+                return None
+            if {kinds[index - 1], kinds[index + 1]} != set(operands):
+                return None
+        elif kind in operands:
+            before = kinds[index - 1] if index > 0 else None
+            after = kinds[index + 1] if index < len(kinds) - 1 else None
+            if "operator" not in (before, after):
+                return None
     return literals
 
 
@@ -293,7 +320,14 @@ def covers_every_python_version(conditions: Sequence[MarkerCondition]) -> bool:
         return False
     for major, minor in _representative_minors(literals):
         environment = {"python_version": f"{major}.{minor}"}
-        if not any(marker.evaluate(environment) for marker in markers):
+        try:
+            holds = any(marker.evaluate(environment) for marker in markers)
+        except Exception:  # pragma: no cover - the shape check rules this out
+            # The shape check should leave nothing packaging cannot evaluate. If it ever
+            # does, the marker is outside the argument, and "not covered" is the answer
+            # that keeps the old, weaker verdict.
+            return False
+        if not holds:
             return False
     return True
 

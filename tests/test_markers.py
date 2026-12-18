@@ -266,6 +266,11 @@ def test_python_version_markers_covering_every_version_are_recognised(
         ('python_version < "3.11"', 'extra == "x" or python_version >= "3.11"'),
         # Made of the right tokens, but not a marker at all.
         ('python_version < "3.11"', '(python_version >= "3.11"'),
+        # Made of the right tokens, but comparing two literals or two variables.
+        ('python_version >= "0.0" or "1.0" < "2.0"',),
+        ('python_version >= "0.0" or python_version < python_version',),
+        ('python_version >= "0.0" or "1.0"',),
+        ('< "3.0"', 'python_version >= "3.0"'),
     ],
 )
 def test_python_version_markers_with_a_gap_or_another_shape_are_not(
