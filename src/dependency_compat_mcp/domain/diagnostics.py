@@ -83,6 +83,7 @@ type NoticeCode = Literal[
     "runtime_named_as_package",
     "same_package",
     "same_package_runtime_requirement_changed",
+    "same_package_dependencies_changed",
     "no_wheel_for_runtime",
     "no_distribution_for_runtime",
     "wheels_built_for_cpython",
@@ -145,6 +146,7 @@ NOTICE_CODES: Final[tuple[NoticeCode, ...]] = (
     "runtime_named_as_package",
     "same_package",
     "same_package_runtime_requirement_changed",
+    "same_package_dependencies_changed",
     "no_wheel_for_runtime",
     "no_distribution_for_runtime",
     "wheels_built_for_cpython",
@@ -301,6 +303,12 @@ NOTICE_DETAILS: Final[dict[NoticeCode, str]] = {
         "the runtime range each release states, older release first, as "
         "'Requires-Python >=3.7 in 2.31.0, >=3.8 in 2.32.3' ('none' for a release that "
         "states none)"
+    ),
+    "same_package_dependencies_changed": (
+        "how the dependencies every default install applies differ, older release to "
+        "newer, one item per package joined by '; ', as 'added pydantic-core "
+        "==2.27.2; dropped chardet; changed urllib3 <2 to <3' (each range as its "
+        "release states it)"
     ),
     "subject_newest_in_line": _NEWEST_IN_LINE,
     "counterpart_newest_in_line": _NEWEST_IN_LINE,

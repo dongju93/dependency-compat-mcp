@@ -2565,6 +2565,183 @@ def test_the_same_range_in_both_releases_is_not_repeated() -> None:
     assert [n["code"] for n in result["notices"]] == ["same_package"]
 
 
+def test_two_releases_name_the_default_dependencies_that_changed() -> None:
+    """Added, dropped and changed packages read older release first, one per item."""
+    fetcher = FakeFetcher(
+        payloads={
+            pypi_url("pydantic", "2.10.4"): pypi_release(
+                "pydantic",
+                "2.10.4",
+                requires_dist=[
+                    "annotated-types>=0.6.0",
+                    "pydantic-core==2.27.2",
+                    "typing-extensions>=4.12.2",
+                    'email-validator>=2.0.0; extra == "email"',
+                ],
+            ),
+            pypi_url("pydantic", "1.10.19"): pypi_release(
+                "pydantic",
+                "1.10.19",
+                requires_dist=[
+                    "typing-extensions>=4.2.0",
+                    'dataclasses>=0.6; python_version < "3.7"',
+                    "six",
+                ],
+            ),
+        }
+    )
+    result = _check(
+        build_service(fetcher),
+        ("pypi", "pydantic", "2.10.4"),
+        ("pypi", "pydantic", "1.10.19"),
+    )
+
+    detail = (
+        "added annotated-types >=0.6.0; added pydantic-core ==2.27.2; dropped six; "
+        "changed typing-extensions >=4.2.0 to >=4.12.2"
+    )
+    assert [(n["code"], n["detail"]) for n in result["notices"]] == [
+        ("same_package", None),
+        ("same_package_dependencies_changed", detail),
+    ]
+    assert result["summary"].endswith(
+        f" Their default dependencies differ, older to newer: {detail}."
+    )
+
+
+def test_optional_npm_dependencies_are_left_out_of_the_comparison() -> None:
+    fetcher = FakeFetcher(
+        payloads={
+            npm_url("express", "4.21.2"): npm_manifest(
+                "express",
+                "4.21.2",
+                dependencies={"debug": "2.6.9"},
+                optional_dependencies={"fsevents": "^2.0.0"},
+            ),
+            npm_url("express", "5.0.0"): npm_manifest(
+                "express",
+                "5.0.0",
+                dependencies={"debug": "4.3.6"},
+                peer_dependencies={"typescript": ">=5"},
+                optional_peers=("typescript",),
+            ),
+        }
+    )
+    result = _check(
+        build_service(fetcher),
+        ("npm", "express", "5.0.0"),
+        ("npm", "express", "4.21.2"),
+    )
+
+    assert (
+        "same_package_dependencies_changed",
+        "changed debug 2.6.9 to 4.3.6",
+    ) in [(n["code"], n["detail"]) for n in result["notices"]]
+
+
+def test_a_changed_npm_alias_is_named_with_the_package_it_installs() -> None:
+    fetcher = FakeFetcher(
+        payloads={
+            npm_url("cliui", "7.0.4"): npm_manifest(
+                "cliui",
+                "7.0.4",
+                dependencies={"string-width-cjs": "npm:string-width@^4.2.0"},
+            ),
+            npm_url("cliui", "8.0.1"): npm_manifest(
+                "cliui",
+                "8.0.1",
+                dependencies={"string-width-cjs": "npm:string-width@^5.1.2"},
+            ),
+        }
+    )
+    result = _check(
+        build_service(fetcher),
+        ("npm", "cliui", "8.0.1"),
+        ("npm", "cliui", "7.0.4"),
+    )
+
+    assert (
+        "same_package_dependencies_changed",
+        "changed string-width-cjs npm:string-width@^4.2.0 to npm:string-width@^5.1.2",
+    ) in [(n["code"], n["detail"]) for n in result["notices"]]
+
+
+def test_an_extra_the_caller_selects_is_not_read_as_a_release_change() -> None:
+    """Both releases guard PySocks behind the same extra; only one side selects it."""
+    requires = ["urllib3<3", 'PySocks!=1.5.7,>=1.5.6; extra == "socks"']
+    fetcher = FakeFetcher(
+        payloads={
+            pypi_url("requests", "2.31.0"): pypi_release(
+                "requests", "2.31.0", requires_dist=requires
+            ),
+            pypi_url("requests", "2.32.3"): pypi_release(
+                "requests", "2.32.3", requires_dist=requires
+            ),
+        }
+    )
+    result = _check(
+        build_service(fetcher),
+        ("pypi", "requests", "2.32.3", ["socks"]),
+        ("pypi", "requests", "2.31.0"),
+    )
+
+    assert all(
+        n["code"] != "same_package_dependencies_changed" for n in result["notices"]
+    )
+
+
+def test_a_long_dependency_change_list_is_left_to_the_notice() -> None:
+    older = {f"package-{index:02d}": "^1.0.0" for index in range(12)}
+    newer = {f"package-{index:02d}": "^2.0.0" for index in range(12)}
+    fetcher = FakeFetcher(
+        payloads={
+            npm_url("express", "4.21.2"): npm_manifest(
+                "express", "4.21.2", dependencies=older
+            ),
+            npm_url("express", "5.0.0"): npm_manifest(
+                "express", "5.0.0", dependencies=newer
+            ),
+        }
+    )
+    result = _check(
+        build_service(fetcher),
+        ("npm", "express", "4.21.2"),
+        ("npm", "express", "5.0.0"),
+    )
+
+    detail = next(
+        n["detail"]
+        for n in result["notices"]
+        if n["code"] == "same_package_dependencies_changed"
+    )
+    assert detail.count("; ") == 11
+    assert result["summary"].endswith(
+        " Their default dependencies differ too; the "
+        "same_package_dependencies_changed notice lists each change."
+    )
+
+
+def test_a_release_without_a_recorded_dependency_list_is_not_compared() -> None:
+    """PyPI's null Requires-Dist may mean the list was never recorded, not empty."""
+    fetcher = FakeFetcher(
+        payloads={
+            pypi_url("requests", "2.31.0"): pypi_release(
+                "requests", "2.31.0", requires_dist=["urllib3<3,>=1.21.1"]
+            ),
+            pypi_url("requests", "2.32.3"): pypi_release("requests", "2.32.3"),
+        }
+    )
+    result = _check(
+        build_service(fetcher),
+        ("pypi", "requests", "2.32.3"),
+        ("pypi", "requests", "2.31.0"),
+    )
+
+    assert all(
+        n["code"] != "same_package_dependencies_changed" for n in result["notices"]
+    )
+
+
 def test_different_packages_get_no_same_package_notice() -> None:
     fetcher = FakeFetcher(
         payloads={
