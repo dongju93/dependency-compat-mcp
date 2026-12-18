@@ -1228,6 +1228,40 @@ def test_causes_are_ordered_by_the_type_not_by_the_caller() -> None:
     assert causes(verdict) == ("conditional_claim", "uncomparable_claim")
 
 
+def test_an_environment_marker_is_narrated_before_an_extra() -> None:
+    """An extra applies only when opted into; a platform marker can apply to any install.
+
+    Alphabetical order would put `extra == "aiomysql"` first, as it did for sqlalchemy
+    2.0.36 x greenlet, and the summary would open on the least likely reading.
+    """
+
+    def guard(kind: str, expression: str, variable: str) -> ConditionalClaim:
+        return ConditionalClaim(
+            condition=ClaimGuard(
+                kind=kind,  # pyrefly: ignore[bad-argument-type]
+                expression=expression,
+                variables=(variable,),
+            ),
+            evidence_ids=(f"ev-{expression}",),
+        )
+
+    verdict = Unknown(
+        reason="insufficient_evidence",
+        notices=(),
+        limitations=(),
+        causes=(
+            guard("extra_marker", 'extra == "asyncio"', "extra"),
+            guard("environment_marker", 'python_version < "3.13"', "python_version"),
+            guard("extra_marker", 'extra == "aiomysql"', "extra"),
+        ),
+    )
+    assert [
+        cause.condition.expression
+        for cause in verdict.causes
+        if isinstance(cause, ConditionalClaim)
+    ] == ['python_version < "3.13"', 'extra == "aiomysql"', 'extra == "asyncio"']
+
+
 def test_causes_sharing_an_identity_are_merged_and_keep_every_source() -> None:
     verdict = Unknown(
         reason="insufficient_evidence",

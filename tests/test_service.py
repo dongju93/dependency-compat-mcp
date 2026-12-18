@@ -1985,6 +1985,33 @@ def test_an_extra_guard_is_reported_as_an_extra_not_an_environment() -> None:
     assert "selects no extra" in result["summary"]
 
 
+def test_a_platform_marker_leads_the_summary_over_any_extra() -> None:
+    """sqlalchemy 2.0.36 needs greenlet on common platforms and under six async extras."""
+    fetcher = FakeFetcher(
+        payloads={
+            pypi_url("app", "1.0"): pypi_release(
+                "app",
+                "1.0",
+                requires_dist=[
+                    'helper!=0.4.17; python_version < "3.13" and '
+                    'platform_machine == "x86_64"',
+                    'helper!=0.4.17; extra == "asyncio"',
+                    'helper!=0.4.17; extra == "aiomysql"',
+                ],
+            ),
+            pypi_url("helper", "1.5"): pypi_release("helper", "1.5"),
+        }
+    )
+    result = _check(
+        build_service(fetcher), ("pypi", "app", "1.0"), ("pypi", "helper", "1.5")
+    )
+
+    first = result["decision_causes"][0]
+    assert first["condition"]["kind"] == "environment_marker"
+    assert "platform_machine" in result["summary"]
+    assert "aiomysql" not in result["summary"]
+
+
 def test_every_cause_cites_evidence_that_resolves_in_the_same_response() -> None:
     result = _check(
         build_service(_app_requiring('sys_platform == "win32"')),
