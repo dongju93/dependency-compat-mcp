@@ -176,6 +176,7 @@ type OtherUnprovenKind = Literal[
     "tier_c_only",
     "claim_outside_range",
     "uncomparable_claim",
+    "declared_without_range",
 ]
 
 type UnprovenKind = Literal["open_upper_bound"] | OtherUnprovenKind
@@ -200,6 +201,7 @@ CAUSE_KINDS: Final[tuple[CauseKind, ...]] = (
     "tier_c_only",
     "claim_outside_range",
     "uncomparable_claim",
+    "declared_without_range",
 )
 
 _CAUSE_ORDER: Final[dict[CauseKind, int]] = {

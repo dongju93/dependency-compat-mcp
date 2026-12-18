@@ -141,6 +141,7 @@ def gate(
     scheme: VersionScheme = "pep440",
     condition: MarkerCondition | None = None,
     evidence_id: str = "ev-gate",
+    not_a_range: bool = False,
 ) -> InstallationGate:
     return InstallationGate(
         declared_about=TargetId.of(about),
@@ -152,6 +153,7 @@ def gate(
         lower_bound=None,
         condition=condition,
         evidence_id=evidence_id,
+        not_a_range=not_a_range,
     )
 
 
@@ -1232,6 +1234,7 @@ _CLAIM_SETS: tuple[tuple[str, ...], ...] = (
     ("gate_extra",),
     ("gate_dead",),
     ("gate_semver",),
+    ("gate_url",),
     ("supports",),
     ("supports_other",),
     ("excludes",),
@@ -1323,6 +1326,13 @@ def _claim(kind: str, about: Target) -> Claim:
             )
         case "gate_semver":
             return gate("^1.0.0", about=about, scheme="semver", evidence_id="ev-semver")
+        case "gate_url":
+            return gate(
+                "https://example.invalid/dep.tgz",
+                about=about,
+                evidence_id="ev-url",
+                not_a_range=True,
+            )
         case "supports":
             return statement(
                 "supports", admitted, about=about, evidence_id="ev-supports"
@@ -1450,6 +1460,20 @@ def test_every_cause_evidence_id_comes_from_the_claims() -> None:
         for cause in verdict.causes:
             assert cause_evidence_ids(cause)
             assert set(cause_evidence_ids(cause)) <= claimed, evaluation_input
+
+
+def test_a_declaration_without_a_range_is_its_own_cause() -> None:
+    """A URL in place of a range is a real declaration that decides nothing."""
+    verdict = evaluate(
+        evaluation(
+            gate("https://example.invalid/python.tgz", not_a_range=True),
+        )
+    )
+    assert isinstance(verdict, Unknown)
+    assert verdict.reason == "insufficient_evidence"
+    assert verdict.causes == (
+        UnprovenClaim(kind="declared_without_range", evidence_ids=("ev-gate",)),
+    )
 
 
 def test_every_produced_cause_kind_is_reachable_from_the_corpus() -> None:

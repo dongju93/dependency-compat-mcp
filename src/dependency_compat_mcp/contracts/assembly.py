@@ -295,6 +295,7 @@ def _causes_out(
                         | "tier_c_only"
                         | "claim_outside_range"
                         | "uncomparable_claim"
+                        | "declared_without_range"
                     ):
                         out.append(UnprovenClaimOut(kind=kind, evidence_ids=public_ids))
                     case never:

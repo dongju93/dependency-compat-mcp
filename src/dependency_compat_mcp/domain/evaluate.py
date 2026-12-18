@@ -351,12 +351,19 @@ def _classify_gate(gate: InstallationGate, version: ExactVersion) -> _Outcome:
 
     if admitted is None:
         # Different schemes, or an expression this ecosystem's parser rejects. Comparing
-        # across schemes is forbidden by 03, so the claim decides nothing here.
+        # across schemes is forbidden by 03, so the claim decides nothing here. A URL or
+        # tag in place of a range is the common case, and is named apart so the caller
+        # learns that the package is declared, just not by any range.
         return _Applies(
             bucket="indeterminate",
             evidence_id=gate.evidence_id,
             cause=UnprovenClaim(
-                kind="uncomparable_claim", evidence_ids=(gate.evidence_id,)
+                kind=(
+                    "declared_without_range"
+                    if gate.not_a_range
+                    else "uncomparable_claim"
+                ),
+                evidence_ids=(gate.evidence_id,),
             ),
         )
     if admitted:

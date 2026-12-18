@@ -1003,6 +1003,33 @@ def test_a_reversed_pair_names_the_argument_the_caller_passed() -> None:
     assert "lists 5.1.4 as the latest release of django." in result["summary"]
 
 
+def test_a_dependency_declared_by_url_is_not_called_unrelated() -> None:
+    fetcher = FakeFetcher(
+        payloads={
+            npm_url("app", "1.0.0"): npm_manifest(
+                "app", "1.0.0", dependencies={"lib": "github:example-org/lib#v2"}
+            ),
+            npm_url("lib", "2.0.0"): npm_manifest("lib", "2.0.0"),
+        }
+    )
+    result = _check(
+        build_service(fetcher), ("npm", "app", "1.0.0"), ("npm", "lib", "2.0.0")
+    )
+
+    assert result["verdict"] == "unknown"
+    assert result["reason"] == "insufficient_evidence"
+    assert [cause["kind"] for cause in result["decision_causes"]] == [
+        "declared_without_range"
+    ]
+    assert result["summary"] == (
+        "npm:app 1.0.0 declares npm:lib 2.0.0's package by a URL, path, repository or "
+        "tag rather than a version range, so that declaration neither admits nor "
+        "excludes it."
+    )
+    (evidence,) = result["evidence"]
+    assert evidence["expression"] == "github:example-org/lib#v2"
+
+
 def test_pypi_python_that_is_not_found_points_at_the_runtime() -> None:
     fetcher = FakeFetcher(
         payloads={pypi_url("requests", "2.32.3"): pypi_release("requests", "2.32.3")}

@@ -156,6 +156,10 @@ _UNCOMPARABLE_CLAIM: Final = (
     "{declaring}'s declared expression could not be compared with {declared_about} "
     "under a single version scheme."
 )
+_DECLARED_WITHOUT_RANGE: Final = (
+    "{declaring} declares {declared_about}'s package by a URL, path, repository or tag "
+    "rather than a version range, so that declaration neither admits nor excludes it."
+)
 # Appended when the open upper bound is the narrated cause and the registry names the
 # declaring release itself as its latest: the cause's own action is then withdrawn, and
 # a caller reading only the summary must not go looking for a newer release either.
@@ -174,6 +178,7 @@ _UNPROVEN_TEMPLATES: Final[dict[UnprovenKind, str]] = {
     "tier_c_only": _TIER_C_ONLY,
     "claim_outside_range": _CLAIM_OUTSIDE_RANGE,
     "uncomparable_claim": _UNCOMPARABLE_CLAIM,
+    "declared_without_range": _DECLARED_WITHOUT_RANGE,
 }
 _EVIDENCE_NOT_FOUND: Final = (
     "No source relating {declaring} to {declared_about} was found."
@@ -272,6 +277,7 @@ TEMPLATES: Final[tuple[str, ...]] = (
     _TIER_C_ONLY,
     _CLAIM_OUTSIDE_RANGE,
     _UNCOMPARABLE_CLAIM,
+    _DECLARED_WITHOUT_RANGE,
     _DECLARING_IS_LATEST,
     _ADDITIONAL_CAUSES,
     _REVERSED_SUFFIX,

@@ -1563,7 +1563,13 @@ def _claim_to_constraint(
             extra_guarded = (
                 condition is not None and condition.decidability == "extra_guarded"
             )
-            if claim.optional_peer:
+            if claim.not_a_range:
+                explanation = (
+                    "Declared by the release metadata through a URL, path, repository "
+                    "or tag rather than a version range, so it admits or excludes no "
+                    "registry release."
+                )
+            elif claim.optional_peer:
                 explanation = (
                     "Declared as an optional peer by the release metadata: npm does "
                     "not install it, but an installed copy must satisfy this range."

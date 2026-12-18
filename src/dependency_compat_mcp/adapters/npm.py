@@ -411,12 +411,16 @@ def _add_dependencies(
             # `"string-width": "npm:string-width@^4.2.0"` names the package it installs
             # under its own name, so it gates that name like a plain range would.
             raw_range = aliased[1]
-        elif _is_non_registry_specifier(raw_range):
+        elif raw_range.strip().startswith(_ALIAS_PREFIX):
+            # Another package under this name: reported by `_aliases`, never a gate on
+            # the alias name, which is not the package that gets installed.
             continue
-        if not versions.valid_expression(raw_range, "semver"):
-            # Dist-tags (`latest`), aliases and shorthands are not ranges; a claim built
-            # from one could not be compared against an exact version.
-            continue
+        # Git, tarball and file specifiers, GitHub shorthands and dist-tags (`latest`)
+        # still declare the dependency; they just name no range, so they become a gate
+        # that decides nothing rather than disappearing into "no relationship".
+        not_a_range = _is_non_registry_specifier(
+            raw_range
+        ) or not versions.valid_expression(raw_range, "semver")
 
         identifier: EvidenceId = f"npm:{section}:{dependency}"
         optional_peer = raw_name in optional
@@ -433,6 +437,7 @@ def _add_dependencies(
                 evidence_id=identifier,
                 optional_peer=optional_peer,
                 optional_dependency=section == "optionalDependencies",
+                not_a_range=not_a_range,
             )
         )
         evidence.append(
