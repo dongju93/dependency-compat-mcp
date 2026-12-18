@@ -86,9 +86,9 @@ MAX_RESPONSE_BYTES: Final = 5 * 1024 * 1024
 MAX_TRIMMED_RESPONSE_BYTES: Final = 48 * 1024 * 1024
 """Body ceiling for a document read with ``keep``, of which only a few top-level keys stay.
 
-Such a document is parsed without ever being built in full (see :func:`_trimming_hook`),
-so the extra room costs the body bytes and a transient ASCII copy, not the tens of
-times larger object tree a plain parse would build. npm's full package documents
+Such a document is walked without building what it drops (see :func:`_parse_trimmed`),
+so the extra room costs the body's bytes and nothing more, not the many times larger
+object tree a plain parse would build. npm's full package documents
 (packuments) need it: react's is 7 MiB, typescript's 16 MiB and vite's 37 MiB, and the
 only part read is their ``time`` map of a few hundred KiB.
 """
@@ -204,8 +204,8 @@ class JsonFetcher(Protocol):
         """Fetch ``url`` and parse it as JSON.
 
         With ``keep``, the document may be as large as :data:`MAX_TRIMMED_RESPONSE_BYTES`,
-        and its top-level object keeps only the keys in ``keep``, each only when its value
-        is a string or an object whose values are all strings.
+        and its top-level object keeps only the keys in ``keep``. Each kept value is
+        parsed as it is, but must itself fit within :data:`MAX_RESPONSE_BYTES`.
         """
         ...
 
@@ -452,58 +452,122 @@ class HttpxJsonFetcher:
                 else:
                     # Off the event loop: a 37 MiB document takes a few hundred ms to
                     # scan, and every other request would wait for it.
-                    payload = await asyncio.to_thread(_parse_trimmed, body, keep)
+                    payload = await asyncio.to_thread(
+                        _parse_trimmed, body, keep, self._max_bytes
+                    )
             except json.JSONDecodeError, UnicodeDecodeError:
                 return HttpFailed(url=reported_url, detail="invalid_json")
+            except _TrimmedValueTooLarge:
+                return oversized
             return HttpOk(url=reported_url, payload=payload, retrieved_at=self._clock())
 
 
-_NON_ASCII: Final = re.compile(rb"[\x80-\xff]+")
+_TOKEN: Final = re.compile(rb'"[^"\\]*(?:\\.[^"\\]*)*"|[{}\[\]]')
+"""A JSON string, or one bracket. Everything a trimmed read must see is one of the two."""
+
+_OPENERS: Final = frozenset(b"{[")
+_QUOTE: Final = ord('"')
+_COLON: Final = ord(":")
+_WHITESPACE: Final = b" \t\r\n"
 
 
-def _parse_trimmed(body: bytearray, keep: frozenset[str]) -> object:
-    """Parse ``body`` keeping only ``keep`` of the top-level object. Pure.
+def _parse_trimmed(body: bytes | bytearray, keep: frozenset[str], limit: int) -> object:
+    """Parse the ``keep`` keys of the top-level object in ``body``, skipping the rest. Pure.
 
-    Two things keep the memory of a large document small. Non-ASCII bytes can only occur
-    inside JSON strings, so each of them is overwritten with ``?`` in ``body`` itself
-    before decoding. The text is then ASCII and costs one byte per character, where a
-    single emoji in a readme would otherwise make Python store all of it at four, and no
-    second copy of the body is made. A kept string loses its non-ASCII characters the
-    same way, so ``keep`` is for values that are ASCII by definition, such as package
-    names, versions and timestamps. Second, :func:`_trimming_hook` drops every object
-    as soon as it is built, so the full object tree never exists at once.
+    Nothing outside a kept value is ever built: the body is walked as strings and
+    brackets only (:data:`_TOKEN`), which is all that is needed to tell where a top-level
+    value starts and ends. A skipped value costs no memory at all, whatever it holds, so
+    the body's size bounds this read. Each kept value is then parsed whole and as it is,
+    leaving its validation to the caller, but only up to ``limit`` bytes, so no kept value
+    is larger than a plain read would allow. A document that is not an object is parsed
+    as a plain read would, under the same ``limit``.
+
+    The skipped parts are checked only for balanced brackets and closed strings; a
+    document that is wrong inside them in some other way may still be read. The time
+    taken grows with the number of strings and brackets: about half a second for vite's
+    37 MiB packument, and a few seconds for a body at the ceiling made of nothing but
+    empty arrays.
+
+    Raises:
+        json.JSONDecodeError, UnicodeDecodeError: The structure or a kept value is invalid.
+        _TrimmedValueTooLarge: A kept value, or a document that is not an object, is
+            over ``limit``.
     """
-    for match in _NON_ASCII.finditer(body):
-        body[match.start() : match.end()] = b"?" * (match.end() - match.start())
-    text = body.decode("ascii")
-    payload = json.loads(
-        text, object_pairs_hook=lambda pairs: _trimming_hook(pairs, keep)
-    )
-    if type(payload) is dict:
-        # The hook kept an all-string object whole; at the top level that is not allowed.
-        return _trimming_hook(list(payload.items()), keep, whole=False)
-    return payload
+    start = _skip_whitespace(body, 0)
+    if start == len(body) or body[start] != ord("{"):
+        if len(body) > limit:
+            raise _TrimmedValueTooLarge
+        return json.loads(body)
+
+    kept: dict[str, object] = {}
+    depth = 0
+    pending: tuple[str, int] | None = None  # a kept key whose value has started
+    for match in _TOKEN.finditer(body, start):
+        first = body[
+            match.start()
+        ]  # not match.group(): a skipped string is never copied
+        if first == _QUOTE:
+            if depth != 1:
+                continue
+            following = _skip_whitespace(body, match.end())
+            if following < len(body) and body[following] == _COLON:
+                if pending is not None:
+                    _keep(kept, pending, body, match.start(), limit, scalar=True)
+                    pending = None
+                key = json.loads(match.group())
+                if key in keep:
+                    pending = (key, _skip_whitespace(body, following + 1))
+            elif pending is not None:
+                _keep(kept, pending, body, match.end(), limit)
+                pending = None
+        elif first in _OPENERS:
+            depth += 1
+        else:
+            if depth == 1 and pending is not None:
+                # A kept number, ``true``, ``false`` or ``null`` that ends the object.
+                _keep(kept, pending, body, match.start(), limit, scalar=True)
+                pending = None
+            depth -= 1
+            if depth < 0:
+                raise json.JSONDecodeError("Unbalanced bracket", "", match.start())
+            if depth == 1 and pending is not None:
+                _keep(kept, pending, body, match.end(), limit)
+                pending = None
+            if depth == 0:
+                if _skip_whitespace(body, match.end()) != len(body):
+                    raise json.JSONDecodeError("Extra data", "", match.end())
+                return kept
+    raise json.JSONDecodeError("Unterminated document", "", len(body))
 
 
-def _trimming_hook(
-    pairs: list[tuple[str, object]], keep: frozenset[str], *, whole: bool = True
-) -> object:
-    """Build one JSON object, keeping only what a trimmed read promises.
+class _TrimmedValueTooLarge(Exception):
+    """A kept value of a trimmed read is over the plain read's ceiling."""
 
-    The hook cannot see how deep the object is, so the rule is local: an object whose
-    values are all strings is kept whole (it may be the value of a kept key), and any other
-    object keeps only the ``keep`` keys whose values are strings or such objects. A kept
-    key nested deeper is therefore dropped by its parent unless every ancestor key is also
-    in ``keep``. ``whole=False`` applies the second half of the rule alone, which is how
-    the top level ends up with exactly the promised keys.
-    """
-    if whole and all(type(value) is str for _, value in pairs):
-        return dict(pairs)
-    return {
-        key: value
-        for key, value in pairs
-        if key in keep and (type(value) is str or type(value) is dict)
-    }
+
+def _keep(
+    kept: dict[str, object],
+    pending: tuple[str, int],
+    body: bytes | bytearray,
+    end: int,
+    limit: int,
+    *,
+    scalar: bool = False,
+) -> None:
+    """Parse ``body[start:end]`` as the value of a kept key; a later duplicate wins."""
+    key, start = pending
+    if scalar:
+        # The span runs up to the next token, so it ends with ``,`` and blanks.
+        while end > start and body[end - 1] in b", \t\r\n":
+            end -= 1
+    if end - start > limit:
+        raise _TrimmedValueTooLarge
+    kept[key] = json.loads(bytes(body[start:end]))
+
+
+def _skip_whitespace(body: bytes | bytearray, index: int) -> int:
+    while index < len(body) and body[index] in _WHITESPACE:
+        index += 1
+    return index
 
 
 def _build_client(attempt_timeout: float) -> httpx2.AsyncClient:

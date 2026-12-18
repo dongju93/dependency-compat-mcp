@@ -12,8 +12,8 @@ documents as the time each version was published. That document grows with every
 a package has ever had, so it is read by :meth:`NpmAdapter.fetch_publish_times` only when
 a verdict actually waits on release order. It is read trimmed to :data:`PACKUMENT_KEYS`,
 under the larger ceiling :data:`~dependency_compat_mcp.infra.http.MAX_TRIMMED_RESPONSE_BYTES`
-that such a read allows: the rest of the document is dropped while it is parsed, so its
-size costs bytes and never an object tree. A packument past even that ceiling leaves the
+that such a read allows: the rest of the document is skipped without being parsed, so
+its size costs bytes and never an object tree. A packument past even that ceiling leaves the
 order unavailable.
 
 The tier split here is the one 03 argues for explicitly:
@@ -161,8 +161,8 @@ def release_url(target: NpmTarget) -> str:
 
 
 PACKUMENT_KEYS: Final = frozenset({"name", "time"})
-"""The packument keys this server reads. Everything else is dropped while parsing, which
-is what lets the large packuments of popular packages (vite's is 37 MiB) be read at all."""
+"""The packument keys this server reads. Everything else is skipped unparsed, which is
+what lets the large packuments of popular packages (vite's is 37 MiB) be read at all."""
 
 
 def packument_url(name: CanonicalName) -> str:
