@@ -2489,6 +2489,82 @@ def test_two_releases_of_one_package_are_noticed() -> None:
     )
 
 
+def test_two_releases_name_the_python_ranges_they_state_older_first() -> None:
+    """The newer release is the subject here; the older one's range still comes first."""
+    fetcher = FakeFetcher(
+        payloads={
+            pypi_url("requests", "2.32.3"): pypi_release(
+                "requests", "2.32.3", requires_python=">=3.8"
+            ),
+            pypi_url("requests", "2.31.0"): pypi_release(
+                "requests", "2.31.0", requires_python=">=3.7"
+            ),
+        }
+    )
+    result = _check(
+        build_service(fetcher),
+        ("pypi", "requests", "2.32.3"),
+        ("pypi", "requests", "2.31.0"),
+    )
+
+    assert [(n["code"], n["detail"]) for n in result["notices"]] == [
+        ("same_package", None),
+        (
+            "same_package_runtime_requirement_changed",
+            "Requires-Python >=3.7 in 2.31.0, >=3.8 in 2.32.3",
+        ),
+    ]
+    assert result["summary"].endswith(
+        " The two releases state different Python requirements: "
+        "Requires-Python >=3.7 in 2.31.0, >=3.8 in 2.32.3."
+    )
+
+
+def test_a_release_that_states_no_node_range_reads_as_none() -> None:
+    fetcher = FakeFetcher(
+        payloads={
+            npm_url("express", "4.21.2"): npm_manifest("express", "4.21.2"),
+            npm_url("express", "5.0.0"): npm_manifest(
+                "express", "5.0.0", engines={"node": ">= 18"}
+            ),
+        }
+    )
+    result = _check(
+        build_service(fetcher),
+        ("npm", "express", "4.21.2"),
+        ("npm", "express", "5.0.0"),
+    )
+
+    assert (
+        "same_package_runtime_requirement_changed",
+        "engines.node none in 4.21.2, >= 18 in 5.0.0",
+    ) in [(n["code"], n["detail"]) for n in result["notices"]]
+    assert result["summary"].endswith(
+        " The two releases state different Node.js requirements: "
+        "engines.node none in 4.21.2, >= 18 in 5.0.0."
+    )
+
+
+def test_the_same_range_in_both_releases_is_not_repeated() -> None:
+    fetcher = FakeFetcher(
+        payloads={
+            pypi_url("requests", "2.32.3"): pypi_release(
+                "requests", "2.32.3", requires_python=">=3.8"
+            ),
+            pypi_url("requests", "2.32.2"): pypi_release(
+                "requests", "2.32.2", requires_python=">=3.8"
+            ),
+        }
+    )
+    result = _check(
+        build_service(fetcher),
+        ("pypi", "requests", "2.32.2"),
+        ("pypi", "requests", "2.32.3"),
+    )
+
+    assert [n["code"] for n in result["notices"]] == ["same_package"]
+
+
 def test_different_packages_get_no_same_package_notice() -> None:
     fetcher = FakeFetcher(
         payloads={

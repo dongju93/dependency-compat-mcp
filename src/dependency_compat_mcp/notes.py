@@ -124,6 +124,70 @@ def _note_same_package(verdict: Verdict, relation: ResolvedRelation) -> Verdict:
     )
 
 
+# The runtime each registry's releases state a range for, and the field it is read from.
+_RUNTIME_REQUIREMENTS: Final[dict[type, tuple[TargetId, str]]] = {
+    PyPITarget: (
+        TargetId(namespace="runtime", name=CanonicalName("python")),
+        "Requires-Python",
+    ),
+    NpmTarget: (
+        TargetId(namespace="runtime", name=CanonicalName("node")),
+        "engines.node",
+    ),
+}
+
+
+def _note_runtime_requirement_change(
+    verdict: Verdict,
+    relation: ResolvedRelation,
+    declaring: ReleaseDocument | None,
+    declared: ReleaseDocument | None,
+) -> Verdict:
+    """Name the runtime range each release states when two releases of one package differ.
+
+    ``same_package`` says the pair has no answer, which is right, but the caller asking it
+    usually wants to move between the two releases, and one fact the server already read
+    bears on that directly: requests 2.32.3 states ``Requires-Python >=3.8`` where 2.31.0
+    stated ``>=3.7``. The ranges are quoted as each release states them, older release
+    first, with ``none`` for a release that states none; ranges guarded by a marker are
+    left out, since which one applies depends on an environment the pair does not name.
+    Nothing is said when both releases state the same range.
+    """
+    if (
+        declaring is None
+        or declared is None
+        or not any(notice.code == "same_package" for notice in verdict.notices)
+        or not isinstance(relation.declaring, PyPITarget | NpmTarget)
+    ):
+        return verdict
+    runtime, field = _RUNTIME_REQUIREMENTS[type(relation.declaring)]
+
+    def stated(document: ReleaseDocument) -> str:
+        ranges = dict.fromkeys(
+            claim.expression
+            for claim in document.claims
+            if isinstance(claim, InstallationGate | CompatibilityStatement)
+            and claim.declared_about == runtime
+            and (not isinstance(claim, InstallationGate) or claim.condition is None)
+        )
+        return " and ".join(ranges) if ranges else "none"
+
+    (older, older_doc), (newer, newer_doc) = (
+        ((relation.declared_about, declared), (relation.declaring, declaring))
+        if versions.precedes(
+            relation.declared_about.version, relation.declaring.version
+        )
+        else ((relation.declaring, declaring), (relation.declared_about, declared))
+    )
+    before, after = stated(older_doc), stated(newer_doc)
+    if before == after:
+        return verdict
+    detail = f"{field} {before} in {older.version}, {after} in {newer.version}"
+    return _with_notice(
+        verdict, Notice(code="same_package_runtime_requirement_changed", detail=detail)
+    )
+
+
 def _wheels_evidence(
     document: ReleaseDocument, target: PyPITarget, substantiates: str
 ) -> NarrativeEvidence | None:
@@ -1338,6 +1402,7 @@ def annotate(
     )
     verdict = _note_runtime_lookalike(verdict, relation)
     verdict = _note_same_package(verdict, relation)
+    verdict = _note_runtime_requirement_change(verdict, relation, declaring, declared)
     verdict = _note_engines_node_mismatch(verdict, relation, declaring)
     verdict = _note_engines_node_undeclared(verdict, relation, declaring)
     verdict, wheel_evidence = _note_wheel_coverage(verdict, relation, declaring)
