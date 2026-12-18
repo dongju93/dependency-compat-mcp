@@ -95,6 +95,9 @@ EXPECTED_TEMPLATES: tuple[str, ...] = (
     " {declaring} lists {package} as a peer, so it uses the project's own {package}; "
     "npm 7 and later stop the install with ERESOLVE when the project depends on "
     "{declared_about} directly, unless --legacy-peer-deps or --force is set.",
+    " A Python environment holds one copy of {package}, so pip and uv cannot install "
+    "{declaring} together with {declared_about}; pip 20.3 and later stop with "
+    "ResolutionImpossible.",
     "No release was found for {declaring} or {declared_about}, "
     "so the pair was not evaluated.",
     "No release was found for {declaring}, so the pair was not evaluated.",

@@ -436,6 +436,7 @@ class CompatibilityService:
         verdict = _note_prerelease_exclusion(verdict, relation, declaring_side)
         verdict = _note_nested_copy(verdict, relation, declaring_side)
         verdict = _note_peer_conflict(verdict, relation, declaring_side)
+        verdict = _note_resolution_conflict(verdict, relation, declaring_side)
         verdict, platform_evidence = _note_platform_restriction(verdict, declared_side)
         return self._check_result(
             relation,
@@ -1885,6 +1886,40 @@ def _note_peer_conflict(
     notice = Notice(
         code="counterpart_peer_conflict", evidence_ids=verdict.verdict_evidence_ids
     )
+    return replace(verdict, notices=sorted_notices((*verdict.notices, notice)))
+
+
+def _note_resolution_conflict(
+    verdict: Verdict,
+    relation: ResolvedRelation,
+    declaring_side: _Collected,
+) -> Verdict:
+    """Say so when a Requires-Dist exclusion means pip and uv cannot resolve the pair.
+
+    tensorflow 2.18.0 requires ``numpy<2.1.0,>=1.26.0``, so numpy 2.1.0 is ``unsupported``.
+    A Python environment holds one copy of each distribution, so unlike npm there is no
+    nested copy to fall back on: pip's resolver (20.3 and later) stops with
+    ResolutionImpossible and uv finds no solution when both are pinned. The note is the
+    PyPI counterpart of ``counterpart_peer_conflict`` and is added only when every range
+    the verdict cites is a Requires-Dist gate of the subject.
+    """
+    document = declaring_side.document
+    if (
+        document is None
+        or not isinstance(verdict, Unsupported)
+        or not isinstance(relation.declaring, PyPITarget)
+        or not isinstance(relation.declared_about, PyPITarget)
+    ):
+        return verdict
+    gates = {
+        claim.evidence_id
+        for claim in document.claims
+        if isinstance(claim, InstallationGate) and not claim.not_a_range
+    }
+    cited = verdict.verdict_evidence_ids
+    if not cited or not all(identifier in gates for identifier in cited):
+        return verdict
+    notice = Notice(code="counterpart_resolution_conflict", evidence_ids=cited)
     return replace(verdict, notices=sorted_notices((*verdict.notices, notice)))
 
 
