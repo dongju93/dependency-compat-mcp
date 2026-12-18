@@ -76,6 +76,8 @@ type NoticeCode = Literal[
     "counterpart_yanked",
     "subject_deprecated",
     "counterpart_deprecated",
+    "subject_project_status",
+    "counterpart_project_status",
     "gate_contradicts_statement",
     "counterpart_declares_subject",
     "runtime_named_as_package",
@@ -132,6 +134,8 @@ NOTICE_CODES: Final[tuple[NoticeCode, ...]] = (
     "counterpart_yanked",
     "subject_deprecated",
     "counterpart_deprecated",
+    "subject_project_status",
+    "counterpart_project_status",
     "gate_contradicts_statement",
     "counterpart_declares_subject",
     "runtime_named_as_package",
@@ -210,6 +214,11 @@ class Notice:
 
 _YANK_REASON: Final = "the publisher's PEP 592 yank reason, verbatim"
 _DEPRECATION: Final = "the npm deprecation message, verbatim"
+_PROJECT_STATUS: Final = (
+    "the PEP 792 status PyPI's index gives the whole project (archived, deprecated or "
+    "quarantined), followed by the maintainers' reason verbatim when the index states "
+    "one, as 'archived: superseded by redis'"
+)
 _LATEST: Final = "the release the registry lists as latest"
 _LOWERCASE: Final = (
     "for an npm name with capitals, the lowercase spelling the registry does have"
@@ -235,6 +244,8 @@ NOTICE_DETAILS: Final[dict[NoticeCode, str]] = {
     "counterpart_yanked": _YANK_REASON,
     "subject_deprecated": _DEPRECATION,
     "counterpart_deprecated": _DEPRECATION,
+    "subject_project_status": _PROJECT_STATUS,
+    "counterpart_project_status": _PROJECT_STATUS,
     "wheels_built_for_cpython": _WHEEL_COVERAGE,
     "wheels_built_for_cpython_only": _WHEEL_COVERAGE,
     "platform_restricted": _PLATFORM,

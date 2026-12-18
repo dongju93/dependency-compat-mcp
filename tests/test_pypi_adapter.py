@@ -26,6 +26,8 @@ from dependency_compat_mcp.adapters.protocol import (
     LatestRelease,
     LatestReleaseFailed,
     LookupFailed,
+    ProjectStatus,
+    ProjectStatusFailed,
     ReleaseDocument,
     ReleaseNotFound,
     evidence_index,
@@ -36,6 +38,7 @@ from dependency_compat_mcp.adapters.pypi import (
     PyPIAdapter,
     parse_core_metadata,
     parse_latest,
+    parse_project_status,
     parse_release,
     with_core_metadata,
 )
@@ -604,6 +607,87 @@ def test_an_unread_project_document_names_no_latest(
 ) -> None:
     latest = run(PyPIAdapter(FakeFetcher(result)).fetch_latest(SAMPLE_NAME))
     assert latest == LatestReleaseFailed(detail=detail)
+
+
+# --------------------------------------------------------------------------------------
+# PEP 792 project status
+# --------------------------------------------------------------------------------------
+
+STATUS_URL = (
+    "https://pypi.org/simple/sample-project/?format=application/vnd.pypi.simple.v1+json"
+)
+
+
+def test_the_project_status_is_read_from_the_trimmed_simple_index_page() -> None:
+    fetcher = ok({"name": "sample-project", "project-status": {"status": "archived"}})
+    status = run(PyPIAdapter(fetcher).fetch_project_status(SAMPLE_NAME))
+
+    assert status == ProjectStatus(
+        status="archived", reason=None, url=STATUS_URL, retrieved_at=RETRIEVED_AT
+    )
+    assert fetcher.requested == [STATUS_URL]
+    assert fetcher.kept == [frozenset({"project-status", "name"})]
+
+
+@pytest.mark.parametrize(
+    ("payload", "status", "reason"),
+    [
+        pytest.param({}, "active", None, id="no-status-is-active"),
+        pytest.param({"project-status": {"status": "active"}}, "active", None),
+        pytest.param(
+            {"project-status": {"status": "deprecated", "reason": " Use other. "}},
+            "deprecated",
+            "Use other.",
+            id="reason-trimmed",
+        ),
+        pytest.param(
+            {"project-status": {"status": "quarantined", "reason": "  "}},
+            "quarantined",
+            None,
+            id="blank-reason",
+        ),
+    ],
+)
+def test_a_simple_index_page_states_a_pep_792_status(
+    payload: object, status: str, reason: str | None
+) -> None:
+    parsed = parse_project_status(payload, url=STATUS_URL, retrieved_at=RETRIEVED_AT)
+
+    assert parsed == ProjectStatus(
+        status=status, reason=reason, url=STATUS_URL, retrieved_at=RETRIEVED_AT
+    )
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        pytest.param([], id="not-an-object"),
+        pytest.param({"project-status": "archived"}, id="status-not-an-object"),
+        pytest.param({"project-status": {}}, id="no-status"),
+        pytest.param({"project-status": {"status": "retired"}}, id="unknown-status"),
+        pytest.param(
+            {"project-status": {"status": "archived", "reason": 3}}, id="bad-reason"
+        ),
+    ],
+)
+def test_an_unreadable_project_status_is_invalid_not_active(payload: object) -> None:
+    assert parse_project_status(
+        payload, url=STATUS_URL, retrieved_at=RETRIEVED_AT
+    ) == ProjectStatusFailed(detail="invalid_document")
+
+
+@pytest.mark.parametrize(
+    ("result", "detail"),
+    [
+        (HttpNotFound(url=STATUS_URL), "not_found"),
+        (HttpFailed(url=STATUS_URL, detail="timeout"), "timeout"),
+    ],
+)
+def test_an_unread_simple_index_page_states_no_status(
+    result: HttpResult, detail: str
+) -> None:
+    status = run(PyPIAdapter(FakeFetcher(result)).fetch_project_status(SAMPLE_NAME))
+    assert status == ProjectStatusFailed(detail=detail)
 
 
 # --------------------------------------------------------------------------------------

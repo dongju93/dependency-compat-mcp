@@ -9,10 +9,11 @@ parsed metadata.
 """
 
 from dataclasses import replace
-from typing import Final
+from typing import Final, Literal
 
 from dependency_compat_mcp.adapters.protocol import (
     PlatformRestriction,
+    ProjectStatus,
     ReleaseDocument,
     select_claims,
 )
@@ -76,6 +77,7 @@ __all__ = [
     "extras_notice",
     "looks_for_reverse_declaration",
     "platform_environment_notice",
+    "project_status_notice",
     "requires_python_notice",
     "wheel_coverage_notice",
 ]
@@ -772,6 +774,41 @@ def _note_platform_environment(
             ),
         )
     return verdict, tuple(added)
+
+
+def project_status_notice(
+    target: Target,
+    status: ProjectStatus | None,
+    side: Literal["subject", "counterpart"],
+) -> tuple[Notice, Evidence] | None:
+    """Say so when PyPI's index marks ``target``'s whole project other than active.
+
+    PEP 792 lets maintainers mark a project archived (no further releases expected) or
+    deprecated (obsolete), and lets PyPI quarantine one it holds unsafe, which also stops
+    the index serving its files. aioredis and typed-ast are archived: no release will be
+    published for a newer Python. None of this moves a verdict about one release.
+    """
+    if status is None or status.status == "active":
+        return None
+    detail = status.status
+    if status.reason:
+        detail += f": {status.reason}"
+    evidence = NarrativeEvidence(
+        id=f"pypi:project_status:{side}",
+        tier="A",
+        source_type="registry_metadata",
+        title=f"PyPI index page for {target.name}",
+        url=status.url,
+        substantiates=(
+            f"PyPI's index marks the project {target.name} as {status.status} "
+            "(PEP 792 project status)."
+        ),
+        provenance=Fetched(retrieved_at=status.retrieved_at),
+    )
+    code: NoticeCode = (
+        "subject_project_status" if side == "subject" else "counterpart_project_status"
+    )
+    return Notice(code=code, evidence_ids=(evidence.id,), detail=detail), evidence
 
 
 def _note_runtime_build(
