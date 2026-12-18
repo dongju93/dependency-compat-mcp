@@ -97,7 +97,11 @@ _UNSUPPORTED: Final = (
 _DECLARED_RANGE: Final = " Declared range: {expression}."
 # A bare requirement (`Requires-Dist: setuptools`, npm `""`) names the package with no
 # specifier. Quoting it as above would print "Declared range: ." and read as a glitch.
-_DECLARED_NO_RANGE: Final = " Declared range: none, so any version satisfies it."
+# It must not claim every version qualifies: pip and npm still pass over a prerelease, so
+# an empty range can be the reason for `unsupported`.
+_DECLARED_NO_RANGE: Final = (
+    " Declared range: none; the requirement names no version specifier."
+)
 _RELEASE_NOT_FOUND: Final = (
     "No release was found for {declaring} or {declared_about}, "
     "so the pair was not evaluated."

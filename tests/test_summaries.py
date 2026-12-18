@@ -80,7 +80,7 @@ EXPECTED_TEMPLATES: tuple[str, ...] = (
     "{declaring} excludes {declared_about} via {rule}, "
     "backed by {evidence_count} source(s).",
     " Declared range: {expression}.",
-    " Declared range: none, so any version satisfies it.",
+    " Declared range: none; the requirement names no version specifier.",
     "No release was found for {declaring} or {declared_about}, "
     "so the pair was not evaluated.",
     "No release was found for {declaring}, so the pair was not evaluated.",
@@ -257,7 +257,9 @@ def test_a_bare_requirement_is_described_rather_than_quoted_empty() -> None:
         DIST_RELATION,
         evidence=(_range("ev-1", ""),),
     )
-    assert summary.endswith(" Declared range: none, so any version satisfies it.")
+    assert summary.endswith(
+        " Declared range: none; the requirement names no version specifier."
+    )
     assert "Declared range: ." not in summary
 
 
