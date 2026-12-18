@@ -294,6 +294,11 @@ _SAME_PACKAGE: Final = (
     "its own package, and whether moving between two releases breaks anything is not "
     "something this check can answer."
 )
+# Follows `_SAME_PACKAGE` when the two releases state different runtime ranges: the one
+# fact read for the pair that bears on moving between them.
+_RUNTIME_REQUIREMENT_CHANGED: Final = (
+    " The two releases state different {runtime} requirements: {ranges}."
+)
 # Appended when the subject also depends on the counterpart under an npm alias: the verdict
 # is about the counterpart's own name, and without this the aliased copy looks forgotten.
 _INSTALLED_UNDER_ALIAS: Final = (
@@ -607,6 +612,7 @@ TEMPLATES: Final[tuple[str, ...]] = (
     _COUNTERPART_DECLARES_CONDITIONALLY,
     _RUNTIME_LOOKALIKE,
     _SAME_PACKAGE,
+    _RUNTIME_REQUIREMENT_CHANGED,
     _NO_WHEEL_FOR_RUNTIME,
     _NO_DISTRIBUTION_FOR_RUNTIME,
     _INSTALLED_UNDER_ALIAS,
@@ -1315,6 +1321,16 @@ def _resolved_summary(
         )
     if isinstance(verdict, Unknown) and "same_package" in codes:
         summary += _SAME_PACKAGE.format(package=name_of(relation.declared_about))
+        for notice in verdict.notices:
+            if notice.code == "same_package_runtime_requirement_changed":
+                summary += _RUNTIME_REQUIREMENT_CHANGED.format(
+                    runtime=(
+                        "Python"
+                        if isinstance(relation.declaring, PyPITarget)
+                        else "Node.js"
+                    ),
+                    ranges=notice.detail,
+                )
     if relation.direction == "reversed":
         # Without this the caller cannot tell that the server answered by reading the other
         # argument's declaration, which is the one mistake 04 wants surfaced.

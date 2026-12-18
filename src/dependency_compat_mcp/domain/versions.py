@@ -41,6 +41,7 @@ __all__ = [
     "parse_semver_range",
     "parse_specifier_set",
     "position_outside",
+    "precedes",
     "rejecting_clauses",
     "release_tuple",
     "valid_expression",
@@ -467,6 +468,20 @@ def _final_releases(
 def _padded(release: tuple[int, ...]) -> tuple[int, ...]:
     """A PEP 440 release padded to three numbers, so ``5.1`` and ``5.1.0`` share a line."""
     return (*release, 0, 0)[: max(3, len(release))]
+
+
+def precedes(earlier: ExactVersion, later: ExactVersion) -> bool:
+    """Whether ``earlier`` orders before ``later`` under their scheme's own rules.
+
+    Two versions of different schemes are never ordered, and answer ``False``.
+    """
+    match earlier, later:
+        case Pep440Version(parsed=first), Pep440Version(parsed=second):
+            return first < second
+        case SemverVersion(raw=first), SemverVersion(raw=second):
+            return nodesemver.lt(first, second, loose=False)
+        case _:
+            return False
 
 
 def release_tuple(version: ExactVersion) -> tuple[int, ...]:

@@ -34,6 +34,7 @@ from dependency_compat_mcp.domain.versions import (
     newest_in_line,
     newest_release,
     position_outside,
+    precedes,
     rejecting_clauses,
 )
 
@@ -560,3 +561,11 @@ def test_the_newest_final_release_skips_prereleases_and_the_version_itself() -> 
     )
     assert newest_release(("22.17.0", "24.0.0-rc.1"), _sem("22.17.0")) is None
     assert newest_release((), _sem("1.0.0")) is None
+
+
+def test_precedes_orders_within_one_scheme_only() -> None:
+    assert precedes(_pep("2.31.0"), _pep("2.32.3"))
+    assert not precedes(_pep("2.32.3"), _pep("2.31.0"))
+    assert precedes(_sem("4.21.2"), _sem("5.0.0"))
+    assert precedes(_sem("5.0.0-rc.1"), _sem("5.0.0"))
+    assert not precedes(_pep("1.0"), _sem("2.0.0"))

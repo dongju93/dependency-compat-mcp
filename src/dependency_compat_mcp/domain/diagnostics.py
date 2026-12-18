@@ -82,6 +82,7 @@ type NoticeCode = Literal[
     "counterpart_declares_subject",
     "runtime_named_as_package",
     "same_package",
+    "same_package_runtime_requirement_changed",
     "no_wheel_for_runtime",
     "no_distribution_for_runtime",
     "wheels_built_for_cpython",
@@ -143,6 +144,7 @@ NOTICE_CODES: Final[tuple[NoticeCode, ...]] = (
     "counterpart_declares_subject",
     "runtime_named_as_package",
     "same_package",
+    "same_package_runtime_requirement_changed",
     "no_wheel_for_runtime",
     "no_distribution_for_runtime",
     "wheels_built_for_cpython",
@@ -295,6 +297,11 @@ NOTICE_DETAILS: Final[dict[NoticeCode, str]] = {
     "counterpart_package_not_found": _LOWERCASE,
     "subject_version_not_found": _LATEST,
     "counterpart_version_not_found": _LATEST,
+    "same_package_runtime_requirement_changed": (
+        "the runtime range each release states, older release first, as "
+        "'Requires-Python >=3.7 in 2.31.0, >=3.8 in 2.32.3' ('none' for a release that "
+        "states none)"
+    ),
     "subject_newest_in_line": _NEWEST_IN_LINE,
     "counterpart_newest_in_line": _NEWEST_IN_LINE,
 }
