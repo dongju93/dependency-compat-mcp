@@ -228,6 +228,12 @@ class _Applies:
     # the version for the same reason an open gate does - nobody wrote an end to it - so it
     # is subject to the same ceiling and floor rules before it may stand as support.
     open_ended: bool = False
+    # Set only on a conditional gate whose open range admits the version. Wherever its
+    # condition holds, it adds to the unconditional gates on the same release a range that
+    # neither rejects this version nor closes a ceiling, so beside a decided unconditional
+    # gate it cannot change any outcome and is not a reason for one. `numpy>=1.25; extra ==
+    # "dev"` next to `numpy>=1.23` is the common case.
+    inert: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -309,6 +315,12 @@ def _classify_gate(gate: InstallationGate, version: ExactVersion) -> _Outcome:
         # installs everywhere. A range that admits the version (or cannot be compared)
         # threatens no environment and stays plain unverified scope.
         blocks_support = admitted is False
+        inert = (
+            admitted is True
+            and not gate.bounded_above
+            and admitted_under_ceiling(gate.expression, gate.scheme, version)
+            is not True
+        )
         match condition.decidability:
             case "always_false":
                 return _DoesNotApply()
@@ -321,6 +333,7 @@ def _classify_gate(gate: InstallationGate, version: ExactVersion) -> _Outcome:
                     limitation="marker_guarded_claim",
                     cause=_conditional_cause(condition, gate.evidence_id),
                     blocks_support=blocks_support,
+                    inert=inert,
                 )
             case "extra_guarded":
                 return _Applies(
@@ -329,6 +342,7 @@ def _classify_gate(gate: InstallationGate, version: ExactVersion) -> _Outcome:
                     limitation="extra_guarded_claim",
                     cause=_conditional_cause(condition, gate.evidence_id),
                     blocks_support=blocks_support,
+                    inert=inert,
                 )
             case "always_true":
                 pass
@@ -516,6 +530,7 @@ def _classify_all(claims: Sequence[Claim], version: ExactVersion) -> _Buckets:
     closed_ceiling = False
 
     partitioned = _partitioned_gates(claims, version)
+    outcomes: list[_Outcome] = []
     for claim in claims:
         if (
             partitioned is not None
@@ -523,9 +538,17 @@ def _classify_all(claims: Sequence[Claim], version: ExactVersion) -> _Buckets:
             and claim.condition is not None
             and claim.condition.decidability == "environment_dependent"
         ):
-            outcome: _Outcome = replace(partitioned, evidence_id=claim.evidence_id)
+            outcomes.append(replace(partitioned, evidence_id=claim.evidence_id))
         else:
-            outcome = _classify(claim, version)
+            outcomes.append(_classify(claim, version))
+    # Only an unconditional gate, or a partition that covers every environment, lands in
+    # these two buckets, and either one already decides what an inert gate would add to.
+    decided_unconditionally = any(
+        isinstance(outcome, _Applies)
+        and outcome.bucket in ("gate_satisfied", "gate_violated")
+        for outcome in outcomes
+    )
+    for outcome in outcomes:
         match outcome:
             case _DoesNotApply():
                 continue
@@ -534,7 +557,9 @@ def _classify_all(claims: Sequence[Claim], version: ExactVersion) -> _Buckets:
                     grouped[bucket].append(identifier)
                 if outcome.limitation is not None:
                     limitations.append(outcome.limitation)
-                if outcome.cause is not None:
+                if outcome.cause is not None and not (
+                    outcome.inert and decided_unconditionally
+                ):
                     causes.append(outcome.cause)
                     if outcome.blocks_support:
                         support_blockers.append(outcome.cause)
