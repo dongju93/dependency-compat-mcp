@@ -92,6 +92,9 @@ EXPECTED_TEMPLATES: tuple[str, ...] = (
     " {declaring} lists {package} as a regular dependency rather than a peer, so npm "
     "installs a {package} release within that range for {declaring} alone, nested "
     "beside a different {package} the project uses; the two do not share one copy.",
+    " {declaring} lists {package} as a peer, so it uses the project's own {package}; "
+    "npm 7 and later stop the install with ERESOLVE when the project depends on "
+    "{declared_about} directly, unless --legacy-peer-deps or --force is set.",
     "No release was found for {declaring} or {declared_about}, "
     "so the pair was not evaluated.",
     "No release was found for {declaring}, so the pair was not evaluated.",

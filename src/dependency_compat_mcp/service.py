@@ -435,6 +435,7 @@ class CompatibilityService:
         )
         verdict = _note_prerelease_exclusion(verdict, relation, declaring_side)
         verdict = _note_nested_copy(verdict, relation, declaring_side)
+        verdict = _note_peer_conflict(verdict, relation, declaring_side)
         verdict, platform_evidence = _note_platform_restriction(verdict, declared_side)
         return self._check_result(
             relation,
@@ -1842,6 +1843,47 @@ def _note_nested_copy(
         return verdict
     notice = Notice(
         code="counterpart_nested_copy", evidence_ids=verdict.verdict_evidence_ids
+    )
+    return replace(verdict, notices=sorted_notices((*verdict.notices, notice)))
+
+
+def _note_peer_conflict(
+    verdict: Verdict,
+    relation: ResolvedRelation,
+    declaring_side: _Collected,
+) -> Verdict:
+    """Say so when the exclusion is a peer conflict npm refuses to install.
+
+    next 15.0.3 lists ``react`` in ``peerDependencies`` as ``^18.2.0 || 19.0.0-rc-…``, so
+    react 19.0.0 is ``unsupported``. Unlike a regular dependency, a peer is the project's
+    own copy, so npm cannot nest a second one: npm 7 and later stop the install with
+    ERESOLVE unless ``--legacy-peer-deps`` or ``--force`` is set. That holds for an
+    optional peer too, because npm checks an optional peer that is present. It is the
+    counterpart of ``counterpart_nested_copy`` and added only when every range the verdict
+    cites is a ranged npm peer, and not when the counterpart is bundled or installed
+    under an alias, which the notices in ``_COPY_NOTICES`` already explain.
+    """
+    document = declaring_side.document
+    if (
+        document is None
+        or not isinstance(verdict, Unsupported)
+        or not isinstance(relation.declaring, NpmTarget)
+        or not isinstance(relation.declared_about, NpmTarget)
+        or any(notice.code in _COPY_NOTICES for notice in verdict.notices)
+    ):
+        return verdict
+    gates = {
+        claim.evidence_id: claim
+        for claim in document.claims
+        if isinstance(claim, InstallationGate)
+    }
+    cited = [gates.get(identifier) for identifier in verdict.verdict_evidence_ids]
+    if not cited or not all(
+        gate is not None and gate.peer and not gate.not_a_range for gate in cited
+    ):
+        return verdict
+    notice = Notice(
+        code="counterpart_peer_conflict", evidence_ids=verdict.verdict_evidence_ids
     )
     return replace(verdict, notices=sorted_notices((*verdict.notices, notice)))
 
