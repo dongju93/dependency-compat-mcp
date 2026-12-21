@@ -99,6 +99,8 @@ from dependency_compat_mcp.domain.relations import (
     UnsupportedRelation,
 )
 from dependency_compat_mcp.domain.targets import (
+    NpmTarget,
+    PyPITarget,
     Target,
     TargetId,
     name_of,
@@ -120,6 +122,17 @@ def target_out(target: Target) -> TargetOut:
         namespace=namespace_of(target),
         name=str(name_of(target)),
         version=str(version_of(target)),
+        extras=(
+            sorted(str(extra) for extra in target.extras)
+            if isinstance(target, PyPITarget) and target.extras is not None
+            else None
+        ),
+        environment=(
+            dict(target.environment)
+            if isinstance(target, PyPITarget | NpmTarget)
+            and target.environment is not None
+            else None
+        ),
     )
 
 
@@ -212,6 +225,7 @@ def _notices_out(
             evidence_ids=tuple(
                 mapping[identifier] for identifier in notice.evidence_ids
             ),
+            detail=notice.detail,
         )
         for notice in notices
     )
@@ -252,13 +266,17 @@ def condition_out(condition: MarkerCondition | None) -> ConditionOut:
 
 
 def _causes_out(
-    causes: Iterable[DecisionCause], mapping: Mapping[EvidenceId, str]
+    causes: Iterable[DecisionCause],
+    mapping: Mapping[EvidenceId, str],
+    *,
+    latest_declaring_version: str | None = None,
+    declaring_is_latest: bool = False,
 ) -> tuple[DecisionCauseOut, ...]:
     out: list[DecisionCauseOut] = []
     for cause in causes:
         public_ids = tuple(mapping[i] for i in cause_evidence_ids(cause))
         match cause:
-            case ConditionalClaim(condition=condition):
+            case ConditionalClaim(condition=condition, range_reading=reading):
                 out.append(
                     ConditionalClaimOut(
                         condition=MarkerGuardOut(
@@ -267,6 +285,7 @@ def _causes_out(
                             variables=condition.variables,
                         ),
                         evidence_ids=public_ids,
+                        range_reading=reading,
                     )
                 )
             case UnprovenClaim(kind=kind):
@@ -275,7 +294,12 @@ def _causes_out(
                         out.append(
                             OpenUpperBoundOut(
                                 evidence_ids=public_ids,
-                                next_actions=("check_newer_declaring_release",),
+                                next_actions=(
+                                    ()
+                                    if declaring_is_latest
+                                    else ("check_newer_declaring_release",)
+                                ),
+                                latest_declaring_version=latest_declaring_version,
                             )
                         )
                     case (
@@ -285,8 +309,15 @@ def _causes_out(
                         | "tier_c_only"
                         | "claim_outside_range"
                         | "uncomparable_claim"
+                        | "declared_without_range"
                     ):
-                        out.append(UnprovenClaimOut(kind=kind, evidence_ids=public_ids))
+                        out.append(
+                            UnprovenClaimOut(
+                                kind=kind,
+                                evidence_ids=public_ids,
+                                position=cause.position,
+                            )
+                        )
                     case never:
                         assert_never(never)
             case _:
@@ -318,6 +349,8 @@ def build_check_result(
     evidence: Iterable[Evidence],
     referenced_evidence_ids: Iterable[EvidenceId],
     sources: Iterable[SourceCheck],
+    latest_declaring_version: str | None = None,
+    declaring_is_latest: bool = False,
 ) -> CheckCompatibilityResult:
     """Assemble a ``check_compatibility`` response from domain values.
 
@@ -371,7 +404,12 @@ def build_check_result(
             return CheckCompatibilityResult(
                 UnknownResult(
                     reason=reason,
-                    decision_causes=_causes_out(causes, mapping),
+                    decision_causes=_causes_out(
+                        causes,
+                        mapping,
+                        latest_declaring_version=latest_declaring_version,
+                        declaring_is_latest=declaring_is_latest,
+                    ),
                     **shared,
                 )
             )

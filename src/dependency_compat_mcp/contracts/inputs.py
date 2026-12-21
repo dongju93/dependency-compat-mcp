@@ -15,6 +15,8 @@ from typing import Annotated
 from pydantic import BaseModel, ConfigDict, Field
 
 from dependency_compat_mcp.domain.targets import (
+    ENVIRONMENT_VARIABLES,
+    MAX_EXTRAS,
     MAX_NAME_LENGTH,
     MAX_NAMESPACE_LENGTH,
     MAX_VERSION_LENGTH,
@@ -71,6 +73,51 @@ class TargetInput(BaseModel):
         ),
     ]
 
+    extras: Annotated[
+        list[str] | None,
+        Field(
+            default=None,
+            max_length=MAX_EXTRAS,
+            description=(
+                "PyPI only: the extras the install selects, as in pip install "
+                "fastapi[standard]==0.115.6 -> ['standard']. Requirements guarded by "
+                "extra == '...' are then settled as pip settles them: those for a "
+                "selected extra apply, the rest do not. An empty list means a plain "
+                "install. Leave it out when the extras are not known; such requirements "
+                "then stay conditional. Only the declaring side's extras are read."
+            ),
+        ),
+    ] = None
+    environment: Annotated[
+        dict[str, str] | None,
+        Field(
+            default=None,
+            max_length=len(ENVIRONMENT_VARIABLES),
+            description=(
+                "PyPI: PEP 508 environment values of the install, for example "
+                "{'python_version': '3.12', 'sys_platform': 'linux'}. Requirements whose "
+                "environment marker compares a stated value are settled as pip settles "
+                "them; comparisons on values left out stay open. Accepted keys: "
+                + ", ".join(ENVIRONMENT_VARIABLES)
+                + ". python_version is filled from python_full_version when only the "
+                "latter is given, and sys_platform, platform_system and os_name, or "
+                "the two implementation names, fill each other. Only the declaring side's environment is read; it "
+                "applies to the whole install, so a stated Python is also checked "
+                "against both releases' Requires-Python and wheels, and a stated "
+                "sys_platform or platform_machine narrows the wheels counted. Against "
+                "runtime:python the runtime is the interpreter, and an environment "
+                "naming another Python is refused. npm: the platform of the install in "
+                "npm's own --os, --cpu and --libc names, for example {'os': 'linux', "
+                "'cpu': 'x64'}, with values as Node reports them (win32, darwin; x64, "
+                "arm64; glibc, musl). A release whose os, cpu or libc fields refuse it "
+                "is noticed, as npm refuses it there with EBADPLATFORM. Runtime "
+                "targets take no environment."
+            ),
+        ),
+    ] = None
+
     def parse(self) -> Target:
         """Promote this DTO to the domain sum type, or raise ``InputError``."""
-        return parse_target(self.namespace, self.name, self.version)
+        return parse_target(
+            self.namespace, self.name, self.version, self.extras, self.environment
+        )

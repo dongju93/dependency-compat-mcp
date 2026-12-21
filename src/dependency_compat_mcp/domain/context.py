@@ -82,6 +82,9 @@ class ContextConstraint:
     condition: MarkerCondition | None
     explanation: str
     evidence_ids: tuple[EvidenceId, ...]
+    # An npm optional peer or `optionalDependencies` entry: npm can leave it uninstalled.
+    # Already said in ``explanation``; kept as a flag so the summary can count them.
+    optional: bool = False
 
     def __post_init__(self) -> None:
         if not self.evidence_ids:
@@ -113,6 +116,11 @@ class ReleaseLifecycle:
 
     released_at: datetime
     eol: RuntimeEol
+    # When the support schedule was read. Not a fact the publisher states, so it is not on
+    # the wire: it only decides whether the summary says a published end of life *has*
+    # passed or *will*, which a caller reading the bare date would otherwise have to work
+    # out against a clock it may not have.
+    as_of: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -131,6 +139,12 @@ class ContextInput:
     lookups: tuple[SourceCheck, ...]
     marker_guarded: bool
     extra_guarded: bool
+    # The release's own distribution state - a yank or a deprecation. Neither changes the
+    # material, but both are what an installer would tell the caller about this release.
+    notices: tuple[Notice, ...] = ()
+    # False when the registry document does not record the dependency list at all, so the
+    # constraints below may be missing the release's dependencies.
+    dependencies_recorded: bool = True
 
     def __post_init__(self) -> None:
         known = {_evidence_id(item) for item in self.evidence}
@@ -210,6 +224,8 @@ def _limitations(context: ContextInput) -> list[Limitation]:
         limitations.append(Limitation("marker_guarded_claim"))
     if context.extra_guarded:
         limitations.append(Limitation("extra_guarded_claim"))
+    if not context.dependencies_recorded:
+        limitations.append(Limitation("dependency_metadata_unrecorded"))
     return limitations
 
 
@@ -228,10 +244,11 @@ def _unknown(
 def build_context(context: ContextInput) -> ContextOutcome:
     """Assemble the context outcome for one target. Pure and total."""
     limitations = _limitations(context)
-    # Nothing observed here changes a fact without changing the material itself, so there
-    # is no notice source for this tool yet; the field exists because 04 requires the key
-    # to be present rather than omitted when empty.
-    notices: tuple[Notice, ...] = ()
+    # Only the release's own distribution state: it does not change the material, but an
+    # installer would report it, so a caller reading the context should hear it too.
+    # Reported on every outcome a document was read for, because it is a fact about the
+    # release rather than about the material found in it.
+    notices = context.notices
 
     # Same ordering argument as the verdict's step 0: a failed required lookup must not be
     # reported as a missing release.

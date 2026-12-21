@@ -20,11 +20,13 @@ merely unlikely:
 """
 
 import re
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from typing import Final, Literal, assert_never
 
 from packaging.markers import InvalidMarker, Marker
+from packaging.utils import canonicalize_name
 
 from dependency_compat_mcp.domain.targets import (
     Target,
@@ -41,6 +43,7 @@ __all__ = [
     "Claim",
     "CompatibilityStatement",
     "Corroboration",
+    "DeprecatedInfo",
     "EolNotApplicable",
     "EolPublished",
     "EolStatus",
@@ -62,8 +65,10 @@ __all__ = [
     "VersionConstraintEvidence",
     "YankedInfo",
     "analyse_marker",
+    "covers_every_python_version",
     "evidence_sort_key",
     "official_day",
+    "settle_marker",
 ]
 
 type EvidenceId = str
@@ -76,7 +81,13 @@ type SourceType = Literal[
 ]
 type SourceId = Literal[
     "pypi_json",
+    "pypi_core_metadata",
     "npm_registry",
+    "npm_publish_time",
+    "pypi_latest",
+    "pypi_project_status",
+    "pypi_index_files",
+    "npm_latest",
     "python_release_index",
     "python_release_cycle",
     "node_release_index",
@@ -91,7 +102,13 @@ _ROLE_ORDER: Final[dict[str, int]] = {"declaring": 0, "declared_about": 1}
 
 SOURCE_IDS: Final[tuple[SourceId, ...]] = (
     "pypi_json",
+    "pypi_core_metadata",
     "npm_registry",
+    "npm_publish_time",
+    "pypi_latest",
+    "pypi_project_status",
+    "pypi_index_files",
+    "npm_latest",
     "python_release_index",
     "python_release_cycle",
     "node_release_index",
@@ -197,7 +214,7 @@ def analyse_marker(expression: str) -> MarkerCondition:
 
     # No variables left: the expression is constant, so one evaluation settles it.
     try:
-        decided = bool(marker.evaluate({}))
+        decided = marker.evaluate({})
     except Exception:
         return MarkerCondition(
             expression=expression, decidability="environment_dependent"
@@ -206,6 +223,273 @@ def analyse_marker(expression: str) -> MarkerCondition:
         expression=expression,
         decidability="always_true" if decided else "always_false",
     )
+
+
+def settle_marker(
+    condition: MarkerCondition,
+    *,
+    extras: frozenset[str] | None,
+    environment: Mapping[str, str],
+) -> MarkerCondition:
+    """Settle what the caller stated about the install in an undecided marker.
+
+    ``extras`` is the selection the install makes (``None``: not stated) and
+    ``environment`` the PEP 508 values the caller gave, such as ``python_version``. pip
+    applies a requirement when its marker holds for the base install (``extra == ""``) or
+    for any selected extra, so that is the question asked. Each comparison on a stated
+    value becomes a constant - evaluated by packaging itself, on that one comparison, so
+    version and string semantics are pip's - and every other comparison stays unknown;
+    ``and``/``or`` combine the three values as Kleene logic does. The marker is decided
+    only where that leaves no unknown: true makes the requirement part of the install,
+    false removes it. Otherwise it keeps its kind, narrowed to the variables still open.
+
+    A marker whose shape this does not recognise is returned unchanged: an unsettled
+    answer is weaker, never stronger, than the evidence.
+    """
+    if condition.decidability not in ("extra_guarded", "environment_dependent"):
+        return condition
+    stated = set(environment)
+    if extras is not None:
+        stated.add("extra")
+    if not stated & set(condition.variables):
+        return condition
+    try:
+        tree = Marker(condition.expression)._markers
+        # packaging keeps the parsed tree only in this attribute. Reading it is the one
+        # way to settle some variables while leaving the rest open; Marker.evaluate would
+        # fill every other variable from the interpreter this server happens to run on.
+        choices: tuple[str | None, ...] = (
+            ("", *sorted(extras)) if extras is not None else (None,)
+        )
+        outcome = _any_of(
+            _evaluate_marker(tree, extra, environment) for extra in choices
+        )
+    except InvalidMarker, _UnrecognisedMarker:
+        return condition
+    if outcome is not None:
+        return MarkerCondition(
+            expression=condition.expression,
+            decidability="always_true" if outcome else "always_false",
+        )
+    still_open = tuple(
+        variable
+        for variable in condition.variables
+        if variable not in environment
+        and not (variable == "extra" and extras is not None)
+    )
+    return MarkerCondition(
+        expression=condition.expression,
+        decidability="extra_guarded"
+        if "extra" in still_open
+        else "environment_dependent",
+        variables=still_open,
+    )
+
+
+class _UnrecognisedMarker(Exception):
+    """The parsed marker has a shape :func:`settle_marker` does not read."""
+
+
+def _any_of(values: Iterable[bool | None]) -> bool | None:
+    result: bool | None = False
+    for value in values:
+        if value is True:
+            return True
+        if value is None:
+            result = None
+    return result
+
+
+def _all_of(values: Iterable[bool | None]) -> bool | None:
+    result: bool | None = True
+    for value in values:
+        if value is False:
+            return False
+        if value is None:
+            result = None
+    return result
+
+
+def _evaluate_marker(
+    tree: object, extra: str | None, environment: Mapping[str, str]
+) -> bool | None:
+    """One marker tree under one extra: ``or`` of ``and``-groups, as packaging reads it."""
+    if not isinstance(tree, list):
+        raise _UnrecognisedMarker
+    groups: list[list[bool | None]] = [[]]
+    for item in tree:
+        if item == "or":
+            groups.append([])
+        elif item == "and":
+            continue
+        elif isinstance(item, list):
+            groups[-1].append(_evaluate_marker(item, extra, environment))
+        elif isinstance(item, tuple) and len(item) == 3:
+            groups[-1].append(_compare(*item, extra=extra, environment=environment))
+        else:
+            raise _UnrecognisedMarker
+    return _any_of(_all_of(group) for group in groups)
+
+
+def _compare(
+    lhs: object,
+    op: object,
+    rhs: object,
+    *,
+    extra: str | None,
+    environment: Mapping[str, str],
+) -> bool | None:
+    """One comparison as a constant where its variable is stated, else unknown."""
+    names = (type(lhs).__name__, type(rhs).__name__)
+    if names == ("Variable", "Value"):
+        variable, value = lhs, rhs
+    elif names == ("Value", "Variable"):
+        variable, value = rhs, lhs
+    elif "Variable" in names:
+        return None
+    else:
+        raise _UnrecognisedMarker
+    name = getattr(variable, "value", None)
+    operator = getattr(op, "value", None)
+    if name == "extra":
+        if extra is None or operator not in ("==", "!="):
+            return None
+        wanted = canonicalize_name(str(getattr(value, "value", "")))
+        matches = canonicalize_name(extra) == wanted if extra else wanted == ""
+        return matches if operator == "==" else not matches
+    if not isinstance(name, str) or name not in environment:
+        return None
+    try:
+        parts = [getattr(part, "serialize", None) for part in (lhs, op, rhs)]
+        if not all(callable(serialize) for serialize in parts):
+            raise _UnrecognisedMarker
+        single = Marker(
+            " ".join(str(serialize()) for serialize in parts if callable(serialize))
+        )
+        return single.evaluate({name: environment[name]})
+    except Exception:
+        # A value packaging cannot compare this way (a version operator on a value that
+        # is not a version) leaves the comparison as open as an unstated one.
+        return None
+
+
+# A marker this module can reason about exactly: comparisons of `python_version` against
+# `"X.Y"` literals with the six ordered operators, joined by `and`, `or` and parentheses.
+# Anything else - another variable, `~=`, `===`, `in`, a wildcard, a three-part literal -
+# is outside the argument below and is left undecided.
+_PYTHON_VERSION_TOKEN_RE: Final = re.compile(
+    r"\s+|\(|\)|\band\b|\bor\b|\bpython_version\b|<=|>=|==|!=|<|>"
+    r"|'(?P<single>[^']*)'|\"(?P<double>[^\"]*)\""
+)
+_MINOR_LITERAL_RE: Final = re.compile(r"(\d+)\.(\d+)")
+_ORDERED_OPERATORS: Final = frozenset({"<", "<=", ">", ">=", "==", "!="})
+
+
+def _python_version_literals(expression: str) -> list[tuple[int, int]] | None:
+    """The `"X.Y"` literals of a `python_version`-only marker, or ``None`` if it is not one.
+
+    Besides the tokens, the shape is checked: every comparison has to set `python_version`
+    against one literal. A comparison of two literals (`"1.0" < "2.0"`) parses as a marker
+    but is not a statement about the environment, and packaging cannot evaluate it.
+    """
+    kinds: list[str] = []
+    literals: list[tuple[int, int]] = []
+    position = 0
+    while position < len(expression):
+        token = _PYTHON_VERSION_TOKEN_RE.match(expression, position)
+        if token is None:
+            return None
+        position = token.end()
+        text = token.group()
+        literal = token.group("single")
+        if literal is None:
+            literal = token.group("double")
+        if literal is not None:
+            parsed = _MINOR_LITERAL_RE.fullmatch(literal)
+            if parsed is None:
+                return None
+            literals.append((int(parsed.group(1)), int(parsed.group(2))))
+            kinds.append("literal")
+        elif text == "python_version":
+            kinds.append("variable")
+        elif text in _ORDERED_OPERATORS:
+            kinds.append("operator")
+        elif not text.isspace():
+            kinds.append(text)
+    operands = ("variable", "literal")
+    for index, kind in enumerate(kinds):
+        if kind == "operator":
+            if not 0 < index < len(kinds) - 1:
+                return None
+            if {kinds[index - 1], kinds[index + 1]} != set(operands):
+                return None
+        elif kind in operands:
+            before = kinds[index - 1] if index > 0 else None
+            after = kinds[index + 1] if index < len(kinds) - 1 else None
+            if "operator" not in (before, after):
+                return None
+    return literals
+
+
+def _representative_minors(
+    literals: Sequence[tuple[int, int]],
+) -> tuple[tuple[int, int], ...]:
+    """One `python_version` value from every interval the literals cut the domain into.
+
+    With only ordered comparisons against these literals, a marker's truth value can change
+    only at a literal, so it is constant on each literal and on each open interval between
+    neighbouring literals (and below the lowest and above the highest). Each candidate
+    below lands in such an interval, and every non-empty interval receives one: the value
+    just above a literal is the next minor of the same major, and the value just below is
+    the previous minor or, at a major's first minor, a minor of the previous major that is
+    larger than any real one. Evaluating at these points is therefore exhaustive over every
+    `python_version` that exists or ever will, which is what a sample grid could not be.
+    """
+    candidates: set[tuple[int, int]] = set()
+    for major, minor in literals:
+        candidates.add((major, minor))
+        candidates.add((major, minor + 1))
+        if minor > 0:
+            candidates.add((major, minor - 1))
+        elif major > 0:
+            candidates.add((major - 1, 999))
+    return tuple(sorted(candidates))
+
+
+def covers_every_python_version(conditions: Sequence[MarkerCondition]) -> bool:
+    """Whether, for every possible `python_version`, at least one condition holds.
+
+    Only conditions made of `python_version` comparisons against `"X.Y"` literals qualify;
+    one condition of any other shape makes the answer ``False``, which is the conservative
+    direction. The answer is exact, not sampled: see :func:`_representative_minors`.
+    """
+    markers: list[Marker] = []
+    literals: list[tuple[int, int]] = []
+    for condition in conditions:
+        if condition.decidability != "environment_dependent":
+            return False
+        found = _python_version_literals(condition.expression)
+        if not found:
+            return False
+        try:
+            markers.append(Marker(condition.expression))
+        except InvalidMarker:
+            return False
+        literals.extend(found)
+    if not markers:
+        return False
+    for major, minor in _representative_minors(literals):
+        environment = {"python_version": f"{major}.{minor}"}
+        try:
+            holds = any(marker.evaluate(environment) for marker in markers)
+        except Exception:  # pragma: no cover - the shape check rules this out
+            # The shape check should leave nothing packaging cannot evaluate. If it ever
+            # does, the marker is outside the argument, and "not covered" is the answer
+            # that keeps the old, weaker verdict.
+            return False
+        if not holds:
+            return False
+    return True
 
 
 # --------------------------------------------------------------------------------------
@@ -244,6 +528,15 @@ class VersionConstraintEvidence:
     expression: str
     scheme: VersionScheme
     provenance: Fetched
+    # The PEP 508 marker guarding the declaration, verbatim, when it has one. It is
+    # already part of ``substantiates``; kept apart so a summary that lists several ranges
+    # can say which environment each one is for without parsing that sentence.
+    marker: str | None = None
+    # The metadata field the range was read from, as the publisher's format names it:
+    # `Requires-Dist`, `Requires-Python`, `engines.node`, `peerDependencies`. A summary
+    # names it in place of the rule, which is the server's word and lumps npm's
+    # dependency sections together.
+    declared_in: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -296,6 +589,25 @@ class InstallationGate:
     lower_bound: BoundedVersion | None
     condition: MarkerCondition | None
     evidence_id: EvidenceId
+    # An npm peer the publisher marked optional in `peerDependenciesMeta`. npm does not
+    # install it, but a copy that is installed beside the package must still satisfy the
+    # range, so the gate decides a pair exactly as any other peer does. The flag only keeps
+    # the response from calling it something the package needs.
+    optional_peer: bool = False
+    # An npm `optionalDependencies` entry. npm skips it where it cannot be installed (an
+    # `fsevents` off macOS), but any copy it does install satisfies the range, so it gates
+    # a pair like a plain dependency. The flag only changes how the response describes it.
+    optional_dependency: bool = False
+    # An npm `peerDependencies` entry. A peer is resolved once for the whole tree, so the
+    # project's copy is the one the package uses. Any other npm dependency is resolved for
+    # the package alone, and npm nests a separate copy when the project's copy is out of
+    # range. The flag only changes how the response describes the gate.
+    peer: bool = False
+    # Declared by a URL, path, git repository or npm dist-tag (`latest`) rather than a
+    # version range. The declaration is real, so the pair is not "unrelated", but what it
+    # installs is not chosen from registry releases by any range: it admits and excludes
+    # none of them, which is reported as its own cause rather than as no declaration.
+    not_a_range: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -355,6 +667,18 @@ class YankedInfo:
     """A withdrawn release. A distribution state, not a compatibility judgement."""
 
     reason: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class DeprecatedInfo:
+    """A release its publisher has marked deprecated (npm ``deprecated``).
+
+    Like a yank, a distribution state rather than a compatibility judgement: npm still
+    installs the release and prints ``message``. Carried so the caller hears what the
+    installer would have told them, verbatim and attributed to the publisher.
+    """
+
+    message: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -423,6 +747,11 @@ class ReleaseFacts:
     declared_about_eol: EolStatus
     declaring_yanked: YankedInfo | None
     declared_about_yanked: YankedInfo | None
+    declaring_deprecated: DeprecatedInfo | None = None
+    declared_about_deprecated: DeprecatedInfo | None = None
+    # Whether the declaring release's document records its dependency list at all. Only
+    # a recorded list can show that no dependency on the counterpart was declared.
+    declaring_dependencies_recorded: bool = True
 
 
 @dataclass(frozen=True, slots=True)

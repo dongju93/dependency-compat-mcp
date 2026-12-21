@@ -40,6 +40,7 @@ from mcp_types import (
     UNSUPPORTED_PROTOCOL_VERSION,
     CallToolResult,
     TextContent,
+    ToolAnnotations,
     UnsupportedProtocolVersionErrorData,
 )
 from mcp_types.version import MODERN_PROTOCOL_VERSIONS
@@ -58,6 +59,7 @@ from dependency_compat_mcp.descriptions import (
     SERVER_INSTRUCTIONS,
 )
 from dependency_compat_mcp.domain.errors import InputError, InvariantViolation
+from dependency_compat_mcp.domain.targets import check_pair
 from dependency_compat_mcp.service import CompatibilityService
 
 __all__ = [
@@ -358,6 +360,17 @@ def _withdraw_unimplemented_capabilities(server: MCPServer) -> None:
 # --------------------------------------------------------------------------------------
 
 
+# Both tools only read official sources over the network and change nothing anywhere, so a
+# client may call them without asking the user first and may repeat a call freely. Each
+# call does reach outside the server (registries, python.org, nodejs.org), hence open world.
+READ_ONLY_LOOKUP: Final = ToolAnnotations(
+    read_only_hint=True,
+    destructive_hint=False,
+    idempotent_hint=True,
+    open_world_hint=True,
+)
+
+
 def build_server(service: CompatibilityService) -> MCPServer:
     """Register the two tools of 02 against ``service`` on the protocol of 01.
 
@@ -381,6 +394,7 @@ def build_server(service: CompatibilityService) -> MCPServer:
         name="check_compatibility",
         title="Check compatibility of two exact versions",
         description=CHECK_COMPATIBILITY_DESCRIPTION,
+        annotations=READ_ONLY_LOOKUP,
     )
     async def check_compatibility(
         subject: TargetInput, counterpart: TargetInput
@@ -388,12 +402,14 @@ def build_server(service: CompatibilityService) -> MCPServer:
         with _as_tool_error():
             parsed_subject = subject.parse()
             parsed_counterpart = counterpart.parse()
+            check_pair(parsed_subject, parsed_counterpart)
             return await service.check_compatibility(parsed_subject, parsed_counterpart)
 
     @server.tool(
         name="get_compatibility_context",
         title="Get compatibility context for one exact version",
         description=GET_COMPATIBILITY_CONTEXT_DESCRIPTION,
+        annotations=READ_ONLY_LOOKUP,
     )
     async def get_compatibility_context(
         target: TargetInput,

@@ -25,13 +25,14 @@ Three structural decisions carry most of the correctness:
 """
 
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal, assert_never
 
 from dependency_compat_mcp.domain.claims import (
     Claim,
     CompatibilityStatement,
     Corroboration,
+    DeprecatedInfo,
     EolNotApplicable,
     EolPublished,
     EolUnavailable,
@@ -41,6 +42,8 @@ from dependency_compat_mcp.domain.claims import (
     MarkerCondition,
     ReleaseFacts,
     SourceCheck,
+    YankedInfo,
+    covers_every_python_version,
 )
 from dependency_compat_mcp.domain.diagnostics import (
     ClaimGuard,
@@ -49,6 +52,7 @@ from dependency_compat_mcp.domain.diagnostics import (
     Limitation,
     LimitationCode,
     Notice,
+    RangeReading,
     UnprovenClaim,
     UnprovenKind,
     guard_of,
@@ -59,7 +63,12 @@ from dependency_compat_mcp.domain.diagnostics import (
 from dependency_compat_mcp.domain.errors import InvariantViolation
 from dependency_compat_mcp.domain.relations import ResolvedRelation
 from dependency_compat_mcp.domain.targets import ExactVersion, TargetId, version_of
-from dependency_compat_mcp.domain.versions import admits, release_tuple
+from dependency_compat_mcp.domain.versions import (
+    admits,
+    admitted_under_ceiling,
+    position_outside,
+    release_tuple,
+)
 
 __all__ = [
     "EvaluationInput",
@@ -70,6 +79,7 @@ __all__ = [
     "Verdict",
     "coverage_limitations",
     "evaluate",
+    "release_state_notices",
 ]
 
 type UnknownReason = Literal[
@@ -211,6 +221,21 @@ class _Applies:
     limitation: LimitationCode | None = None
     closes_ceiling: bool = False
     cause: DecisionCause | None = None
+    # Set only on a conditional gate whose own range rejects the version: wherever its
+    # condition holds, the pair does not install. Such a gate cannot decide the verdict,
+    # but it does forbid `supported`, which would otherwise be a claim about every
+    # environment that this declaration contradicts in some of them.
+    blocks_support: bool = False
+    # Set only on a support statement whose range has no ceiling. Such a statement admits
+    # the version for the same reason an open gate does - nobody wrote an end to it - so it
+    # is subject to the same ceiling and floor rules before it may stand as support.
+    open_ended: bool = False
+    # Set only on a conditional gate whose open range admits the version. Wherever its
+    # condition holds, it adds to the unconditional gates on the same release a range that
+    # neither rejects this version nor closes a ceiling, so beside a decided unconditional
+    # gate it cannot change any outcome and is not a reason for one. `numpy>=1.25; extra ==
+    # "dev"` next to `numpy>=1.23` is the common case.
+    inert: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -242,6 +267,14 @@ class _Buckets:
     # bucket holds evidence ids only, so without this the reason would have to be
     # re-derived downstream from prose.
     causes: tuple[DecisionCause, ...]
+    # The subset of `causes` that belongs to a conditional gate rejecting the version.
+    # Kept apart because these, unlike the rest, are reasons a `supported` reached through
+    # some other claim would overstate the evidence.
+    support_blockers: tuple[DecisionCause, ...]
+    # The subset of `stated_includes` whose range is open above. Every inclusion still
+    # counts for steps 2 and 3, but only a bounded one is a statement about this exact
+    # version on its own; an open one has to pass the ceiling and floor rules first.
+    open_includes: tuple[EvidenceId, ...]
 
 
 def _claim_evidence_id(claim: Claim) -> EvidenceId:
@@ -257,7 +290,11 @@ def _claim_evidence_id(claim: Claim) -> EvidenceId:
 
 
 def _conditional_cause(
-    condition: MarkerCondition, evidence_id: EvidenceId
+    condition: MarkerCondition,
+    evidence_id: EvidenceId,
+    *,
+    range_reading: RangeReading | None,
+    range_expression: str,
 ) -> DecisionCause:
     """Wrap an undecidable marker as the cause it is.
 
@@ -270,12 +307,38 @@ def _conditional_cause(
         raise InvariantViolation(
             f"a decided marker reached the conditional branch: {condition.expression!r}"
         )
-    return ConditionalClaim(condition=guard, evidence_ids=(evidence_id,))
+    return ConditionalClaim(
+        condition=guard,
+        evidence_ids=(evidence_id,),
+        range_reading=range_reading,
+        range_expression=range_expression if range_reading is not None else None,
+    )
 
 
 def _classify_gate(gate: InstallationGate, version: ExactVersion) -> _Outcome:
     condition = gate.condition
+    admitted = admits(gate.expression, gate.scheme, version)
     if condition is not None:
+        # A conditional gate whose range rejects the version is violated in every
+        # environment where its condition holds. It still decides nothing - the server
+        # is never given that environment - but it rules out `supported`, because a
+        # supported verdict built from an unconditional sibling would assert the pair
+        # installs everywhere. A range that admits the version (or cannot be compared)
+        # threatens no environment and stays plain unverified scope.
+        blocks_support = admitted is False
+        inert = (
+            admitted is True
+            and not gate.bounded_above
+            and admitted_under_ceiling(gate.expression, gate.scheme, version)
+            is not True
+        )
+        reading: RangeReading | None
+        if admitted is None or gate.not_a_range:
+            reading = None
+        elif not admitted:
+            reading = "excludes"
+        else:
+            reading = "admits_without_upper_bound" if inert else "admits"
         match condition.decidability:
             case "always_false":
                 return _DoesNotApply()
@@ -286,36 +349,59 @@ def _classify_gate(gate: InstallationGate, version: ExactVersion) -> _Outcome:
                     bucket="indeterminate",
                     evidence_id=gate.evidence_id,
                     limitation="marker_guarded_claim",
-                    cause=_conditional_cause(condition, gate.evidence_id),
+                    cause=_conditional_cause(
+                        condition,
+                        gate.evidence_id,
+                        range_reading=reading,
+                        range_expression=gate.expression,
+                    ),
+                    blocks_support=blocks_support,
+                    inert=inert,
                 )
             case "extra_guarded":
                 return _Applies(
                     bucket="indeterminate",
                     evidence_id=gate.evidence_id,
                     limitation="extra_guarded_claim",
-                    cause=_conditional_cause(condition, gate.evidence_id),
+                    cause=_conditional_cause(
+                        condition,
+                        gate.evidence_id,
+                        range_reading=reading,
+                        range_expression=gate.expression,
+                    ),
+                    blocks_support=blocks_support,
+                    inert=inert,
                 )
             case "always_true":
                 pass
             case never:
                 assert_never(never)
 
-    admitted = admits(gate.expression, gate.scheme, version)
     if admitted is None:
         # Different schemes, or an expression this ecosystem's parser rejects. Comparing
-        # across schemes is forbidden by 03, so the claim decides nothing here.
+        # across schemes is forbidden by 03, so the claim decides nothing here. A URL or
+        # tag in place of a range is the common case, and is named apart so the caller
+        # learns that the package is declared, just not by any range.
         return _Applies(
             bucket="indeterminate",
             evidence_id=gate.evidence_id,
             cause=UnprovenClaim(
-                kind="uncomparable_claim", evidence_ids=(gate.evidence_id,)
+                kind=(
+                    "declared_without_range"
+                    if gate.not_a_range
+                    else "uncomparable_claim"
+                ),
+                evidence_ids=(gate.evidence_id,),
             ),
         )
     if admitted:
         return _Applies(
             bucket="gate_satisfied",
             evidence_id=gate.evidence_id,
-            closes_ceiling=gate.bounded_above,
+            # Either the whole range is closed, or a closed branch of an npm union admits
+            # this version - the same reading the statement classifier uses below.
+            closes_ceiling=gate.bounded_above
+            or admitted_under_ceiling(gate.expression, gate.scheme, version) is True,
         )
     return _Applies(bucket="gate_violated", evidence_id=gate.evidence_id)
 
@@ -342,12 +428,28 @@ def _classify_statement(
             bucket="indeterminate",
             evidence_id=statement.evidence_id,
             cause=UnprovenClaim(
-                kind="claim_outside_range", evidence_ids=(statement.evidence_id,)
+                kind="claim_outside_range",
+                evidence_ids=(statement.evidence_id,),
+                position=position_outside(
+                    statement.expression, statement.scheme, version
+                ),
             ),
         )
     match statement.stance:
         case "supports":
-            return _Applies(bucket="stated_includes", evidence_id=statement.evidence_id)
+            # Read the same way as an open gate (03, step 5): `engines.node: ">=0.10.0"`
+            # written in 2019 is not a statement that Node 22 is supported. The question is
+            # whether a *closed* part of the range admits this version, so the `^18.0.0`
+            # of `^18.0.0 || >=20.0.0` still states 18.x. An unparseable range cannot be
+            # shown to close, so it counts as open.
+            return _Applies(
+                bucket="stated_includes",
+                evidence_id=statement.evidence_id,
+                open_ended=admitted_under_ceiling(
+                    statement.expression, statement.scheme, version
+                )
+                is not True,
+            )
         case "excludes":
             return _Applies(bucket="stated_excludes", evidence_id=statement.evidence_id)
         case never:
@@ -399,6 +501,58 @@ def _classify(claim: Claim, version: ExactVersion) -> _Outcome:
             assert_never(claim)
 
 
+def _partitioned_gates(
+    claims: Sequence[Claim], version: ExactVersion
+) -> _Applies | None:
+    """How the marker-guarded gates classify when, together, they are unconditional.
+
+    A release may split one requirement across Python versions instead of writing it once:
+    ``numpy>=1.22.4; python_version < "3.11"``, ``numpy>=1.23.2; python_version ==
+    "3.11"``, ``numpy>=1.26.0; python_version >= "3.12"``. Each line alone is conditional,
+    but when their markers between them hold for every ``python_version`` there is no
+    environment in which the dependency is missing, so the server needs no environment to
+    read them:
+
+    * if every one of them admits the version, the declaration is met wherever it
+      applies - the fact an unconditional satisfied gate states;
+    * if every one of them rejects it, the declaration is violated wherever it applies,
+      and some line applies everywhere - the fact an unconditional violated gate states.
+
+    Returns the shared classification (its ``evidence_id`` is filled in per gate by the
+    caller), or ``None`` when the gates do not qualify and each is classified on its own.
+    A group whose lines disagree, or that holds a range which cannot be compared, does
+    depend on the environment, and the per-gate rules already say so.
+    """
+    gates = [
+        claim
+        for claim in claims
+        if isinstance(claim, InstallationGate)
+        and claim.condition is not None
+        and claim.condition.decidability == "environment_dependent"
+    ]
+    if not gates:
+        return None
+    admitted = {admits(g.expression, g.scheme, version) for g in gates}
+    if admitted not in ({True}, {False}):
+        return None
+    conditions = [g.condition for g in gates if g.condition is not None]
+    if not covers_every_python_version(conditions):
+        return None
+    if admitted == {False}:
+        return _Applies(bucket="gate_violated", evidence_id=gates[0].evidence_id)
+    # The group is only as closed as its most open member: in a Python version where
+    # just an open-ended line applies, nobody wrote an end to the range.
+    return _Applies(
+        bucket="gate_satisfied",
+        evidence_id=gates[0].evidence_id,
+        closes_ceiling=all(
+            g.bounded_above
+            or admitted_under_ceiling(g.expression, g.scheme, version) is True
+            for g in gates
+        ),
+    )
+
+
 def _classify_all(claims: Sequence[Claim], version: ExactVersion) -> _Buckets:
     grouped: dict[_Bucket, list[EvidenceId]] = {
         "gate_violated": [],
@@ -410,10 +564,30 @@ def _classify_all(claims: Sequence[Claim], version: ExactVersion) -> _Buckets:
     }
     limitations: list[LimitationCode] = []
     causes: list[DecisionCause] = []
+    support_blockers: list[DecisionCause] = []
+    open_includes: list[EvidenceId] = []
     closed_ceiling = False
 
+    partitioned = _partitioned_gates(claims, version)
+    outcomes: list[_Outcome] = []
     for claim in claims:
-        outcome = _classify(claim, version)
+        if (
+            partitioned is not None
+            and isinstance(claim, InstallationGate)
+            and claim.condition is not None
+            and claim.condition.decidability == "environment_dependent"
+        ):
+            outcomes.append(replace(partitioned, evidence_id=claim.evidence_id))
+        else:
+            outcomes.append(_classify(claim, version))
+    # Only an unconditional gate, or a partition that covers every environment, lands in
+    # these two buckets, and either one already decides what an inert gate would add to.
+    decided_unconditionally = any(
+        isinstance(outcome, _Applies)
+        and outcome.bucket in ("gate_satisfied", "gate_violated")
+        for outcome in outcomes
+    )
+    for outcome in outcomes:
         match outcome:
             case _DoesNotApply():
                 continue
@@ -422,8 +596,14 @@ def _classify_all(claims: Sequence[Claim], version: ExactVersion) -> _Buckets:
                     grouped[bucket].append(identifier)
                 if outcome.limitation is not None:
                     limitations.append(outcome.limitation)
-                if outcome.cause is not None:
+                if outcome.cause is not None and not (
+                    outcome.inert and decided_unconditionally
+                ):
                     causes.append(outcome.cause)
+                    if outcome.blocks_support:
+                        support_blockers.append(outcome.cause)
+                if outcome.open_ended and identifier not in open_includes:
+                    open_includes.append(identifier)
                 # One closed ceiling bounds the conjunction of gates, so `any` is the
                 # right reading of "the author enumerated the supported range".
                 closed_ceiling = closed_ceiling or outcome.closes_ceiling
@@ -440,6 +620,8 @@ def _classify_all(claims: Sequence[Claim], version: ExactVersion) -> _Buckets:
         closed_ceiling=closed_ceiling,
         limitations=tuple(limitations),
         causes=tuple(causes),
+        support_blockers=tuple(support_blockers),
+        open_includes=tuple(open_includes),
     )
 
 
@@ -471,21 +653,49 @@ def coverage_limitations(lookups: Iterable[SourceCheck]) -> tuple[Limitation, ..
 def _release_state_notices(
     relation: ResolvedRelation, facts: ReleaseFacts
 ) -> list[Notice]:
-    """Map yanked releases onto the *caller's* subject/counterpart vocabulary.
+    """Map yanked and deprecated releases onto the *caller's* subject/counterpart vocabulary.
 
     The notice codes are relative to the argument order the caller used, while the facts
     are relative to the declaring side. Under ``direction = "reversed"`` those differ, so
     the mapping is computed rather than assumed.
     """
-    notices: list[Notice] = []
     declaring_is_subject = relation.declaring == relation.subject
-    if facts.declaring_yanked is not None:
+    declaring_side = "subject" if declaring_is_subject else "counterpart"
+    declared_side = "counterpart" if declaring_is_subject else "subject"
+    return [
+        *release_state_notices(
+            declaring_side, facts.declaring_yanked, facts.declaring_deprecated
+        ),
+        *release_state_notices(
+            declared_side, facts.declared_about_yanked, facts.declared_about_deprecated
+        ),
+    ]
+
+
+def release_state_notices(
+    side: Literal["subject", "counterpart"],
+    yanked: YankedInfo | None,
+    deprecated: DeprecatedInfo | None,
+) -> list[Notice]:
+    """The notices one release's distribution state produces, named for ``side``.
+
+    Shared with ``get_compatibility_context`` so a yank or deprecation reads the same on
+    both tools.
+    """
+    notices: list[Notice] = []
+    if yanked is not None:
         notices.append(
-            Notice("subject_yanked" if declaring_is_subject else "counterpart_yanked")
+            Notice(
+                "subject_yanked" if side == "subject" else "counterpart_yanked",
+                detail=yanked.reason,
+            )
         )
-    if facts.declared_about_yanked is not None:
+    if deprecated is not None:
         notices.append(
-            Notice("counterpart_yanked" if declaring_is_subject else "subject_yanked")
+            Notice(
+                "subject_deprecated" if side == "subject" else "counterpart_deprecated",
+                detail=deprecated.message,
+            )
         )
     return notices
 
@@ -596,6 +806,14 @@ def _lower_bound_check(facts: ReleaseFacts) -> _FloorCheck:
             assert_never(never)
 
 
+def _bounded_includes(buckets: _Buckets) -> tuple[EvidenceId, ...]:
+    return tuple(
+        identifier
+        for identifier in buckets.stated_includes
+        if identifier not in buckets.open_includes
+    )
+
+
 def _step_five(
     buckets: _Buckets,
     facts: ReleaseFacts,
@@ -603,12 +821,33 @@ def _step_five(
     limitations: Sequence[Limitation],
 ) -> Verdict:
     gates = buckets.gate_satisfied
-    corroborating = _dedup(buckets.stated_includes + buckets.corroborates)
 
     if buckets.closed_ceiling:
         # An enumerated range *is* the statement: the author named where support stops.
         return _supported(gates, notices, limitations)
 
+    # An open support statement is no better evidence than the open gate it would back.
+    corroborating = _dedup(_bounded_includes(buckets) + buckets.corroborates)
+    return _settle_open_range(
+        gates, corroborating, buckets, facts, notices, limitations
+    )
+
+
+def _settle_open_range(
+    admitting: tuple[EvidenceId, ...],
+    corroborating: tuple[EvidenceId, ...],
+    buckets: _Buckets,
+    facts: ReleaseFacts,
+    notices: Sequence[Notice],
+    limitations: Sequence[Limitation],
+) -> Verdict:
+    """Apply the ceiling and floor rules to ranges that admit the version but never end.
+
+    ``admitting`` is the open-ended evidence - satisfied gates in step 5, support
+    statements in step 6 - and is what every cause names, because it is what a caller has
+    to read to see why an admitted version is still not a stated one.
+    """
+    gates = admitting
     match _declared_about_release_order(facts):
         case "newer" | "unavailable" as order:
             if corroborating:
@@ -675,11 +914,25 @@ def _step_five(
 def _step_six(
     relation: ResolvedRelation,
     buckets: _Buckets,
+    facts: ReleaseFacts,
     notices: Sequence[Notice],
     limitations: Sequence[Limitation],
 ) -> Verdict:
-    if buckets.stated_includes:
-        return _supported(buckets.stated_includes, notices, limitations)
+    bounded = _bounded_includes(buckets)
+    if bounded:
+        return _supported(bounded, notices, limitations)
+
+    if buckets.open_includes:
+        # Tier C may corroborate an open statement exactly as it corroborates an open gate,
+        # and the rules that decide whether it must are the same ones.
+        return _settle_open_range(
+            buckets.open_includes,
+            buckets.corroborates,
+            buckets,
+            facts,
+            notices,
+            limitations,
+        )
 
     if buckets.corroborates:
         # Absolute rule 3 of 03, expressed as an outcome: tier C alone never carries a
@@ -702,12 +955,38 @@ def _step_six(
         # "insufficient_evidence" the caller cannot act on.
         return _unknown("insufficient_evidence", notices, limitations, buckets.causes)
 
-    if relation.rule.declares_dependency:
+    if relation.rule.declares_dependency and facts.declaring_dependencies_recorded:
         # "These two packages are unrelated" is a different answer than "nothing was
-        # found", and 04 keeps them apart because they lead to opposite user advice.
+        # found", and 04 keeps them apart because they lead to opposite user advice. Only
+        # a recorded dependency list can show the first; an unrecorded one is the second.
         return _unknown("no_declared_relationship", notices, limitations)
 
     return _unknown("evidence_not_found", notices, limitations)
+
+
+def _without_unproven_support(
+    verdict: Verdict,
+    buckets: _Buckets,
+    notices: Sequence[Notice],
+    limitations: Sequence[Limitation],
+) -> Verdict:
+    """Withdraw a ``supported`` that a conditional gate contradicts somewhere.
+
+    Steps 5 and 6 read only the unconditional evidence, which is right for deciding but
+    not for *claiming*: ``supported`` says the pair works, with no environment attached.
+    When another declaration about the same target rejects the version under a marker
+    or an extra, that claim is false wherever the condition holds, and the server cannot
+    tell whether the caller's environment is one of them. The verdict therefore stays
+    open, and the blocking declarations are named as what left it open.
+
+    ``unsupported`` and ``unknown`` pass through untouched: neither asserts anything a
+    conditional rejection could contradict.
+    """
+    if not buckets.support_blockers or not isinstance(verdict, Supported):
+        return verdict
+    return _unknown(
+        "insufficient_evidence", notices, limitations, buckets.support_blockers
+    )
 
 
 # --------------------------------------------------------------------------------------
@@ -736,6 +1015,8 @@ def evaluate(evaluation: EvaluationInput) -> Verdict:
     # Step 1.
     buckets = _classify_all(evaluation.claims, version_of(relation.declared_about))
     limitations.extend(Limitation(code) for code in buckets.limitations)
+    if relation.rule.declares_dependency and not facts.declaring_dependencies_recorded:
+        limitations.append(Limitation("dependency_metadata_unrecorded"))
 
     # Step 2. A violated gate is a mechanical fact, not an opinion, so it outranks any
     # statement to the contrary - which is preserved in a notice rather than suppressed.
@@ -759,17 +1040,16 @@ def evaluate(evaluation: EvaluationInput) -> Verdict:
     if buckets.stated_excludes:
         return _unsupported(buckets.stated_excludes, notices, limitations)
 
-    # Step 5.
+    # Steps 5 and 6.
     if buckets.gate_satisfied:
-        return _step_five(buckets, facts, notices, limitations)
-
-    # Step 6.
-    if not buckets.gate_violated:
-        return _step_six(relation, buckets, notices, limitations)
-
-    # Step 7. Steps 0-6 exhaust every combination a valid input can produce, so arriving
-    # here means a constructor let through a state it should have rejected. That is a
-    # server defect and is surfaced as a tool error, never as a normal `unknown`.
-    raise InvariantViolation(  # pragma: no cover - unreachable by construction
-        "the decision procedure fell through every documented step"
-    )
+        decided = _step_five(buckets, facts, notices, limitations)
+    elif not buckets.gate_violated:
+        decided = _step_six(relation, buckets, facts, notices, limitations)
+    else:  # pragma: no cover - unreachable by construction
+        # Step 7. Steps 0-6 exhaust every combination a valid input can produce, so
+        # arriving here means a constructor let through a state it should have rejected.
+        # That is a server defect and is surfaced as a tool error, never as `unknown`.
+        raise InvariantViolation(
+            "the decision procedure fell through every documented step"
+        )
+    return _without_unproven_support(decided, buckets, notices, limitations)

@@ -65,16 +65,16 @@ SERVER_INSTRUCTIONS: Final[str] = (
 CHECK_COMPATIBILITY_DESCRIPTION: Final[str] = (
     "Does one exact release work with another exact release, and on what evidence? "
     "Call this once both sides are pinned: a PyPI or npm release, or a Python or Node "
-    "runtime. Do not call it with a version range or file contents; range "
-    "resolution and codebase reading are out of scope. Argument order is meaning. Under "
-    "the pypi -> pypi requires_dist and npm -> npm dependencies rules, order fixes the "
-    "declaring side, so swapping arguments asks another question. For pypi with "
-    "runtime:python and npm with runtime:node the kind of target fixes the declaring "
-    "side, so either order reads the same; relation.direction reports which way it was "
-    "read. A verdict of unknown is a normal result: the claim is not provable from "
-    "current evidence. It is not an error and not a reason to retry: decision_causes "
-    "names why it stayed open, and limitations and sources_checked carry the next "
-    "thing to check."
+    "runtime. Do not call it with a version range or codebase contents. Argument "
+    "order is meaning: for pypi -> pypi and npm -> npm, order fixes the declaring "
+    "side, so swapping arguments asks another question. For pypi with runtime:python "
+    "and npm with runtime:node the kind of target fixes the declaring side; "
+    "relation.direction reports the reading. Pass the install's extras and environment "
+    "when known (npm: os, cpu, libc), so markers and platform fields settle as "
+    "installers settle them. A verdict of unknown is a normal result: the claim is not provable "
+    "from current evidence. It is not an error and not a reason to retry: "
+    "decision_causes names why it stayed open, and limitations and sources_checked "
+    "carry the next thing to check."
 )
 
 

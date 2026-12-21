@@ -150,7 +150,7 @@ def build_service() -> CompatibilityService:
     """
     fetcher = HttpxJsonFetcher()
     return CompatibilityService(
-        pypi=PyPIAdapter(fetcher=fetcher),
+        pypi=PyPIAdapter(fetcher=fetcher, files=fetcher),
         npm=NpmAdapter(fetcher=fetcher),
         runtimes=RuntimeReleaseAdapter(fetcher=fetcher),
         fetcher=fetcher,

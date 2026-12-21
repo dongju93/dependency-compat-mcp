@@ -20,6 +20,7 @@ from dependency_compat_mcp.descriptions import (
     GET_COMPATIBILITY_CONTEXT_DESCRIPTION,
     REQUIRED_ELEMENTS,
 )
+from dependency_compat_mcp.domain.diagnostics import NOTICE_DETAILS
 from dependency_compat_mcp.domain.errors import InvariantViolation
 from dependency_compat_mcp.server import PROTOCOL_VERSION, build_server
 from tests.conftest import FakeFetcher, build_service, pypi_release, pypi_url
@@ -107,6 +108,22 @@ async def test_only_the_two_documented_tools_are_advertised(server: MCPServer) -
         "check_compatibility",
         "get_compatibility_context",
     ]
+
+
+@pytest.mark.anyio
+async def test_both_tools_are_advertised_as_read_only_lookups(
+    server: MCPServer,
+) -> None:
+    async with Client(server) as client:
+        tools = (await client.list_tools()).tools
+    for tool in tools:
+        assert tool.annotations is not None, tool.name
+        assert tool.annotations.model_dump(exclude_none=True) == {
+            "read_only_hint": True,
+            "destructive_hint": False,
+            "idempotent_hint": True,
+            "open_world_hint": True,
+        }, tool.name
 
 
 @pytest.mark.anyio
@@ -203,6 +220,25 @@ async def test_every_argument_describes_itself_without_ref_resolution(
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize(
+    "tool_name", ["check_compatibility", "get_compatibility_context"]
+)
+async def test_a_notice_detail_is_described_for_every_code_that_sets_one(
+    server: MCPServer, tool_name: str
+) -> None:
+    """`detail` means something different per code, and the schema is where a client
+    learns which: a wheel list, a platform field, a verbatim range, a publisher's text."""
+    async with Client(server) as client:
+        schema = _tool((await client.list_tools()).tools, tool_name).output_schema
+
+    assert schema is not None
+    description = schema["$defs"]["NoticeOut"]["properties"]["detail"]["description"]
+    for code, meaning in NOTICE_DETAILS.items():
+        line = next(line for line in description.splitlines() if code in line)
+        assert line.endswith(f": {meaning}.")
+
+
+@pytest.mark.anyio
 async def test_check_output_schema_is_the_three_variant_sum_type(
     server: MCPServer,
 ) -> None:
@@ -249,6 +285,7 @@ async def test_check_output_schema_is_the_three_variant_sum_type(
     ]
     assert sorted(schema["$defs"]["OtherUnprovenKind"]["enum"]) == [
         "claim_outside_range",
+        "declared_without_range",
         "lifecycle_unavailable",
         "release_order_unavailable",
         "stale_lower_bound",
@@ -263,8 +300,14 @@ async def test_check_output_schema_is_the_three_variant_sum_type(
     )
     open_upper_bound = schema["$defs"]["OpenUpperBoundOut"]
     next_actions = open_upper_bound["properties"]["next_actions"]
-    assert next_actions["minItems"] == next_actions["maxItems"] == 1
-    assert next_actions["prefixItems"][0]["const"] == "check_newer_declaring_release"
+    # At most one action: it is withdrawn only when the registry names the declaring
+    # release itself as its latest, so there is no newer release to send the caller to.
+    assert next_actions["maxItems"] == 1
+    assert next_actions["items"]["const"] == "check_newer_declaring_release"
+    assert "next_actions" in open_upper_bound["required"]
+    latest = open_upper_bound["properties"]["latest_declaring_version"]
+    assert "latest_declaring_version" not in open_upper_bound["required"]
+    assert {"type": "string"} in latest["anyOf"]
     assert (
         schema["$defs"]["UnprovenClaimOut"]["properties"]["evidence_ids"]["minItems"]
         == 1
@@ -557,6 +600,23 @@ async def test_every_diagnostic_array_is_present_even_when_empty(
             },
             "a non-canonical version the server refuses to rewrite",
             id="non-canonical-version",
+        ),
+        pytest.param(
+            {
+                "subject": {
+                    "namespace": "pypi",
+                    "name": "django",
+                    "version": "5.2",
+                    "environment": {"python_version": "3.12"},
+                },
+                "counterpart": {
+                    "namespace": "runtime",
+                    "name": "python",
+                    "version": "3.13.0",
+                },
+            },
+            "an environment that names another Python than the runtime",
+            id="environment-contradicts-runtime",
         ),
     ],
 )

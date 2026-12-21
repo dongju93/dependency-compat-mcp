@@ -43,7 +43,7 @@ Two rules the parsers never bend, inherited from the generator this module repla
 """
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from typing import Final, assert_never
 
@@ -58,6 +58,7 @@ from dependency_compat_mcp.domain.claims import (
     SourceId,
 )
 from dependency_compat_mcp.domain.errors import InvariantViolation
+from dependency_compat_mcp.domain.node_builds import NodeBuilds
 from dependency_compat_mcp.domain.targets import (
     ExactVersion,
     NodeRuntimeTarget,
@@ -158,9 +159,17 @@ class RuntimeSourceFailed:
 
 @dataclass(frozen=True, slots=True)
 class RuntimeIndex:
-    """Every exact release the official index lists, mapped to its publication instant."""
+    """Every exact release the official index lists, mapped to its publication instant.
+
+    ``builds`` is the Node.js index's ``files`` per release - the platforms nodejs.org
+    publishes an official binary for. Empty for Python, whose index lists no such field.
+    ``retrieved_at`` is when the index was read; ``None`` only for one built without a
+    fetch.
+    """
 
     released_at: Mapping[str, datetime]
+    builds: Mapping[str, frozenset[str]] = field(default_factory=dict)
+    retrieved_at: datetime | None = None
 
 
 type RuntimeIndexLookup = RuntimeIndex | RuntimeSourceFailed
@@ -168,9 +177,14 @@ type RuntimeIndexLookup = RuntimeIndex | RuntimeSourceFailed
 
 @dataclass(frozen=True, slots=True)
 class RuntimeLifecycle:
-    """Per-release-line end of life. ``None`` means the line has no published date."""
+    """Per-release-line end of life. ``None`` means the line has no published date.
+
+    ``retrieved_at`` is when the schedule was read, which is the instant a published date
+    can be said to have passed or not. ``None`` only for a schedule built without a fetch.
+    """
 
     eol_at: Mapping[str, datetime | None]
+    retrieved_at: datetime | None = None
 
 
 type RuntimeLifecycleLookup = RuntimeLifecycle | RuntimeSourceFailed
@@ -178,10 +192,15 @@ type RuntimeLifecycleLookup = RuntimeLifecycle | RuntimeSourceFailed
 
 @dataclass(frozen=True, slots=True)
 class RuntimeReleaseFound:
-    """The official index lists this exact release."""
+    """The official index lists this exact release.
+
+    ``builds`` carries the release's official build list, when the index has one and was
+    read at a known instant.
+    """
 
     version: ExactVersion
     released_at: datetime
+    builds: NodeBuilds | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -365,6 +384,26 @@ def _parse_node_index(payload: object) -> Mapping[str, datetime] | None:
     return released
 
 
+def _parse_node_builds(payload: object) -> Mapping[str, frozenset[str]]:
+    """nodejs.org's dist index -> canonical version -> the ``files`` it lists.
+
+    A row whose ``files`` is missing or not a list of strings contributes nothing: an
+    unreadable build list is no statement that the release has no builds.
+    """
+    rows = _rows(payload) or []
+    builds: dict[str, frozenset[str]] = {}
+    for row in rows:
+        raw, files = row.get("version"), row.get("files")
+        if not isinstance(raw, str) or not isinstance(files, list):
+            continue
+        version = _canonical_node_version(raw)
+        names = [name for name in files if isinstance(name, str)]
+        if version is None or len(names) != len(files):
+            continue
+        builds.setdefault(version, frozenset(names))
+    return builds
+
+
 def _parse_lifecycle(
     payload: object, field: str
 ) -> Mapping[str, datetime | None] | None:
@@ -438,14 +477,27 @@ def select_release(lookup: RuntimeIndexLookup, target: Target) -> RuntimeRelease
     match lookup:
         case RuntimeSourceFailed(detail=detail):
             return RuntimeReleaseUnavailable(target=target, detail=detail)
-        case RuntimeIndex(released_at=released_at):
+        case RuntimeIndex(
+            released_at=released_at, builds=builds, retrieved_at=retrieved_at
+        ):
             version = version_of(target)
             found = released_at.get(str(version))
             if found is None:
                 return RuntimeReleaseAbsent(
                     target=target, line_exists=_line_is_listed(released_at, target)
                 )
-            return RuntimeReleaseFound(version=version, released_at=found)
+            files = builds.get(str(version))
+            return RuntimeReleaseFound(
+                version=version,
+                released_at=found,
+                builds=(
+                    NodeBuilds(
+                        version=str(version), files=files, retrieved_at=retrieved_at
+                    )
+                    if files and retrieved_at is not None
+                    else None
+                ),
+            )
         case _:
             assert_never(lookup)
 
@@ -495,43 +547,46 @@ class RuntimeReleaseAdapter:
         has an explicit branch for it instead of inheriting one from a caught exception.
         """
         runtime = runtime_of(target)
-        payload = await self._get(_INDEX_URLS[runtime])
-        match payload:
+        fetched = await self._get(_INDEX_URLS[runtime])
+        match fetched:
             case RuntimeSourceFailed():
-                return payload
-            case _:
+                return fetched
+            case HttpOk(payload=payload, retrieved_at=retrieved_at):
                 parsed = (
                     _parse_python_index(payload)
                     if runtime == "python"
                     else _parse_node_index(payload)
                 )
+                builds = {} if runtime == "python" else _parse_node_builds(payload)
         if not parsed:
             # An official release index is never empty. Reading an unparseable or empty one
             # as "this runtime has no releases" would turn a source failure into the
             # factual claim that every version asked about does not exist.
             return RuntimeSourceFailed(detail="invalid_document")
-        return RuntimeIndex(released_at=parsed)
+        return RuntimeIndex(
+            released_at=parsed, builds=builds, retrieved_at=retrieved_at
+        )
 
     async def fetch_lifecycle(self, target: Target) -> RuntimeLifecycleLookup:
         """Fetch the support schedule for ``target``'s runtime."""
         runtime = runtime_of(target)
-        payload = await self._get(_LIFECYCLE_URLS[runtime])
-        match payload:
+        fetched = await self._get(_LIFECYCLE_URLS[runtime])
+        match fetched:
             case RuntimeSourceFailed():
-                return payload
-            case _:
+                return fetched
+            case HttpOk(payload=payload, retrieved_at=retrieved_at):
                 parsed = _parse_lifecycle(
                     payload, "end_of_life" if runtime == "python" else "end"
                 )
         if not parsed:
             return RuntimeSourceFailed(detail="invalid_document")
-        return RuntimeLifecycle(eol_at=parsed)
+        return RuntimeLifecycle(eol_at=parsed, retrieved_at=retrieved_at)
 
-    async def _get(self, url: str) -> object | RuntimeSourceFailed:
+    async def _get(self, url: str) -> HttpOk | RuntimeSourceFailed:
         result = await self.fetcher.get_json(url)
         match result:
-            case HttpOk(payload=payload):
-                return payload
+            case HttpOk():
+                return result
             case HttpNotFound():
                 # An official document that has moved is a failure to consult the source.
                 return RuntimeSourceFailed(detail="not_found")

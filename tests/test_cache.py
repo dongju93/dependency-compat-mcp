@@ -128,3 +128,31 @@ def test_the_identity_of_a_document_belongs_to_the_caller_s_key() -> None:
 def test_nonsensical_configuration_is_rejected(kwargs: dict[str, float | int]) -> None:
     with pytest.raises(ValueError):
         TtlCache(**kwargs)  # pyrefly: ignore[bad-argument-type]
+
+
+def test_one_entry_can_carry_its_own_ttl() -> None:
+    clock = FakeClock()
+    cache: TtlCache[str, int] = TtlCache(ttl_seconds=900, clock=clock)
+    cache.set("short", 1, ttl_seconds=60)
+    cache.set("long", 2)
+    clock.advance(60)
+
+    assert cache.get("short") is None
+    assert cache.get("long") == 2
+
+
+def test_a_non_positive_entry_ttl_is_rejected() -> None:
+    cache: TtlCache[str, int] = TtlCache(ttl_seconds=60)
+    with pytest.raises(ValueError, match="ttl_seconds"):
+        cache.set("key", 1, ttl_seconds=0)
+
+
+def test_discard_drops_one_key_and_ignores_a_missing_one() -> None:
+    cache: TtlCache[str, int] = TtlCache(ttl_seconds=60)
+    cache.set("kept", 1)
+    cache.set("dropped", 2)
+    cache.discard("dropped")
+    cache.discard("never-there")
+
+    assert cache.get("dropped") is None
+    assert cache.get("kept") == 1

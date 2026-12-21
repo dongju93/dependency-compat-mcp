@@ -28,6 +28,7 @@ from dependency_compat_mcp.domain.targets import (
     RuntimeClass,
     SemverVersion,
     Target,
+    check_pair,
     classify,
     name_of,
     namespace_of,
@@ -57,11 +58,12 @@ def _semver(raw: str) -> SemverVersion:
         # Trailing zeros are canonical PEP 440; `packaging` does not strip them.
         ("pypi", "django", "5.2.0.0", "django"),
         ("pypi", "django", "1.0.0a0", "django"),
-        ("pypi", "django", "2.0.0+local", "django"),
         pytest.param("npm", "react", "19.1.1", "react"),
         pytest.param("npm", "@scope/pkg~ish", "1.0.0", "@scope/pkg~ish"),
         pytest.param("npm", "~tilde-start", "0.0.1", "~tilde-start"),
         pytest.param("npm", "node-fetch", "3.3.2-beta.1", "node-fetch"),
+        # A name published before npm required lowercase keeps its capitals.
+        pytest.param("npm", "JSONStream", "1.3.5", "JSONStream"),
         ("runtime", "python", "3.13.0", "python"),
         pytest.param("runtime", "node", "22.17.0", "node"),
     ],
@@ -127,7 +129,6 @@ def test_registry_and_runtime_targets_get_the_expected_variant() -> None:
         ("pypi", "_leading-underscore", "1.0", "name_syntax", "name"),
         ("pypi", "trailing-", "1.0", "name_syntax", "name"),
         ("pypi", "has space", "1.0", "name_syntax", "name"),
-        ("npm", "UPPERCASE", "1.0.0", "name_syntax", "name"),
         ("npm", ".hidden", "1.0.0", "name_syntax", "name"),
         ("npm", "@scope/", "1.0.0", "name_syntax", "name"),
         ("npm", "@Scope/pkg", "1.0.0", "name_syntax", "name"),
@@ -162,6 +163,8 @@ def test_registry_and_runtime_targets_get_the_expected_variant() -> None:
         ("pypi", "django", "01.2", "version_not_canonical", "version"),
         ("pypi", "django", "5.2.dev01", "version_not_canonical", "version"),
         ("runtime", "python", "v3.13", "version_not_canonical", "version"),
+        # PyPI never publishes a local version, so the lookup could only miss.
+        ("pypi", "torch", "2.5.1+cu121", "version_local", "version"),
     ],
 )
 def test_invalid_input_is_an_input_error_with_a_stable_code(
@@ -172,6 +175,143 @@ def test_invalid_input_is_an_input_error_with_a_stable_code(
 
     assert caught.value.code == code
     assert caught.value.field == field
+
+
+@pytest.mark.parametrize(
+    ("namespace", "name", "version"),
+    [
+        ("npm", "react", "latest"),
+        ("npm", "react", "next"),
+        ("pypi", "django", "latest"),
+        ("runtime", "node", "lts/iron"),
+        ("runtime", "python", "stable"),
+    ],
+)
+def test_a_tag_in_place_of_a_version_is_named_as_one(
+    namespace: str, name: str, version: str
+) -> None:
+    """A dist-tag or channel is not a typo; the caller needs to hear nothing resolves it."""
+    with pytest.raises(InputError) as caught:
+        parse_target(namespace, name, version)
+
+    assert caught.value.code == "version_syntax"
+    assert str(caught.value).startswith(f"{version!r} names a tag or release channel")
+
+
+@pytest.mark.parametrize("version", ["x", "v22", "1.x"])
+def test_wildcards_and_prefixes_keep_their_own_errors(version: str) -> None:
+    with pytest.raises(InputError) as caught:
+        parse_target("npm", "react", version)
+
+    assert "names a tag" not in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    ("namespace", "name", "named"),
+    [
+        ("pypi", "Django==5.1.4", "'Django'"),
+        ("pypi", "Django[argon2]", "'Django'"),
+        ("pypi", "numpy; python_version < '3.12'", "'numpy'"),
+        ("npm", "react@19.0.0", "'react' followed by '@19.0.0'"),
+        ("npm", "@types/react@^19", "'@types/react' followed by '@^19'"),
+    ],
+)
+def test_a_requirement_or_install_spec_in_the_name_field_is_named_as_one(
+    namespace: str, name: str, named: str
+) -> None:
+    """Copied from a lock file or an install command, the name carries its version along.
+
+    The project name inside is valid, so the refusal says which part to keep.
+    """
+    version = "5.1.4" if namespace == "pypi" else "19.0.0"
+    with pytest.raises(InputError) as caught:
+        parse_target(namespace, name, version)
+
+    assert caught.value.code == "name_syntax"
+    assert named in str(caught.value)
+    assert "pass the" in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    ("namespace", "name"),
+    [
+        ("pypi", "has space"),
+        ("pypi", "https://example.invalid/pkg"),
+        ("npm", "@types/react@"),
+        ("npm", "@scope/"),
+        ("npm", "https://example.invalid/pkg"),
+    ],
+)
+def test_other_bad_names_get_no_requirement_hint(namespace: str, name: str) -> None:
+    with pytest.raises(InputError) as caught:
+        parse_target(namespace, name, "1.0.0")
+
+    assert caught.value.code == "name_syntax"
+    assert "reads as" not in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    ("name", "meant"),
+    [
+        ("Python", "python"),
+        ("python3", "python"),
+        ("cpython", "python"),
+        ("nodejs", "node"),
+        ("Node.js", "node"),
+    ],
+)
+def test_another_spelling_of_a_runtime_is_refused_with_the_registered_one(
+    name: str, meant: str
+) -> None:
+    """Refused, not aliased: accepting it would be the silent correction the parsers avoid."""
+    with pytest.raises(InputError) as caught:
+        parse_target("runtime", name, "22.0.0" if meant == "node" else "3.12.0")
+
+    assert caught.value.code == "runtime_not_registered"
+    assert str(caught.value).endswith(f"Pass {meant!r} for this runtime.")
+
+
+def test_an_unknown_runtime_gets_no_spelling_hint() -> None:
+    with pytest.raises(InputError) as caught:
+        parse_target("runtime", "ruby", "3.3.0")
+
+    assert "Pass " not in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    ("version", "pinned"),
+    [
+        (">=5", None),
+        (">=3.10,<3.14", None),
+        ("~=5.1", None),
+        ("5.*", None),
+        ("==5.1.*", None),
+        ("*", None),
+        ("==5.1.4", "5.1.4"),
+        ("===5.1.4", "5.1.4"),
+    ],
+)
+def test_a_pep440_range_is_called_a_range(version: str, pinned: str | None) -> None:
+    """The npm parser already says so; PyPI used to quote the version grammar instead."""
+    with pytest.raises(InputError) as caught:
+        parse_target("pypi", "django", version)
+
+    message = str(caught.value)
+    assert caught.value.code == "version_syntax"
+    assert "Ranges, wildcards and unions are not accepted." in message
+    if pinned is None:
+        assert "A pin names one release" not in message
+    else:
+        assert message.endswith(f"pass {pinned!r} itself.")
+
+
+def test_npm_exact_match_operator_is_a_canonical_form_error() -> None:
+    """`=19.0.0` is npm's exact-match range; the fix is to drop the prefix, not a range."""
+    with pytest.raises(InputError) as caught:
+        parse_target("npm", "react", "=19.0.0")
+
+    assert caught.value.code == "version_not_canonical"
+    assert "('19.0.0')" in str(caught.value)
 
 
 @pytest.mark.parametrize(("name", "version"), [("python", "3.13"), ("node", "22")])
@@ -223,6 +363,7 @@ def test_node_line_detection_does_not_swallow_a_genuinely_malformed_version(
         ("pypi", "django", "1.0.0-alpha"),
         ("runtime", "python", "v3.13"),
         ("npm", "react", "v19.1.1"),
+        ("npm", "react", "19.1.1+build.5"),
     ],
 )
 def test_non_canonical_version_error_says_the_server_does_not_normalise(
@@ -391,3 +532,302 @@ def test_property_classify_returns_runtime_class_exactly_for_runtime_targets() -
         if isinstance(target_class, RuntimeClass):
             assert target_class.name == str(name_of(target))
             assert namespace_of(target) == "runtime"
+
+
+def test_extras_are_normalised_like_pip_reads_them() -> None:
+    target = parse_target("pypi", "fastapi", "0.115.6", ["Standard", "all", "ALL"])
+
+    assert isinstance(target, PyPITarget)
+    assert {str(extra) for extra in target.extras or ()} == {"standard", "all"}
+
+
+def test_unstated_and_empty_extras_stay_distinct() -> None:
+    """``None`` leaves extra-guarded requirements open; ``[]`` is a plain install."""
+    unstated = parse_target("pypi", "requests", "2.32.3")
+    plain = parse_target("pypi", "requests", "2.32.3", [])
+
+    assert isinstance(unstated, PyPITarget)
+    assert isinstance(plain, PyPITarget)
+    assert unstated.extras is None
+    assert plain.extras == frozenset()
+
+
+@pytest.mark.parametrize(
+    ("namespace", "name", "version"),
+    [("npm", "react", "19.0.0"), ("runtime", "python", "3.13.0")],
+)
+def test_extras_outside_pypi_are_refused(
+    namespace: str, name: str, version: str
+) -> None:
+    with pytest.raises(InputError) as caught:
+        parse_target(namespace, name, version, [])
+
+    assert caught.value.code == "extras_not_applicable"
+    assert caught.value.field == "extras"
+
+
+@pytest.mark.parametrize(
+    ("extras", "code"),
+    [
+        (["fastapi[standard]"], "name_syntax"),
+        (["-dev"], "name_syntax"),
+        ([" dev"], "surrounding_whitespace"),
+        ([""], "empty_value"),
+        ([f"e{index}" for index in range(17)], "value_too_long"),
+    ],
+)
+def test_malformed_extras_are_input_errors(extras: list[str], code: str) -> None:
+    with pytest.raises(InputError) as caught:
+        parse_target("pypi", "fastapi", "0.115.6", extras)
+
+    assert caught.value.code == code
+    assert caught.value.field == "extras"
+
+
+def test_an_environment_is_kept_sorted_and_fills_python_version() -> None:
+    target = parse_target(
+        "pypi",
+        "pandas",
+        "2.2.3",
+        environment={"sys_platform": "linux", "python_full_version": "3.12.4"},
+    )
+
+    assert isinstance(target, PyPITarget)
+    assert target.environment == (
+        ("os_name", "posix"),
+        ("platform_system", "Linux"),
+        ("python_full_version", "3.12.4"),
+        ("python_version", "3.12"),
+        ("sys_platform", "linux"),
+    )
+
+
+@pytest.mark.parametrize(
+    ("stated", "filled"),
+    [
+        (
+            {"platform_system": "Windows"},
+            {"sys_platform": "win32", "platform_system": "Windows", "os_name": "nt"},
+        ),
+        (
+            {"sys_platform": "darwin", "os_name": "posix"},
+            {"sys_platform": "darwin", "platform_system": "Darwin", "os_name": "posix"},
+        ),
+        (
+            {"implementation_name": "pypy"},
+            {"implementation_name": "pypy", "platform_python_implementation": "PyPy"},
+        ),
+        # Values that pair with more than one platform fill nothing.
+        ({"os_name": "posix"}, {"os_name": "posix"}),
+        ({"sys_platform": "cygwin"}, {"sys_platform": "cygwin"}),
+        ({"sys_platform": "freebsd14"}, {"sys_platform": "freebsd14"}),
+        (
+            {"sys_platform": "android", "platform_system": "Android"},
+            {"sys_platform": "android", "platform_system": "Android"},
+        ),
+    ],
+)
+def test_an_environment_fills_the_values_its_interpreter_reports_with_them(
+    stated: dict[str, str], filled: dict[str, str]
+) -> None:
+    target = parse_target("pypi", "pandas", "2.2.3", environment=stated)
+
+    assert isinstance(target, PyPITarget)
+    assert dict(target.environment or ()) == filled
+
+
+def test_unstated_and_empty_environments_stay_distinct() -> None:
+    unstated = parse_target("pypi", "pandas", "2.2.3")
+    empty = parse_target("pypi", "pandas", "2.2.3", environment={})
+
+    assert isinstance(unstated, PyPITarget)
+    assert isinstance(empty, PyPITarget)
+    assert unstated.environment is None
+    assert empty.environment == ()
+
+
+@pytest.mark.parametrize(
+    ("environment", "code", "fragment"),
+    [
+        ({"platform": "linux"}, "environment_variable_not_registered", "Accepted:"),
+        ({"extra": "socks"}, "environment_variable_not_registered", "extras instead"),
+        ({"python_version": "3.12.4"}, "version_syntax", "major.minor"),
+        ({"python_full_version": "three"}, "version_syntax", "not a Python release"),
+        (
+            {"python_version": "3.11", "python_full_version": "3.12.4"},
+            "environment_inconsistent",
+            "different Python lines",
+        ),
+        ({"sys_platform": " linux"}, "surrounding_whitespace", ""),
+        (
+            {"sys_platform": "linux", "platform_system": "Darwin"},
+            "environment_inconsistent",
+            "one interpreter",
+        ),
+        (
+            {"sys_platform": "win32", "os_name": "posix"},
+            "environment_inconsistent",
+            "os_name 'posix'",
+        ),
+        (
+            {
+                "implementation_name": "cpython",
+                "platform_python_implementation": "PyPy",
+            },
+            "environment_inconsistent",
+            "one interpreter",
+        ),
+    ],
+)
+def test_malformed_environments_are_input_errors(
+    environment: dict[str, str], code: str, fragment: str
+) -> None:
+    with pytest.raises(InputError) as caught:
+        parse_target("pypi", "pandas", "2.2.3", environment=environment)
+
+    assert caught.value.code == code
+    assert caught.value.field == "environment"
+    assert fragment in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    ("name", "version"), [("python", "3.13.0"), ("node", "22.11.0")]
+)
+def test_an_environment_on_a_runtime_is_refused(name: str, version: str) -> None:
+    with pytest.raises(InputError) as caught:
+        parse_target("runtime", name, version, environment={})
+
+    assert caught.value.code == "environment_not_applicable"
+    assert caught.value.field == "environment"
+
+
+def test_an_npm_environment_states_the_platform_in_npms_names() -> None:
+    target = parse_target(
+        "npm", "fsevents", "2.3.3", environment={"os": "linux", "cpu": "x64"}
+    )
+
+    assert isinstance(target, NpmTarget)
+    assert target.environment == (("cpu", "x64"), ("os", "linux"))
+    plain = parse_target("npm", "fsevents", "2.3.3")
+    assert isinstance(plain, NpmTarget)
+    assert plain.environment is None
+
+
+@pytest.mark.parametrize(
+    ("environment", "code", "fragment"),
+    [
+        (
+            {"sys_platform": "linux"},
+            "environment_variable_not_registered",
+            "Accepted for an npm target: os, cpu, libc.",
+        ),
+        (
+            {"cpu": "x86_64"},
+            "environment_value_not_registered",
+            "Node calls it 'x64'.",
+        ),
+        (
+            {"os": "Windows"},
+            "environment_value_not_registered",
+            "Node calls it 'win32'.",
+        ),
+        ({"libc": "uclibc"}, "environment_value_not_registered", "glibc, musl."),
+        ({"os": " linux"}, "surrounding_whitespace", "environment"),
+        ({"os": ""}, "empty_value", "environment"),
+    ],
+)
+def test_an_npm_environment_refuses_what_node_never_reports(
+    environment: dict[str, str], code: str, fragment: str
+) -> None:
+    with pytest.raises(InputError) as caught:
+        parse_target("npm", "fsevents", "2.3.3", environment=environment)
+
+    assert caught.value.code == code
+    assert caught.value.field == "environment"
+    assert fragment in str(caught.value)
+
+
+def test_an_environment_takes_the_values_an_interpreter_really_reports() -> None:
+    """``platform.machine()`` can be empty, a non-tagged build reports ``3.14.0+`` and
+    macOS reports the whole kernel banner as ``platform_version``."""
+    banner = (
+        "Darwin Kernel Version 23.4.0: Fri Mar 15 00:10:42 PDT 2024; "
+        "root:xnu-10063.101.17~1/RELEASE_ARM64_T6000"
+    )
+    target = parse_target(
+        "pypi",
+        "pandas",
+        "2.2.3",
+        environment={
+            "platform_machine": "",
+            "python_full_version": "3.14.0+",
+            "platform_version": banner,
+        },
+    )
+
+    assert isinstance(target, PyPITarget)
+    assert dict(target.environment or ()) == {
+        "platform_machine": "",
+        "platform_version": banner,
+        "python_full_version": "3.14.0+",
+        "python_version": "3.14",
+    }
+
+
+@pytest.mark.parametrize(
+    ("environment", "fragment"),
+    [
+        ({"python_version": "3.12"}, "python_version '3.12'"),
+        ({"python_full_version": "3.13.1"}, "python_full_version '3.13.1'"),
+        ({"implementation_name": "pypy"}, "implementation_name 'pypy'"),
+        (
+            {"platform_python_implementation": "PyPy"},
+            "platform_python_implementation 'PyPy'",
+        ),
+    ],
+)
+def test_an_environment_that_contradicts_the_python_runtime_is_refused(
+    environment: dict[str, str], fragment: str
+) -> None:
+    package = parse_target("pypi", "django", "5.2", environment=environment)
+    runtime = parse_target("runtime", "python", "3.13.0")
+
+    for pair in ((package, runtime), (runtime, package)):
+        with pytest.raises(InputError) as caught:
+            check_pair(*pair)
+        assert caught.value.code == "environment_inconsistent"
+        assert caught.value.field == "environment"
+        assert fragment in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "environment",
+    [
+        None,
+        {},
+        {"python_full_version": "3.13.0", "sys_platform": "linux"},
+        {"python_full_version": "3.13.0+", "implementation_name": "cpython"},
+        {"python_version": "3.13", "platform_python_implementation": "CPython"},
+    ],
+)
+def test_an_environment_that_agrees_with_the_python_runtime_passes(
+    environment: dict[str, str] | None,
+) -> None:
+    check_pair(
+        parse_target("pypi", "django", "5.2", environment=environment),
+        parse_target("runtime", "python", "3.13.0"),
+    )
+    # Two packages share one environment; nothing to compare it with there.
+    check_pair(
+        parse_target("pypi", "django", "5.2", environment={"python_version": "3.8"}),
+        parse_target("pypi", "asgiref", "3.8.1"),
+    )
+
+
+def test_a_local_pypi_version_names_the_public_one() -> None:
+    with pytest.raises(InputError) as caught:
+        parse_target("pypi", "torch", "2.5.1+cu121")
+
+    message = str(caught.value)
+    assert "'+cu121'" in message
+    assert "Pass the public version '2.5.1'" in message

@@ -16,6 +16,7 @@ from dependency_compat_mcp.domain.claims import (
     Claim,
     CompatibilityStatement,
     Corroboration,
+    DeprecatedInfo,
     EolNotApplicable,
     EolPublished,
     EolStatus,
@@ -27,6 +28,7 @@ from dependency_compat_mcp.domain.claims import (
     ReleaseFacts,
     SourceCheck,
     YankedInfo,
+    analyse_marker,
 )
 from dependency_compat_mcp.domain.diagnostics import (
     CAUSE_KINDS,
@@ -116,6 +118,9 @@ def facts(
     declared_about_eol: EolStatus = NO_LIFECYCLE,
     declaring_yanked: YankedInfo | None = None,
     declared_about_yanked: YankedInfo | None = None,
+    declaring_deprecated: DeprecatedInfo | None = None,
+    declared_about_deprecated: DeprecatedInfo | None = None,
+    declaring_dependencies_recorded: bool = True,
 ) -> ReleaseFacts:
     return ReleaseFacts(
         declaring_released_at=declaring_released_at,
@@ -123,6 +128,9 @@ def facts(
         declared_about_eol=declared_about_eol,
         declaring_yanked=declaring_yanked,
         declared_about_yanked=declared_about_yanked,
+        declaring_deprecated=declaring_deprecated,
+        declared_about_deprecated=declared_about_deprecated,
+        declaring_dependencies_recorded=declaring_dependencies_recorded,
     )
 
 
@@ -133,6 +141,7 @@ def gate(
     scheme: VersionScheme = "pep440",
     condition: MarkerCondition | None = None,
     evidence_id: str = "ev-gate",
+    not_a_range: bool = False,
 ) -> InstallationGate:
     return InstallationGate(
         declared_about=TargetId.of(about),
@@ -144,6 +153,7 @@ def gate(
         lower_bound=None,
         condition=condition,
         evidence_id=evidence_id,
+        not_a_range=not_a_range,
     )
 
 
@@ -294,6 +304,309 @@ def test_always_true_marker_classifies_normally() -> None:
     assert isinstance(verdict, Supported)
 
 
+def test_conditional_gate_rejecting_the_version_withholds_supported() -> None:
+    """An unconditional `>=3.10,<3.14` must not hide `<3.13; <marker>` rejecting 3.13.0.
+
+    Wherever the marker holds the pair does not install, and the request carries no
+    environment, so `supported` would assert something the evidence contradicts.
+    """
+    verdict = evaluate(
+        evaluation(
+            gate(">=3.10,<3.14", evidence_id="ev-plain"),
+            gate(
+                "<3.13",
+                condition=marker("environment_dependent"),
+                evidence_id="ev-guarded",
+            ),
+        )
+    )
+    assert isinstance(verdict, Unknown)
+    assert verdict.reason == "insufficient_evidence"
+    assert causes(verdict) == ("conditional_claim",)
+    assert cause_evidence_ids(verdict.causes[0]) == ("ev-guarded",)
+    assert codes(verdict) == ("marker_guarded_claim",)
+
+
+def test_extra_guarded_gate_rejecting_the_version_withholds_supported() -> None:
+    verdict = evaluate(
+        evaluation(
+            gate(">=3.10,<3.14", evidence_id="ev-plain"),
+            gate("<3.13", condition=marker("extra_guarded"), evidence_id="ev-extra"),
+        )
+    )
+    assert isinstance(verdict, Unknown)
+    assert causes(verdict) == ("conditional_claim",)
+    assert codes(verdict) == ("extra_guarded_claim",)
+
+
+@pytest.mark.parametrize(
+    ("expression", "not_a_range", "expected"),
+    [
+        (">=3.10,<3.14", False, "admits"),
+        (">=3.10", False, "admits_without_upper_bound"),
+        ("<3.13", False, "excludes"),
+        ("https://example.invalid/x.whl", True, None),
+    ],
+)
+def test_a_conditional_cause_says_how_its_range_reads_the_release(
+    expression: str, not_a_range: bool, expected: str | None
+) -> None:
+    verdict = evaluate(
+        evaluation(
+            gate(
+                expression,
+                condition=marker("environment_dependent"),
+                not_a_range=not_a_range,
+            )
+        )
+    )
+    assert isinstance(verdict, Unknown)
+    (cause,) = verdict.causes
+    assert isinstance(cause, ConditionalClaim)
+    assert cause.range_reading == expected
+    assert cause.range_expression == (expression if expected is not None else None)
+
+
+def test_two_ranges_under_one_marker_report_no_single_reading() -> None:
+    """Both apply together, so neither one's reading describes the pair."""
+    verdict = evaluate(
+        evaluation(
+            gate(">=3.10", condition=marker("extra_guarded"), evidence_id="ev-a"),
+            gate("<3.13", condition=marker("extra_guarded"), evidence_id="ev-b"),
+        )
+    )
+    assert isinstance(verdict, Unknown)
+    (cause,) = verdict.causes
+    assert isinstance(cause, ConditionalClaim)
+    assert cause_evidence_ids(cause) == ("ev-a", "ev-b")
+    assert cause.range_reading is None
+    assert cause.range_expression is None
+
+
+def test_conditional_gate_admitting_the_version_stays_unverified_scope() -> None:
+    """A guard whose range admits the version threatens no environment."""
+    verdict = evaluate(
+        evaluation(
+            gate(">=3.10,<3.14", evidence_id="ev-plain"),
+            gate(
+                ">=3.12",
+                condition=marker("environment_dependent"),
+                evidence_id="ev-guarded",
+            ),
+        )
+    )
+    assert isinstance(verdict, Supported)
+    assert verdict.verdict_evidence_ids == ("ev-plain",)
+    assert codes(verdict) == ("marker_guarded_claim",)
+
+
+def test_an_open_admitting_guard_is_not_a_cause_beside_an_unconditional_gate() -> None:
+    """`numpy>=1.25; extra == "dev"` next to `numpy>=1.23` cannot change any outcome.
+
+    The question stays open because of the unconditional gate's ceiling, so that is the
+    cause the caller is given; the guard is still reported as unverified scope.
+    """
+    verdict = evaluate(
+        evaluation(
+            gate(">=3.10", evidence_id="ev-plain"),
+            gate(">=3.12", condition=marker("extra_guarded"), evidence_id="ev-extra"),
+            release_facts=facts(declared_about_released_at=moment(2026)),
+        )
+    )
+    assert isinstance(verdict, Unknown)
+    assert verdict.causes == (
+        UnprovenClaim(kind="open_upper_bound", evidence_ids=("ev-plain",)),
+    )
+    assert codes(verdict) == ("extra_guarded_claim",)
+
+
+def test_a_bounded_admitting_guard_stays_a_cause() -> None:
+    # With its condition, `<3.14` closes the ceiling the unconditional gate leaves open,
+    # so in that environment the answer could differ, and the caller has to be told.
+    verdict = evaluate(
+        evaluation(
+            gate(">=3.10", evidence_id="ev-plain"),
+            gate(
+                ">=3.12,<3.14",
+                condition=marker("environment_dependent"),
+                evidence_id="ev-guarded",
+            ),
+            release_facts=facts(declared_about_released_at=moment(2026)),
+        )
+    )
+    assert isinstance(verdict, Unknown)
+    assert causes(verdict) == ("conditional_claim", "open_upper_bound")
+
+
+def test_an_open_admitting_guard_alone_is_still_the_cause() -> None:
+    # With no unconditional gate there is nothing else to explain the answer.
+    verdict = evaluate(
+        evaluation(
+            gate(">=3.12", condition=marker("extra_guarded"), evidence_id="ev-extra")
+        )
+    )
+    assert isinstance(verdict, Unknown)
+    assert causes(verdict) == ("conditional_claim",)
+    assert cause_evidence_ids(verdict.causes[0]) == ("ev-extra",)
+
+
+def test_conditional_rejection_does_not_soften_an_unconditional_violation() -> None:
+    verdict = evaluate(
+        evaluation(
+            gate("<3.12", evidence_id="ev-plain"),
+            gate("<3.13", condition=marker("environment_dependent")),
+        )
+    )
+    assert isinstance(verdict, Unsupported)
+    assert verdict.verdict_evidence_ids == ("ev-plain",)
+
+
+def test_conditional_rejection_also_withholds_corroborated_support() -> None:
+    """Tier C corroboration does not outrank a declaration that rejects the version."""
+    verdict = evaluate(
+        evaluation(
+            gate(">=3.10", evidence_id="ev-plain"),
+            gate(
+                "<3.13",
+                condition=marker("environment_dependent"),
+                evidence_id="ev-guarded",
+            ),
+            corroboration("3.13"),
+            release_facts=facts(declared_about_released_at=moment(2026)),
+        )
+    )
+    assert isinstance(verdict, Unknown)
+    assert causes(verdict) == ("conditional_claim",)
+
+
+def split_gate(
+    expression: str, python_marker: str, evidence_id: str
+) -> InstallationGate:
+    """One line of a requirement written per Python version, as pandas writes numpy."""
+    return gate(
+        expression,
+        about=LIBRARY,
+        condition=analyse_marker(python_marker),
+        evidence_id=evidence_id,
+    )
+
+
+DIST_FACTS = facts(
+    declared_about_released_at=moment(2020), declared_about_eol=EolNotApplicable()
+)
+
+
+def test_python_version_lines_covering_every_version_and_admitting_are_supported() -> (
+    None
+):
+    verdict = evaluate(
+        evaluation(
+            split_gate(">=1.0", 'python_version < "3.11"', "ev-old"),
+            split_gate(">=1.5", 'python_version == "3.11"', "ev-311"),
+            split_gate(">=1.9", 'python_version >= "3.12"', "ev-new"),
+            relation=DIST_RELATION,
+            release_facts=DIST_FACTS,
+        )
+    )
+    assert verdict == Supported(
+        verdict_evidence_ids=("ev-old", "ev-311", "ev-new"), notices=(), limitations=()
+    )
+
+
+def test_python_version_lines_covering_every_version_and_rejecting_are_unsupported() -> (
+    None
+):
+    verdict = evaluate(
+        evaluation(
+            split_gate(">=3.0", 'python_version < "3.11"', "ev-old"),
+            split_gate(">=3.0", 'python_version >= "3.11"', "ev-new"),
+            relation=DIST_RELATION,
+            release_facts=DIST_FACTS,
+        )
+    )
+    assert verdict == Unsupported(
+        verdict_evidence_ids=("ev-old", "ev-new"), notices=(), limitations=()
+    )
+
+
+def test_python_version_lines_that_disagree_stay_conditional() -> None:
+    """2.0 meets the older line and not the newer one, so the answer needs a Python."""
+    verdict = evaluate(
+        evaluation(
+            split_gate(">=1.0", 'python_version < "3.12"', "ev-old"),
+            split_gate(">=3.0", 'python_version >= "3.12"', "ev-new"),
+            relation=DIST_RELATION,
+            release_facts=DIST_FACTS,
+        )
+    )
+    assert isinstance(verdict, Unknown)
+    assert causes(verdict) == ("conditional_claim", "conditional_claim")
+
+
+@pytest.mark.parametrize(
+    "markers",
+    [
+        # 3.11 is covered by neither line, so the dependency is absent there.
+        ('python_version < "3.11"', 'python_version >= "3.12"'),
+        # A single open-ended line leaves every older Python without the dependency.
+        ('python_version >= "3.0"',),
+        # Another variable makes the domain open in a way the argument does not cover.
+        ('python_version < "3.11"', 'python_version >= "3.11" or sys_platform == "x"'),
+    ],
+)
+def test_python_version_lines_that_leave_a_gap_stay_conditional(
+    markers: tuple[str, ...],
+) -> None:
+    verdict = evaluate(
+        evaluation(
+            *(
+                split_gate(">=1.0", expression, f"ev-{index}")
+                for index, expression in enumerate(markers)
+            ),
+            relation=DIST_RELATION,
+            release_facts=DIST_FACTS,
+        )
+    )
+    assert isinstance(verdict, Unknown)
+    assert codes(verdict) == ("marker_guarded_claim",)
+
+
+def test_an_extra_line_does_not_join_a_python_version_partition() -> None:
+    """The partition is complete without it; the extra line stays an unchecked scope."""
+    verdict = evaluate(
+        evaluation(
+            split_gate(">=1.0", 'python_version < "3.11"', "ev-old"),
+            split_gate(">=1.0", 'python_version >= "3.11"', "ev-new"),
+            split_gate("<1.0", 'extra == "legacy"', "ev-extra"),
+            relation=DIST_RELATION,
+            release_facts=DIST_FACTS,
+        )
+    )
+    assert isinstance(verdict, Unknown)
+    assert causes(verdict) == ("conditional_claim",)
+    assert codes(verdict) == ("extra_guarded_claim",)
+
+
+def test_a_partition_with_an_open_line_does_not_close_the_ceiling() -> None:
+    """Against a runtime, an open line still needs the ceiling rules to pass."""
+    verdict = evaluate(
+        evaluation(
+            gate(">=3.10,<3.14", condition=analyse_marker('python_version < "3.12"')),
+            gate(
+                ">=3.10",
+                condition=analyse_marker('python_version >= "3.12"'),
+                evidence_id="ev-open",
+            ),
+            release_facts=facts(
+                declaring_released_at=moment(2023),
+                declared_about_released_at=moment(2024),
+            ),
+        )
+    )
+    assert isinstance(verdict, Unknown)
+    assert causes(verdict) == ("open_upper_bound",)
+
+
 def test_scheme_mismatch_is_indeterminate() -> None:
     """A SemVer range is never compared against a PEP 440 version (03 [4])."""
     verdict = evaluate(evaluation(gate("^3.10.0", scheme="semver")))
@@ -307,6 +620,53 @@ def test_statement_whose_range_misses_the_version_is_not_an_exclusion() -> None:
     verdict = evaluate(evaluation(statement("supports", ">=3.10,<3.13")))
     assert isinstance(verdict, Unknown)
     assert verdict.reason == "insufficient_evidence"
+
+
+def test_a_pep440_statement_outside_its_range_names_no_side() -> None:
+    verdict = evaluate(evaluation(statement("supports", ">=3.10,<3.13")))
+    assert isinstance(verdict, Unknown)
+    assert verdict.causes == (
+        UnprovenClaim(kind="claim_outside_range", evidence_ids=("ev-statement",)),
+    )
+
+
+@pytest.mark.parametrize(
+    ("expression", "node", "position"),
+    [
+        ("^18.18.0 || ^20.9.0", "18.17.0", "below"),
+        ("^18.18.0 || ^20.9.0", "19.1.0", "between"),
+        ("^18.18.0 || ^20.9.0", "22.0.0", "above"),
+    ],
+)
+def test_an_npm_statement_outside_its_range_names_the_side(
+    expression: str, node: str, position: str
+) -> None:
+    """eslint 9.15.0's engines.node: 18.17.0 is older than every branch it names.
+
+    The verdict stays `unknown` either way; the side is only what the caller reads.
+    """
+    runtime = parse_target("runtime", "node", node)
+    package = parse_target("npm", "eslint", "9.15.0")
+    verdict = evaluate(
+        evaluation(
+            statement("supports", expression, about=runtime, scheme="semver"),
+            relation=relation_of(package, runtime),
+        )
+    )
+    assert isinstance(verdict, Unknown)
+    assert verdict.reason == "insufficient_evidence"
+    assert verdict.causes == (
+        UnprovenClaim(
+            kind="claim_outside_range",
+            evidence_ids=("ev-statement",),
+            position=position,  # pyrefly: ignore[bad-argument-type]
+        ),
+    )
+
+
+def test_only_a_range_miss_carries_a_position() -> None:
+    with pytest.raises(InvariantViolation):
+        UnprovenClaim(kind="tier_c_only", evidence_ids=("ev",), position="below")
 
 
 def test_corroboration_matches_a_release_prefix() -> None:
@@ -540,6 +900,83 @@ def test_statement_alone_is_supported() -> None:
     )
 
 
+def test_an_open_statement_written_before_the_counterpart_is_not_support() -> None:
+    """`supports >=3.10` written in 2025 says nothing about a 2026 release (03, step 5).
+
+    The ceiling rule is about how a range was written, not which tier wrote it, so a
+    publisher's open statement is held to it exactly as an open gate is.
+    """
+    verdict = evaluate(
+        evaluation(
+            statement("supports", ">=3.10"),
+            release_facts=facts(declared_about_released_at=moment(2026)),
+        )
+    )
+    assert isinstance(verdict, Unknown)
+    assert verdict.reason == "insufficient_evidence"
+    assert verdict.causes == (
+        UnprovenClaim(kind="open_upper_bound", evidence_ids=("ev-statement",)),
+    )
+
+
+def test_an_open_statement_about_an_earlier_counterpart_is_supported() -> None:
+    verdict = evaluate(evaluation(statement("supports", ">=3.10")))
+    assert verdict == Supported(
+        verdict_evidence_ids=("ev-statement",), notices=(), limitations=()
+    )
+
+
+def test_an_open_statement_without_release_dates_cannot_be_ordered() -> None:
+    """npm exact-version manifests carry no date, which is the common case for this."""
+    verdict = evaluate(
+        evaluation(
+            statement("supports", ">=3.10"),
+            release_facts=facts(declaring_released_at=None),
+        )
+    )
+    assert isinstance(verdict, Unknown)
+    assert causes(verdict) == ("release_order_unavailable",)
+
+
+def test_an_open_statement_about_a_counterpart_already_dead_is_not_support() -> None:
+    verdict = evaluate(
+        evaluation(
+            statement("supports", ">=3.10"),
+            release_facts=facts(
+                declared_about_released_at=moment(2020),
+                declared_about_eol=EolPublished(at=moment(2024)),
+            ),
+        )
+    )
+    assert isinstance(verdict, Unknown)
+    assert causes(verdict) == ("stale_lower_bound",)
+
+
+def test_an_open_statement_does_not_corroborate_an_open_gate() -> None:
+    """Two ranges nobody closed are not one range somebody did."""
+    verdict = evaluate(
+        evaluation(
+            gate(">=3.10"),
+            statement("supports", ">=3.10"),
+            release_facts=facts(declared_about_released_at=moment(2026)),
+        )
+    )
+    assert isinstance(verdict, Unknown)
+    assert causes(verdict) == ("open_upper_bound",)
+
+
+def test_tier_c_corroborates_an_open_statement() -> None:
+    verdict = evaluate(
+        evaluation(
+            statement("supports", ">=3.10"),
+            corroboration("3.13"),
+            release_facts=facts(declared_about_released_at=moment(2026)),
+        )
+    )
+    assert isinstance(verdict, Supported)
+    assert verdict.verdict_evidence_ids == ("ev-statement", "ev-corroboration")
+
+
 def test_corroboration_alone_is_never_supported() -> None:
     verdict = evaluate(evaluation(corroboration("3.13")))
     assert isinstance(verdict, Unknown)
@@ -567,6 +1004,27 @@ def test_no_claims_on_a_dependency_rule_is_no_declared_relationship() -> None:
     assert verdict.reason == "no_declared_relationship"
 
 
+def test_an_unrecorded_dependency_list_is_evidence_not_found() -> None:
+    """Without a recorded list, the missing dependency is not something the server saw."""
+    verdict = evaluate(
+        evaluation(
+            relation=DIST_RELATION,
+            release_facts=facts(declaring_dependencies_recorded=False),
+        )
+    )
+    assert isinstance(verdict, Unknown)
+    assert verdict.reason == "evidence_not_found"
+    assert codes(verdict) == ("dependency_metadata_unrecorded",)
+
+
+def test_an_unrecorded_dependency_list_does_not_touch_a_runtime_rule() -> None:
+    verdict = evaluate(
+        evaluation(release_facts=facts(declaring_dependencies_recorded=False))
+    )
+    assert isinstance(verdict, Unknown)
+    assert codes(verdict) == ()
+
+
 def test_no_claims_on_a_non_dependency_rule_is_evidence_not_found() -> None:
     verdict = evaluate(evaluation(relation=PYTHON_RELATION))
     assert isinstance(verdict, Unknown)
@@ -588,7 +1046,25 @@ def test_yanked_notices_follow_the_callers_argument_order() -> None:
             ),
         )
     )
-    assert verdict.notices == (Notice("subject_yanked"), Notice("counterpart_yanked"))
+    assert verdict.notices == (
+        Notice("subject_yanked", detail="broken wheel"),
+        Notice("counterpart_yanked"),
+    )
+
+
+def test_deprecated_notices_carry_the_message_and_follow_argument_order() -> None:
+    verdict = evaluate(
+        evaluation(
+            gate(),
+            relation=REVERSED_RELATION,
+            release_facts=facts(
+                declaring_deprecated=DeprecatedInfo(message="Use 3.0 instead."),
+            ),
+        )
+    )
+    assert verdict.notices == (
+        Notice("counterpart_deprecated", detail="Use 3.0 instead."),
+    )
 
 
 def test_reversed_direction_swaps_the_yanked_notices() -> None:
@@ -796,6 +1272,40 @@ def test_causes_are_ordered_by_the_type_not_by_the_caller() -> None:
     assert causes(verdict) == ("conditional_claim", "uncomparable_claim")
 
 
+def test_an_environment_marker_is_narrated_before_an_extra() -> None:
+    """An extra applies only when opted into; a platform marker can apply to any install.
+
+    Alphabetical order would put `extra == "aiomysql"` first, as it did for sqlalchemy
+    2.0.36 x greenlet, and the summary would open on the least likely reading.
+    """
+
+    def guard(kind: str, expression: str, variable: str) -> ConditionalClaim:
+        return ConditionalClaim(
+            condition=ClaimGuard(
+                kind=kind,  # pyrefly: ignore[bad-argument-type]
+                expression=expression,
+                variables=(variable,),
+            ),
+            evidence_ids=(f"ev-{expression}",),
+        )
+
+    verdict = Unknown(
+        reason="insufficient_evidence",
+        notices=(),
+        limitations=(),
+        causes=(
+            guard("extra_marker", 'extra == "asyncio"', "extra"),
+            guard("environment_marker", 'python_version < "3.13"', "python_version"),
+            guard("extra_marker", 'extra == "aiomysql"', "extra"),
+        ),
+    )
+    assert [
+        cause.condition.expression
+        for cause in verdict.causes
+        if isinstance(cause, ConditionalClaim)
+    ] == ['python_version < "3.13"', 'extra == "aiomysql"', 'extra == "asyncio"']
+
+
 def test_causes_sharing_an_identity_are_merged_and_keep_every_source() -> None:
     verdict = Unknown(
         reason="insufficient_evidence",
@@ -849,6 +1359,7 @@ _CLAIM_SETS: tuple[tuple[str, ...], ...] = (
     ("gate_extra",),
     ("gate_dead",),
     ("gate_semver",),
+    ("gate_url",),
     ("supports",),
     ("supports_other",),
     ("excludes",),
@@ -940,6 +1451,13 @@ def _claim(kind: str, about: Target) -> Claim:
             )
         case "gate_semver":
             return gate("^1.0.0", about=about, scheme="semver", evidence_id="ev-semver")
+        case "gate_url":
+            return gate(
+                "https://example.invalid/dep.tgz",
+                about=about,
+                evidence_id="ev-url",
+                not_a_range=True,
+            )
         case "supports":
             return statement(
                 "supports", admitted, about=about, evidence_id="ev-supports"
@@ -1069,6 +1587,20 @@ def test_every_cause_evidence_id_comes_from_the_claims() -> None:
             assert set(cause_evidence_ids(cause)) <= claimed, evaluation_input
 
 
+def test_a_declaration_without_a_range_is_its_own_cause() -> None:
+    """A URL in place of a range is a real declaration that decides nothing."""
+    verdict = evaluate(
+        evaluation(
+            gate("https://example.invalid/python.tgz", not_a_range=True),
+        )
+    )
+    assert isinstance(verdict, Unknown)
+    assert verdict.reason == "insufficient_evidence"
+    assert verdict.causes == (
+        UnprovenClaim(kind="declared_without_range", evidence_ids=("ev-gate",)),
+    )
+
+
 def test_every_produced_cause_kind_is_reachable_from_the_corpus() -> None:
     """Guards against a cause kind that exists only to make one example read well.
 
@@ -1103,3 +1635,11 @@ def test_missing_release_dates_outrank_an_unreadable_lifecycle() -> None:
         UnprovenClaim(kind="release_order_unavailable", evidence_ids=("ev-gate",)),
     )
     assert codes(verdict) == ("source_unavailable",)
+
+
+def test_a_notice_detail_on_an_undocumented_code_is_refused() -> None:
+    """The schema documents `detail` per code; a new one must be described there first."""
+    with pytest.raises(InvariantViolation):
+        Notice("same_package", detail="anything")
+    assert Notice("same_package").detail is None
+    assert Notice("subject_yanked", detail="broken wheel").detail == "broken wheel"

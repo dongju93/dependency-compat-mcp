@@ -19,7 +19,13 @@ from typing import Any
 
 import pytest
 
-from dependency_compat_mcp.adapters.npm import NpmAdapter, parse_manifest
+from dependency_compat_mcp.adapters.npm import (
+    NpmAdapter,
+    PublishTimes,
+    PublishTimesFailed,
+    parse_manifest,
+    parse_publish_times,
+)
 from dependency_compat_mcp.adapters.protocol import (
     LookupFailed,
     ReleaseDocument,
@@ -29,6 +35,7 @@ from dependency_compat_mcp.adapters.protocol import (
 )
 from dependency_compat_mcp.domain.claims import (
     CompatibilityStatement,
+    DeprecatedInfo,
     Fetched,
     InstallationGate,
     VersionConstraintEvidence,
@@ -75,9 +82,13 @@ class FakeFetcher:
     def __init__(self, result: HttpResult) -> None:
         self.result = result
         self.requested: list[str] = []
+        self.kept: list[frozenset[str] | None] = []
 
-    async def get_json(self, url: str) -> HttpResult:
+    async def get_json(
+        self, url: str, *, keep: frozenset[str] | None = None
+    ) -> HttpResult:
         self.requested.append(url)
+        self.kept.append(keep)
         return self.result
 
 
@@ -226,6 +237,207 @@ def test_peer_dependencies_become_gates_with_their_own_id_prefix() -> None:
     assert gate.bounded_above is True
 
 
+def test_an_optional_peer_stays_a_gate_and_says_it_is_optional() -> None:
+    """npm skips installing it but still checks a copy that is installed."""
+    payload = load("npm_sample_package.json")["versions"]["4.19.2"]
+    payload["peerDependencies"] = {"sass": "^1.70.0", "less": "^4.0.0"}
+    payload["peerDependenciesMeta"] = {
+        "sass": {"optional": True},
+        "less": {"optional": "yes"},
+        "absent": {"optional": True},
+    }
+    document = parse_manifest(npm_target(), payload, retrieved_at=RETRIEVED_AT)
+    assert isinstance(document, ReleaseDocument)
+
+    sass = one_gate(document, "npm:peerDependencies:sass")
+    assert sass.optional_peer is True
+    assert sass.expression == "^1.70.0"
+    # Only a literal `true` makes a peer optional, as it does for npm.
+    assert one_gate(document, "npm:peerDependencies:less").optional_peer is False
+    # A meta entry with no range is not a gate.
+    assert not any(
+        claim_evidence_id(claim) == "npm:peerDependencies:absent"
+        for claim in document.claims
+    )
+    (evidence,) = [e for e in document.evidence if e.id == "npm:peerDependencies:sass"]
+    assert evidence.substantiates.endswith(", marked optional in peerDependenciesMeta.")
+
+
+def test_an_optional_peer_without_a_range_is_kept_apart_from_the_gates() -> None:
+    """typescript-eslint names typescript only in peerDependenciesMeta."""
+    payload = load("npm_sample_package.json")["versions"]["4.19.2"]
+    payload["peerDependencies"] = {"sass": "^1.70.0"}
+    payload["peerDependenciesMeta"] = {
+        "sass": {"optional": True},
+        "typescript": {"optional": True},
+        "less": {"optional": "yes"},
+        "Not A Name": {"optional": True},
+    }
+    document = parse_manifest(npm_target(), payload, retrieved_at=RETRIEVED_AT)
+    assert isinstance(document, ReleaseDocument)
+
+    (peer,) = document.unranged_optional_peers
+    assert peer.package.value == "typescript"
+    assert peer.evidence.id == "npm:peerDependenciesMeta:typescript"
+    assert peer.evidence.substantiates.endswith(
+        'marks "typescript" optional in peerDependenciesMeta and gives it no range in '
+        "peerDependencies."
+    )
+    assert not any(
+        claim_evidence_id(claim).endswith(":typescript") for claim in document.claims
+    )
+    assert peer.evidence not in document.evidence
+
+
+def test_bundled_dependencies_are_read_under_either_spelling() -> None:
+    """npm 10.9.0 bundles semver; a name not also in dependencies is not packed."""
+    payload = load("npm_sample_package.json")["versions"]["4.19.2"]
+    payload["dependencies"] = {"semver": "^7.6.3", "chalk": "^5.3.0"}
+    payload["optionalDependencies"] = {"fsevents": "^2.3.3"}
+    payload["bundledDependencies"] = ["semver", "fsevents", "not-declared", 7]
+    document = parse_manifest(npm_target(), payload, retrieved_at=RETRIEVED_AT)
+    assert isinstance(document, ReleaseDocument)
+
+    assert [item.package.value for item in document.bundled] == ["fsevents", "semver"]
+    semver = document.bundled[1].evidence
+    assert semver.id == "npm:bundleDependencies:semver"
+    assert semver.substantiates.endswith('lists "semver" in bundleDependencies.')
+
+
+def test_dev_dependencies_are_kept_apart_from_the_claims() -> None:
+    """devDependencies gate nothing a dependent installs, so they are no claims."""
+    payload = load("npm_sample_package.json")["versions"]["4.19.2"]
+    payload["dependencies"] = {"ms": "^2.1.0"}
+    payload["devDependencies"] = {
+        "typescript": "^5.6.0",
+        "mocha-cjs": "npm:mocha@^10.0.0",
+        "debug": "npm:debug@^4.3.0",
+        "chai": 5,
+        "Bad Name": "^1.0.0",
+    }
+    document = parse_manifest(npm_target(), payload, retrieved_at=RETRIEVED_AT)
+    assert isinstance(document, ReleaseDocument)
+
+    assert [
+        (item.package.value, item.expression) for item in document.dev_dependencies
+    ] == [
+        ("debug", "^4.3.0"),
+        ("typescript", "^5.6.0"),
+    ]
+    typescript = document.dev_dependencies[1].evidence
+    assert typescript.id == "npm:devDependencies:typescript"
+    assert typescript.substantiates.endswith(
+        'lists "typescript" in devDependencies as "^5.6.0".'
+    )
+    assert not any(
+        claim_evidence_id(claim).endswith(":typescript") for claim in document.claims
+    )
+    assert typescript not in document.evidence
+
+
+def test_bundle_dependencies_true_bundles_every_dependency() -> None:
+    payload = load("npm_sample_package.json")["versions"]["4.19.2"]
+    payload["dependencies"] = {"semver": "^7.6.3", "chalk": "^5.3.0"}
+    payload["bundleDependencies"] = True
+    document = parse_manifest(npm_target(), payload, retrieved_at=RETRIEVED_AT)
+    assert isinstance(document, ReleaseDocument)
+
+    assert [item.package.value for item in document.bundled] == ["chalk", "semver"]
+    assert document.bundled[0].evidence.substantiates.endswith(
+        "sets bundleDependencies to true, bundling every dependency."
+    )
+
+
+def test_a_bundled_alias_is_not_a_copy_of_its_key() -> None:
+    """`"semver": "npm:chalk@^5"` bundles chalk under the name semver."""
+    payload = load("npm_sample_package.json")["versions"]["4.19.2"]
+    payload["dependencies"] = {
+        "semver": "npm:chalk@^5.0.0",
+        "debug": "npm:debug@^4.3.0",
+        "ms": "^2.1.0",
+    }
+    payload["optionalDependencies"] = {"ms": "npm:other@^1.0.0"}
+    payload["bundleDependencies"] = ["semver", "debug", "ms"]
+    document = parse_manifest(npm_target(), payload, retrieved_at=RETRIEVED_AT)
+    assert isinstance(document, ReleaseDocument)
+
+    # A same-name alias installs debug itself; the optional override of ms does not.
+    assert [item.package.value for item in document.bundled] == ["debug"]
+
+
+@pytest.mark.parametrize("value", [False, "semver", {"semver": True}])
+def test_a_malformed_bundle_field_bundles_nothing(value: object) -> None:
+    payload = load("npm_sample_package.json")["versions"]["4.19.2"]
+    payload["dependencies"] = {"semver": "^7.6.3"}
+    payload["bundleDependencies"] = value
+    document = parse_manifest(npm_target(), payload, retrieved_at=RETRIEVED_AT)
+    assert isinstance(document, ReleaseDocument)
+    assert document.bundled == ()
+
+
+def test_a_dependency_is_never_an_optional_peer() -> None:
+    payload = load("npm_sample_package.json")["versions"]["4.19.2"]
+    payload["dependencies"] = {"sass": "^1.70.0"}
+    payload["peerDependenciesMeta"] = {"sass": {"optional": True}}
+    document = parse_manifest(npm_target(), payload, retrieved_at=RETRIEVED_AT)
+    assert isinstance(document, ReleaseDocument)
+    assert one_gate(document, "npm:dependencies:sass").optional_peer is False
+
+
+def test_an_aliased_dependency_is_kept_apart_from_the_gates() -> None:
+    """`"string-width-cjs": "npm:string-width@^4.2.0"` installs string-width 4.x."""
+    payload = load("npm_sample_package.json")["versions"]["4.19.2"]
+    payload["dependencies"] = {
+        "string-width": "^5.1.2",
+        "string-width-cjs": "npm:string-width@^4.2.0",
+        "scoped-alias": "npm:@scope/pkg@~1.2.0",
+        "unranged": "npm:left-pad",
+        "tagged": "npm:left-pad@latest",
+    }
+    payload["peerDependencies"] = {"peer-alias": "npm:other@^1.0.0"}
+    document = parse_manifest(npm_target(), payload, retrieved_at=RETRIEVED_AT)
+    assert isinstance(document, ReleaseDocument)
+
+    assert [
+        (alias.alias, str(alias.package), alias.expression)
+        for alias in document.aliases
+    ] == [
+        ("scoped-alias", "@scope/pkg", "~1.2.0"),
+        ("string-width-cjs", "string-width", "^4.2.0"),
+        ("unranged", "left-pad", "*"),
+    ]
+    alias = document.aliases[1]
+    assert alias.evidence.id == "npm:dependencies:string-width-cjs"
+    assert alias.evidence.substantiates.endswith(
+        'installing string-width "^4.2.0" under the name string-width-cjs.'
+    )
+    # The alias is no gate on either name, and its evidence is not in the catalogue.
+    assert [
+        claim_evidence_id(claim)
+        for claim in document.claims
+        if claim_evidence_id(claim).startswith("npm:dependencies:")
+    ] == ["npm:dependencies:string-width"]
+    assert all(e.id != alias.evidence.id for e in document.evidence)
+
+
+def test_a_same_name_alias_is_an_ordinary_gate() -> None:
+    """`"string-width": "npm:string-width@^4.2.0"` installs under the package's own name."""
+    payload = load("npm_sample_package.json")["versions"]["4.19.2"]
+    payload["dependencies"] = {"string-width": "npm:string-width@^4.2.0"}
+    document = parse_manifest(npm_target(), payload, retrieved_at=RETRIEVED_AT)
+    assert isinstance(document, ReleaseDocument)
+
+    assert document.aliases == ()
+    gate = one_gate(document, "npm:dependencies:string-width")
+    assert gate.expression == "^4.2.0"
+    (evidence,) = [
+        e for e in document.evidence if e.id == "npm:dependencies:string-width"
+    ]
+    assert 'dependencies["string-width"] = "npm:string-width@^4.2.0"' in (
+        evidence.substantiates
+    )
+
+
 def test_an_open_ended_range_is_recorded_as_unbounded_above() -> None:
     payload = load("npm_scoped_package.json")["versions"]["3.1.0"]
     document = parse_manifest(
@@ -246,15 +458,31 @@ def test_a_scoped_dependency_name_survives_intact() -> None:
     )
 
 
-def test_specifiers_that_do_not_name_a_registry_range_are_skipped() -> None:
-    """A ``file:``, ``git+``, alias, shorthand or dist-tag specifier cannot be compared
-    against an exact version, so no claim is made about it at all."""
-    names = {
-        claim.declared_about.name.value
+def test_specifiers_that_do_not_name_a_registry_range_are_recorded_as_such() -> None:
+    """A ``file:``, ``git+``, shorthand or dist-tag specifier still declares the
+    dependency, so it is kept as a gate that names no range. An alias of another
+    package, or a non-string value, is not a claim about this name at all."""
+    gates = {
+        claim.declared_about.name.value: claim
         for claim in sample_document().claims
         if isinstance(claim, InstallationGate)
     }
-    assert names == {"sample-util", "@example-scope/sample-helper", "sample-framework"}
+    assert set(gates) == {
+        "sample-util",
+        "@example-scope/sample-helper",
+        "sample-framework",
+        "vendored-fork",
+        "patched-lib",
+        "shorthand-lib",
+        "tagged-lib",
+    }
+    unranged = {name for name, gate in gates.items() if gate.not_a_range}
+    assert unranged == {"vendored-fork", "patched-lib", "shorthand-lib", "tagged-lib"}
+    assert gates["patched-lib"].expression == (
+        "git+https://example.invalid/patched-lib.git#v1.2.3"
+    )
+    assert not gates["patched-lib"].bounded_above
+    assert gates["patched-lib"].lower_bound is None
 
 
 def test_dev_dependencies_are_not_claims() -> None:
@@ -270,6 +498,26 @@ def test_exact_version_manifests_have_no_release_time() -> None:
 
 def test_npm_releases_are_never_yanked() -> None:
     assert sample_document().yanked is None
+
+
+def test_a_deprecation_message_is_carried_verbatim() -> None:
+    payload = load("npm_sample_package.json")["versions"]["4.19.2"]
+    payload["deprecated"] = "Upgrade to 5.x; 4.x has a known vulnerability."
+    document = parse_manifest(npm_target(), payload, retrieved_at=RETRIEVED_AT)
+    assert isinstance(document, ReleaseDocument)
+    assert document.deprecated == DeprecatedInfo(
+        message="Upgrade to 5.x; 4.x has a known vulnerability."
+    )
+
+
+@pytest.mark.parametrize("message", ["", "  ", None, True])
+def test_a_lifted_or_malformed_deprecation_is_not_reported(message: object) -> None:
+    """`npm deprecate pkg@1.0.0 ""` lifts a deprecation by writing an empty string."""
+    payload = load("npm_sample_package.json")["versions"]["4.19.2"]
+    payload["deprecated"] = message
+    document = parse_manifest(npm_target(), payload, retrieved_at=RETRIEVED_AT)
+    assert isinstance(document, ReleaseDocument)
+    assert document.deprecated is None
 
 
 def test_a_manifest_without_engines_produces_no_statement() -> None:
@@ -298,11 +546,21 @@ def test_an_engines_node_that_is_not_a_range_string_produces_no_statement(
     )
 
 
-def test_a_dependency_name_the_boundary_rejects_is_skipped() -> None:
-    """npm names are lowercase; an identity the tool boundary would refuse must not
-    enter the domain through a dependency list."""
+def test_a_legacy_capitalised_dependency_name_is_kept_as_written() -> None:
+    """browserify depends on `JSONStream`; dropping it would hide a declared gate."""
     payload = load("npm_sample_package.json")["versions"]["4.19.2"]
-    payload["dependencies"] = {"UPPERCASE-Name": "^1.0.0"}
+    payload["dependencies"] = {"JSONStream": "^1.0.3"}
+    document = parse_manifest(npm_target(), payload, retrieved_at=RETRIEVED_AT)
+    assert isinstance(document, ReleaseDocument)
+    gate = one_gate(document, "npm:dependencies:JSONStream")
+    assert gate.declared_about == TargetId("npm", CanonicalName("JSONStream"))
+
+
+def test_a_dependency_name_the_boundary_rejects_is_skipped() -> None:
+    """An identity the tool boundary would refuse must not enter the domain through a
+    dependency list."""
+    payload = load("npm_sample_package.json")["versions"]["4.19.2"]
+    payload["dependencies"] = {"@Upper/scope": "^1.0.0", ".hidden": "^1.0.0"}
     document = parse_manifest(npm_target(), payload, retrieved_at=RETRIEVED_AT)
     assert isinstance(document, ReleaseDocument)
     assert not any(
@@ -429,3 +687,162 @@ def one_statement(document: ReleaseDocument) -> CompatibilityStatement:
     ]
     assert len(statements) == 1
     return statements[0]
+
+
+# --------------------------------------------------------------------------------------
+# Packument time map
+# --------------------------------------------------------------------------------------
+
+SCOPED = CanonicalName("@scope/pkg")
+
+
+def test_publish_times_read_versions_and_skip_package_keys() -> None:
+    parsed = parse_publish_times(
+        SCOPED,
+        {
+            "name": "@scope/pkg",
+            "time": {
+                "created": "2020-01-01T00:00:00.000Z",
+                "modified": "2026-01-01T00:00:00.000Z",
+                "1.0.0": "2021-02-03T04:05:06.789Z",
+                "1.1.0": "not a date",
+                "1.2.0": 7,
+            },
+        },
+    )
+
+    assert parsed == PublishTimes(
+        by_version={"1.0.0": datetime(2021, 2, 3, 4, 5, 6, 789000, tzinfo=UTC)}
+    )
+    assert isinstance(parsed, PublishTimes)
+    assert parsed.at("1.1.0") is None
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        pytest.param([], id="not-an-object"),
+        pytest.param({"time": {}}, id="no-name"),
+        pytest.param({"name": "@scope/other", "time": {}}, id="other-package"),
+        pytest.param({"name": "Not Valid", "time": {}}, id="invalid-name"),
+        pytest.param({"name": "@scope/pkg"}, id="no-time"),
+    ],
+)
+def test_publish_times_refuse_a_document_about_something_else(payload: object) -> None:
+    assert parse_publish_times(SCOPED, payload) == PublishTimesFailed(
+        detail="invalid_document"
+    )
+
+
+def test_publish_times_read_the_scoped_packument_url() -> None:
+    fetcher = ok({"name": "@scope/pkg", "time": {}})
+    run(NpmAdapter(fetcher).fetch_publish_times(SCOPED))
+
+    assert fetcher.requested == ["https://registry.npmjs.org/@scope%2Fpkg"]
+    # Read trimmed, so a packument larger than the plain ceiling still fits.
+    assert fetcher.kept == [frozenset({"name", "time", "dist-tags"})]
+
+
+def test_publish_times_carry_the_latest_dist_tag() -> None:
+    parsed = parse_publish_times(
+        SCOPED,
+        {
+            "name": "@scope/pkg",
+            "dist-tags": {"latest": "1.0.0", "next": "2.0.0-rc.1"},
+            "time": {"1.0.0": "2021-02-03T04:05:06.789Z"},
+        },
+    )
+
+    assert isinstance(parsed, PublishTimes)
+    assert parsed.latest == "1.0.0"
+
+
+@pytest.mark.parametrize(
+    "tags",
+    [
+        pytest.param(None, id="no-dist-tags"),
+        pytest.param([], id="not-an-object"),
+        pytest.param({"next": "2.0.0"}, id="no-latest"),
+        pytest.param({"latest": ""}, id="empty"),
+        pytest.param({"latest": 1}, id="not-a-string"),
+    ],
+)
+def test_a_missing_latest_tag_leaves_the_time_map_usable(tags: object) -> None:
+    payload: dict[str, object] = {
+        "name": "@scope/pkg",
+        "time": {"1.0.0": "2021-02-03T04:05:06.789Z"},
+    }
+    if tags is not None:
+        payload["dist-tags"] = tags
+    parsed = parse_publish_times(SCOPED, payload)
+
+    assert isinstance(parsed, PublishTimes)
+    assert parsed.latest is None
+    assert parsed.at("1.0.0") is not None
+
+
+def test_an_exact_version_document_is_read_whole() -> None:
+    fetcher = ok(load("npm_sample_package.json")["versions"]["4.19.2"])
+    fetch(fetcher, npm_target())
+
+    assert fetcher.kept == [None]
+
+
+@pytest.mark.parametrize(
+    ("result", "detail"),
+    [
+        (HttpNotFound(url=SAMPLE_URL), "not_found"),
+        (HttpFailed(url=SAMPLE_URL, detail="timeout"), "timeout"),
+    ],
+)
+def test_publish_times_report_a_failed_packument(
+    result: HttpResult, detail: str
+) -> None:
+    lookup = run(NpmAdapter(FakeFetcher(result)).fetch_publish_times(SCOPED))
+
+    assert lookup == PublishTimesFailed(detail=detail)
+
+
+def test_platform_fields_are_read_as_npm_reads_them() -> None:
+    """A lone string is one entry, ``any`` restricts nothing, a non-name is dropped."""
+    payload = load("npm_sample_package.json")["versions"]["4.19.2"]
+    payload["os"] = "linux"
+    payload["cpu"] = ["x64", "!ia32", "x64; rm -rf /", 7]
+    payload["libc"] = None
+    document = parse_manifest(npm_target(), payload, retrieved_at=RETRIEVED_AT)
+    assert isinstance(document, ReleaseDocument)
+
+    platform = document.platform
+    assert platform is not None
+    assert (platform.os, platform.cpu, platform.libc) == (
+        ("linux",),
+        ("x64", "!ia32"),
+        (),
+    )
+    assert platform.render() == "os: linux; cpu: x64, !ia32"
+    assert platform.evidence.id == "npm:platform"
+    assert platform.evidence.substantiates.endswith(
+        "limits the platforms it installs on: os linux; cpu x64, !ia32."
+    )
+    assert platform.evidence not in document.evidence
+
+
+@pytest.mark.parametrize("value", [None, [], ["any"], {"os": "linux"}, [""], "Linux!"])
+def test_a_field_that_restricts_nothing_gives_no_platform(value: object) -> None:
+    payload = load("npm_sample_package.json")["versions"]["4.19.2"]
+    payload["os"] = value
+    document = parse_manifest(npm_target(), payload, retrieved_at=RETRIEVED_AT)
+    assert isinstance(document, ReleaseDocument)
+    assert document.platform is None
+
+
+@pytest.mark.parametrize("value", [["any"], [], "glibc!"])
+def test_any_libc_field_still_needs_linux(value: object) -> None:
+    """npm fails a libc field, even ``["any"]``, wherever it detects no libc."""
+    payload = load("npm_sample_package.json")["versions"]["4.19.2"]
+    payload["libc"] = value
+    document = parse_manifest(npm_target(), payload, retrieved_at=RETRIEVED_AT)
+    assert isinstance(document, ReleaseDocument)
+    assert document.platform is not None
+    assert document.platform.libc == ("any",)
+    assert document.platform.render() == "libc: any"

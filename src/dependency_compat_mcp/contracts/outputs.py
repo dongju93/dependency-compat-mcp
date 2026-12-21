@@ -35,13 +35,16 @@ from pydantic import (
 
 from dependency_compat_mcp.domain.claims import LookupRole, SourceId, SourceType
 from dependency_compat_mcp.domain.diagnostics import (
+    NOTICE_DETAILS,
     GuardKind,
     LimitationCode,
     NoticeCode,
     OtherUnprovenKind,
+    RangeReading,
 )
 from dependency_compat_mcp.domain.relations import Direction, RuleName
 from dependency_compat_mcp.domain.targets import Namespace, VersionScheme
+from dependency_compat_mcp.domain.versions import RangePosition
 
 __all__ = [
     "CheckCompatibilityResult",
@@ -98,6 +101,31 @@ class TargetOut(_Out):
     namespace: Namespace
     name: str
     version: str
+    # Present only on a PyPI target whose extras the caller stated, normalised and sorted;
+    # absent otherwise, so a response about a plain target is unchanged.
+    extras: Annotated[
+        list[str] | None,
+        Field(
+            default=None,
+            exclude_if=lambda value: value is None,
+            description=(
+                "The extras the install was evaluated with, normalised per PEP 685. "
+                "Absent when none were stated."
+            ),
+        ),
+    ] = None
+    environment: Annotated[
+        dict[str, str] | None,
+        Field(
+            default=None,
+            exclude_if=lambda value: value is None,
+            description=(
+                "The environment the install was evaluated with: PEP 508 values for "
+                "PyPI, including those filled from the stated ones, or os, cpu and "
+                "libc for npm. Absent when none were stated."
+            ),
+        ),
+    ] = None
 
 
 class TargetIdOut(_Out):
@@ -151,9 +179,28 @@ class NarrativeEvidenceOut(_Out):
 type EvidenceOut = VersionConstraintEvidenceOut | NarrativeEvidenceOut
 
 
+def _notice_detail_description() -> str:
+    """One line per code that sets ``detail``, grouped where codes share a meaning."""
+    by_meaning: dict[str, list[str]] = {}
+    for code, meaning in NOTICE_DETAILS.items():
+        by_meaning.setdefault(meaning, []).append(code)
+    lines = [f"{', '.join(codes)}: {meaning}." for meaning, codes in by_meaning.items()]
+    return "Set only on these codes, and null on every other:\n" + "\n".join(lines)
+
+
 class NoticeOut(_Out):
+    """A confirmed fact that does not move the verdict.
+
+    ``detail`` is set on a few codes only; its description says what it holds for each.
+    A yank reason or deprecation message is registry content quoted verbatim, not a
+    statement by this server.
+    """
+
     code: NoticeCode
     evidence_ids: tuple[str, ...] = ()
+    detail: Annotated[str | None, Field(description=_notice_detail_description())] = (
+        None
+    )
 
 
 class LimitationOut(_Out):
@@ -229,6 +276,11 @@ class ConditionalClaimOut(_Out):
     # declaration is not a reason the verdict stayed open, so it cannot be named here.
     condition: MarkerGuardOut
     evidence_ids: Annotated[tuple[str, ...], Field(min_length=1)]
+    # How the declaration's own range reads the counterpart where the condition holds:
+    # `admits`, `admits_without_upper_bound` or `excludes`. Not a verdict for that
+    # environment - an open range there would still need the release-order reading - and
+    # null when the range cannot be compared or several ranges share the marker.
+    range_reading: RangeReading | None = None
 
 
 class UnprovenClaimOut(_Out):
@@ -236,6 +288,10 @@ class UnprovenClaimOut(_Out):
 
     kind: OtherUnprovenKind
     evidence_ids: Annotated[tuple[str, ...], Field(min_length=1)]
+    # Set only on `claim_outside_range`, and only for an npm range that could be read
+    # against the release: `below` when the release is older than every branch of the
+    # stated range, `above` when newer than every branch, `between` otherwise.
+    position: RangePosition | None = None
 
 
 class OpenUpperBoundOut(_Out):
@@ -244,13 +300,20 @@ class OpenUpperBoundOut(_Out):
     The declaring release predates the release asked about and the gate names no
     ceiling, so asking about a later declaring release is the next exact-version question
     the tool can answer. The action is part of this variant rather than an optional field
-    on every cause, so an open upper bound with no path forward has no public
-    representation.
+    on every cause. It is left out only when the registry was read and names the declaring
+    release itself as the latest: then no newer declaring release exists to ask about, and
+    sending the caller to look for one would be the server inventing a path forward.
     """
 
     kind: Literal["open_upper_bound"] = "open_upper_bound"
     evidence_ids: Annotated[tuple[str, ...], Field(min_length=1)]
-    next_actions: tuple[Literal["check_newer_declaring_release"]]
+    next_actions: Annotated[
+        tuple[Literal["check_newer_declaring_release"], ...], Field(max_length=1)
+    ]
+    # The registry's latest release of the declaring package (npm `dist-tags.latest`,
+    # PyPI's project `info.version`), as it read at request time. Absent when it was
+    # not read; `sources_checked` says why.
+    latest_declaring_version: str | None = None
 
 
 type DecisionCauseOut = Annotated[

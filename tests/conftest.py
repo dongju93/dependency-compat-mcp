@@ -13,7 +13,8 @@ believable set, and a test that *does* care overrides the URL - with a payload o
 or by naming it in ``failures``.
 """
 
-from collections.abc import Mapping
+import time
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Final
@@ -31,6 +32,8 @@ from dependency_compat_mcp.adapters.runtimes import (
 )
 from dependency_compat_mcp.infra.http import (
     DEFAULT_REQUEST_BUDGET,
+    HttpBytesOk,
+    HttpBytesResult,
     HttpFailed,
     HttpNotFound,
     HttpOk,
@@ -104,6 +107,9 @@ RUNTIME_DOCUMENTS: Final[Mapping[str, object]] = {
 }
 
 
+SIMPLE_INDEX_PREFIX: Final = "https://pypi.org/simple/"
+
+
 @dataclass
 class FakeFetcher:
     """A :class:`JsonFetcher` backed by a dict of canned responses.
@@ -119,8 +125,20 @@ class FakeFetcher:
     calls: list[str] = field(default_factory=list)
     now: datetime = FIXED_NOW
     serve_runtime_documents: bool = True
+    # Non-JSON documents (wheel core metadata), served by `get_bytes`.
+    files: Mapping[str, bytes] = field(default_factory=dict)
 
-    async def get_json(self, url: str) -> HttpResult:
+    async def get_bytes(self, url: str) -> HttpBytesResult:
+        self.calls.append(url)
+        if url in self.failures:
+            return HttpFailed(url=url, detail=self.failures[url])
+        if url in self.files:
+            return HttpBytesOk(url=url, body=self.files[url], retrieved_at=self.now)
+        return HttpNotFound(url=url)
+
+    async def get_json(
+        self, url: str, *, keep: frozenset[str] | None = None
+    ) -> HttpResult:
         self.calls.append(url)
         if url in self.failures:
             return HttpFailed(url=url, detail=self.failures[url])
@@ -130,6 +148,9 @@ class FakeFetcher:
             return HttpOk(
                 url=url, payload=RUNTIME_DOCUMENTS[url], retrieved_at=self.now
             )
+        if self.serve_runtime_documents and url.startswith(SIMPLE_INDEX_PREFIX):
+            # Every project has an index page; one with no PEP 792 status is active.
+            return HttpOk(url=url, payload={}, retrieved_at=self.now)
         return HttpNotFound(url=url)
 
     async def aclose(self) -> None:
@@ -142,29 +163,46 @@ def pypi_release(
     *,
     requires_python: str | None = None,
     requires_dist: list[str] | None = None,
+    provides_extra: list[str] | None = None,
     classifiers: list[str] | None = None,
     uploaded: str = "2024-04-08T00:00:00.000000Z",
     yanked: bool = False,
     yanked_reason: str | None = None,
+    files: tuple[tuple[str, str], ...] = (),
 ) -> dict[str, Any]:
-    """The shape of ``https://pypi.org/pypi/{name}/{version}/json`` we actually read."""
+    """The shape of ``https://pypi.org/pypi/{name}/{version}/json`` we actually read.
+
+    ``files`` lists ``(filename, packagetype)`` pairs; without it the release has one file
+    entry carrying only its upload time, which names no wheel.
+    """
+    entries: list[dict[str, Any]] = [
+        {
+            "filename": filename,
+            "packagetype": packagetype,
+            "upload_time_iso_8601": uploaded,
+            "yanked": yanked,
+            "yanked_reason": yanked_reason,
+        }
+        for filename, packagetype in files
+    ] or [
+        {
+            "upload_time_iso_8601": uploaded,
+            "yanked": yanked,
+            "yanked_reason": yanked_reason,
+        }
+    ]
     return {
         "info": {
             "name": name,
             "version": version,
             "requires_python": requires_python,
             "requires_dist": requires_dist,
+            "provides_extra": provides_extra,
             "classifiers": classifiers or [],
             "yanked": yanked,
             "yanked_reason": yanked_reason,
         },
-        "urls": [
-            {
-                "upload_time_iso_8601": uploaded,
-                "yanked": yanked,
-                "yanked_reason": yanked_reason,
-            }
-        ],
+        "urls": entries,
     }
 
 
@@ -175,6 +213,9 @@ def npm_manifest(
     engines: dict[str, str] | None = None,
     dependencies: dict[str, str] | None = None,
     peer_dependencies: dict[str, str] | None = None,
+    optional_peers: tuple[str, ...] = (),
+    optional_dependencies: dict[str, str] | None = None,
+    dev_dependencies: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """The shape of ``https://registry.npmjs.org/{name}/{version}`` we read."""
     entry: dict[str, Any] = {"name": name, "version": version}
@@ -184,6 +225,14 @@ def npm_manifest(
         entry["dependencies"] = dependencies
     if peer_dependencies is not None:
         entry["peerDependencies"] = peer_dependencies
+    if optional_dependencies is not None:
+        entry["optionalDependencies"] = optional_dependencies
+    if dev_dependencies is not None:
+        entry["devDependencies"] = dev_dependencies
+    if optional_peers:
+        entry["peerDependenciesMeta"] = {
+            peer: {"optional": True} for peer in optional_peers
+        }
     return entry
 
 
@@ -196,16 +245,49 @@ def npm_url(name: str, version: str) -> str:
     return f"https://registry.npmjs.org/{encoded_name}/{version}"
 
 
+def npm_packument_url(name: str) -> str:
+    return f"https://registry.npmjs.org/{name.replace('/', '%2F')}"
+
+
+def npm_packument(
+    name: str, published: Mapping[str, str], *, latest: str | None = None
+) -> dict[str, Any]:
+    """The part of ``https://registry.npmjs.org/{name}`` we read: its ``time`` map, and
+    its ``latest`` dist-tag when one is given."""
+    packument: dict[str, Any] = {
+        "name": name,
+        "time": {
+            "created": "2010-01-01T00:00:00.000Z",
+            "modified": "2026-01-01T00:00:00.000Z",
+            **published,
+        },
+    }
+    if latest is not None:
+        packument["dist-tags"] = {"latest": latest}
+    return packument
+
+
+def pypi_project_url(name: str) -> str:
+    return f"https://pypi.org/pypi/{name}/json"
+
+
+def pypi_project(name: str, latest: str) -> dict[str, Any]:
+    """The part of ``https://pypi.org/pypi/{name}/json`` we read: ``info``."""
+    return {"info": {"name": name, "version": latest}}
+
+
 def build_service(
     fetcher: FakeFetcher,
     *,
     request_budget_seconds: float = DEFAULT_REQUEST_BUDGET,
+    clock: Callable[[], float] = time.monotonic,
 ) -> CompatibilityService:
     return CompatibilityService(
-        pypi=PyPIAdapter(fetcher=fetcher),
+        pypi=PyPIAdapter(fetcher=fetcher, files=fetcher),
         npm=NpmAdapter(fetcher=fetcher),
         runtimes=RuntimeReleaseAdapter(fetcher=fetcher),
         request_budget_seconds=request_budget_seconds,
+        clock=clock,
     )
 
 
