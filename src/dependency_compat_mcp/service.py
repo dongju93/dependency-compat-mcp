@@ -60,6 +60,7 @@ from dependency_compat_mcp.adapters.protocol import (
 )
 from dependency_compat_mcp.adapters.pypi import (
     PyPIAdapter,
+    agreed_requirements,
     with_core_metadata,
 )
 from dependency_compat_mcp.adapters.runtimes import (
@@ -1349,61 +1350,68 @@ class CompatibilityService:
     async def _with_core_metadata(
         self, side: _Collected, target: Target, role: LookupRole, deadline: float
     ) -> _Collected:
-        """``side`` with the dependency list its wheel's core metadata records.
+        """``side`` with the dependency list its wheels' core metadata records.
 
-        The lookup is optional: it only replaces "no list recorded" with a list, so a file
-        that cannot be read - a failure, a digest that does not match, the budget spent -
-        leaves the side as it was and adds a non-required row, never ``lookup_failed``.
+        One metadata file is read per operating system and Python major version the
+        release's wheels cover, because metadata may differ between wheels and one wheel's
+        list is not the release's. A package every file declares alike is the release's
+        requirement; one the files declare differently is left out, and the list then stays
+        unrecorded (row detail ``wheels_disagree``), so its absence rules nothing out. The
+        lookup is optional: a file that cannot be read - a failure, a digest that does not
+        match, the budget spent - leaves the side as it was and adds a non-required row,
+        never ``lookup_failed``.
         """
         document = side.document
         if (
             not isinstance(target, PyPITarget)
             or not self.pypi.reads_core_metadata
             or document is None
-            or document.core_metadata is None
+            or not document.core_metadata
         ):
             return side
-        lookup: CoreMetadataLookup
+        lookups: list[CoreMetadataLookup]
         try:
             async with asyncio.timeout_at(deadline):
-                lookup = await self._core_metadata(document.core_metadata)
+                lookups = list(
+                    await asyncio.gather(
+                        *(self._core_metadata(ref) for ref in document.core_metadata)
+                    )
+                )
         except TimeoutError:
-            lookup = CoreMetadataFailed(detail="timeout")
-        match lookup:
-            case CoreMetadata():
-                return replace(
-                    side,
-                    document=_with_install(
-                        with_core_metadata(document, lookup), target
-                    ),
-                    checks=(
-                        *side.checks,
-                        SourceCheck(
-                            source=self.pypi.core_metadata_source_id,
-                            target=target,
-                            role=role,
-                            outcome="ok",
-                            required=False,
-                        ),
-                    ),
-                )
-            case CoreMetadataFailed(detail=detail):
-                return replace(
-                    side,
-                    checks=(
-                        *side.checks,
-                        SourceCheck(
-                            source=self.pypi.core_metadata_source_id,
-                            target=target,
-                            role=role,
-                            outcome="failed",
-                            required=False,
-                            detail=detail,
-                        ),
-                    ),
-                )
-            case _:
-                assert_never(lookup)
+            lookups = [CoreMetadataFailed(detail="timeout")]
+
+        def row(outcome: LookupOutcome, detail: str | None = None) -> SourceCheck:
+            return SourceCheck(
+                source=self.pypi.core_metadata_source_id,
+                target=target,
+                role=role,
+                outcome=outcome,
+                required=False,
+                detail=detail,
+            )
+
+        read: list[CoreMetadata] = []
+        for lookup in lookups:
+            match lookup:
+                case CoreMetadata():
+                    read.append(lookup)
+                case CoreMetadataFailed(detail=detail):
+                    return replace(side, checks=(*side.checks, row("failed", detail)))
+                case _:
+                    assert_never(lookup)
+        # Wheels that record different requirements for a package leave that package's
+        # declaration unsettled; the rest is still the whole release's.
+        agreed, complete = agreed_requirements(read)
+        return replace(
+            side,
+            document=_with_install(
+                with_core_metadata(document, agreed, complete=complete), target
+            ),
+            checks=(
+                *side.checks,
+                row("ok", None if complete else "wheels_disagree"),
+            ),
+        )
 
     async def _core_metadata(self, ref: CoreMetadataRef) -> CoreMetadataLookup:
         cached = self._core_metadata_cache.get(ref.url)

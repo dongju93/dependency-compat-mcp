@@ -535,7 +535,7 @@ _DEPENDENCIES_UNRECORDED: Final = (
 )
 _CONTEXT_DEPENDENCIES_UNRECORDED: Final = (
     " PyPI's metadata for {target} records no dependency list, so its package "
-    "requirements are missing here."
+    "requirements may be missing here."
 )
 # Appended to a PyPI release's context from its `wheels_built_for_cpython*` notice.
 # Platform tags are not read, so "on at least one platform" keeps the sentence from

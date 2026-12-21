@@ -207,9 +207,12 @@ class ReleaseDocument:
     # reads metadata from whichever file was uploaded first. Without this flag such a
     # release would be reported as declaring no relationship to its own dependencies.
     dependencies_recorded: bool = True
-    # PyPI only, and only while `dependencies_recorded` is false: a wheel whose own core
-    # metadata can settle the dependency list that the JSON document leaves out.
-    core_metadata: CoreMetadataRef | None = None
+    # PyPI only, and only while `dependencies_recorded` is false: wheels whose own core
+    # metadata can settle the dependency list that the JSON document leaves out. Metadata
+    # may differ between a release's wheels, so there is one wheel for every operating
+    # system and Python major version the release's wheels cover, and the list is taken
+    # only when all of them record the same one. Empty when no such set can be read.
+    core_metadata: tuple[CoreMetadataRef, ...] = ()
     # PyPI only: the interpreter/ABI tags of every wheel that is not yanked, and whether a
     # source distribution is. Empty for a registry that ships no built files.
     wheel_tags: tuple[WheelTag, ...] = ()

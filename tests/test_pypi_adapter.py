@@ -950,8 +950,8 @@ def unrecorded_document(*files: dict[str, object]) -> ReleaseDocument:
 def test_a_null_dependency_list_points_at_a_wheels_core_metadata() -> None:
     document = unrecorded_document(wheel_entry())
     assert document.dependencies_recorded is False
-    assert document.core_metadata == CoreMetadataRef(
-        filename=WHEEL, url=METADATA_URL, sha256=METADATA_SHA256
+    assert document.core_metadata == (
+        CoreMetadataRef(filename=WHEEL, url=METADATA_URL, sha256=METADATA_SHA256),
     )
 
 
@@ -959,7 +959,7 @@ def test_a_recorded_dependency_list_needs_no_core_metadata() -> None:
     payload = unrecorded(wheel_entry(), requires_dist=[])
     document = parse_release(pypi_target(), payload, retrieved_at=RETRIEVED_AT)
     assert isinstance(document, ReleaseDocument)
-    assert document.core_metadata is None
+    assert document.core_metadata == ()
 
 
 @pytest.mark.parametrize(
@@ -994,13 +994,74 @@ def test_a_recorded_dependency_list_needs_no_core_metadata() -> None:
 def test_only_a_listed_wheel_on_pypis_file_host_is_used(
     entry: dict[str, object],
 ) -> None:
-    assert unrecorded_document(entry).core_metadata is None
+    assert unrecorded_document(entry).core_metadata == ()
 
 
 def test_the_older_metadata_key_is_read_too() -> None:
     entry = wheel_entry()
     entry["data-dist-info-metadata"] = entry.pop("core-metadata")
-    assert unrecorded_document(entry).core_metadata is not None
+    assert unrecorded_document(entry).core_metadata != ()
+
+
+def platform_wheel(tag: str, *, metadata: bool = True) -> dict[str, object]:
+    filename = f"sample_project-5.2.1-{tag}.whl"
+    entry = wheel_entry(
+        filename=filename,
+        url=f"https://files.pythonhosted.org/packages/44/bf/e2874/{filename}",
+    )
+    if not metadata:
+        del entry["core-metadata"]
+    return entry
+
+
+def test_one_wheel_is_read_per_operating_system_and_python_major() -> None:
+    document = unrecorded_document(
+        platform_wheel("cp38-cp38-manylinux1_x86_64"),
+        platform_wheel("cp39-cp39-manylinux1_x86_64"),
+        platform_wheel("cp38-cp38-macosx_10_9_x86_64"),
+        platform_wheel("cp38-cp38-win_amd64"),
+        platform_wheel("cp39-cp39-win32"),
+    )
+    assert [ref.filename for ref in document.core_metadata] == [
+        "sample_project-5.2.1-cp38-cp38-manylinux1_x86_64.whl",
+        "sample_project-5.2.1-cp38-cp38-macosx_10_9_x86_64.whl",
+        "sample_project-5.2.1-cp38-cp38-win_amd64.whl",
+    ]
+
+
+def test_python_2_and_3_wheels_are_read_apart() -> None:
+    document = unrecorded_document(
+        platform_wheel("py2-none-any"), platform_wheel("py3-none-any")
+    )
+    assert len(document.core_metadata) == 2
+
+
+def test_one_universal_wheel_covers_both_python_majors() -> None:
+    document = unrecorded_document(platform_wheel("py2.py3-none-any"))
+    assert len(document.core_metadata) == 1
+
+
+def test_a_group_without_readable_metadata_reads_nothing() -> None:
+    # The Windows wheel could record dependencies the Linux one does not; with no way to
+    # read it, the Linux wheel's list cannot stand for the release.
+    document = unrecorded_document(
+        platform_wheel("cp38-cp38-manylinux1_x86_64"),
+        platform_wheel("cp38-cp38-win_amd64", metadata=False),
+    )
+    assert document.core_metadata == ()
+
+
+def test_more_groups_than_the_cap_read_nothing() -> None:
+    document = unrecorded_document(
+        platform_wheel("cp38-cp38-manylinux1_x86_64"),
+        platform_wheel("cp38-cp38-macosx_10_9_x86_64"),
+        platform_wheel("cp38-cp38-win_amd64"),
+        platform_wheel("cp27-cp27m-manylinux1_x86_64"),
+        platform_wheel("cp27-cp27m-macosx_10_9_x86_64"),
+        platform_wheel("cp27-cp27m-win_amd64"),
+        platform_wheel("py3-none-any"),
+    )
+    assert document.core_metadata == ()
 
 
 def core_ref() -> CoreMetadataRef:
@@ -1077,7 +1138,7 @@ def test_core_metadata_claims_cite_the_file_and_sit_where_requires_dist_would() 
     document = with_core_metadata(base, metadata)
 
     assert document.dependencies_recorded is True
-    assert document.core_metadata is None
+    assert document.core_metadata == ()
     order = [claim_evidence_id(claim) for claim in document.claims]
     assert order[0] == "pypi:requires_python"
     assert order[1:4] == [
