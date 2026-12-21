@@ -233,7 +233,7 @@ EXPECTED_TEMPLATES: tuple[str, ...] = (
     " PyPI's metadata for {declaring} records no dependency list, so a requirement on "
     "{declared_about} is not ruled out.",
     " PyPI's metadata for {target} records no dependency list, so its package "
-    "requirements are missing here.",
+    "requirements may be missing here.",
     " Its wheels are built for CPython {versions} on at least one platform; other "
     "CPython versions build it from the source distribution.",
     " Its wheels are built for CPython {versions} on at least one platform, and no "

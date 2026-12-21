@@ -2583,6 +2583,103 @@ def test_a_core_metadata_requirement_can_exclude_the_counterpart() -> None:
     assert "Declared range: <2." in result["summary"]
 
 
+def _with_platform_wheels(
+    release: dict[str, Any], bodies: Mapping[str, bytes]
+) -> tuple[dict[str, Any], dict[str, bytes]]:
+    """Add one wheel per platform tag in ``bodies``, and map each metadata URL to its body."""
+    info = release["info"]
+    files: dict[str, bytes] = {}
+    for platform, body in bodies.items():
+        wheel = f"{info['name']}-{info['version']}-cp38-cp38-{platform}.whl"
+        url = f"https://files.pythonhosted.org/packages/ab/cd/ef01/{wheel}"
+        release["urls"] = [
+            *release["urls"],
+            {
+                "filename": wheel,
+                "packagetype": "bdist_wheel",
+                "url": url,
+                "core-metadata": {"sha256": hashlib.sha256(body).hexdigest()},
+                "upload_time_iso_8601": "2024-04-08T00:00:00.000000Z",
+                "yanked": False,
+            },
+        ]
+        files[f"{url}.metadata"] = body
+    return release, files
+
+
+def test_wheels_that_agree_supply_the_dependency_list() -> None:
+    body = _metadata("app", "1.0", "library>=2,<3")
+    release, files = _with_platform_wheels(
+        pypi_release("app", "1.0", requires_dist=None),
+        {"manylinux1_x86_64": body, "win_amd64": body},
+    )
+    fetcher = FakeFetcher(
+        payloads={
+            pypi_url("app", "1.0"): release,
+            pypi_url("library", "2.5"): pypi_release("library", "2.5"),
+        },
+        files=files,
+    )
+    result = _check(
+        build_service(fetcher), ("pypi", "app", "1.0"), ("pypi", "library", "2.5")
+    )
+
+    assert result["verdict"] == "supported"
+    assert _core_rows(result) == [("declaring", "ok", False, None)]
+    assert all(url in fetcher.calls for url in files)
+
+
+def _disagreeing_wheels() -> tuple[dict[str, Any], dict[str, bytes]]:
+    """pandas 0.20.0: its wheels agree on numpy, but name python-dateutil differently."""
+    return _with_platform_wheels(
+        pypi_release("app", "1.0", requires_dist=None),
+        {
+            "manylinux1_x86_64": _metadata(
+                "app", "1.0", "library>=2,<3", "helper", "extra-lib<2"
+            ),
+            "win_amd64": _metadata("app", "1.0", "library>=2,<3", "helper (>=2)"),
+        },
+    )
+
+
+def test_a_requirement_the_wheels_agree_on_still_settles_the_verdict() -> None:
+    release, files = _disagreeing_wheels()
+    fetcher = FakeFetcher(
+        payloads={
+            pypi_url("app", "1.0"): release,
+            pypi_url("library", "2.5"): pypi_release("library", "2.5"),
+        },
+        files=files,
+    )
+    result = _check(
+        build_service(fetcher), ("pypi", "app", "1.0"), ("pypi", "library", "2.5")
+    )
+
+    assert result["verdict"] == "supported"
+    assert _core_rows(result) == [("declaring", "ok", False, "wheels_disagree")]
+
+
+@pytest.mark.parametrize("package", ["helper", "extra-lib"])
+def test_a_requirement_the_wheels_disagree_on_settles_nothing(package: str) -> None:
+    """A Linux wheel's requirement is not the release's when the Windows wheel differs."""
+    release, files = _disagreeing_wheels()
+    fetcher = FakeFetcher(
+        payloads={
+            pypi_url("app", "1.0"): release,
+            pypi_url(package, "2.5"): pypi_release(package, "2.5"),
+        },
+        files=files,
+    )
+    result = _check(
+        build_service(fetcher), ("pypi", "app", "1.0"), ("pypi", package, "2.5")
+    )
+
+    assert result["verdict"] == "unknown"
+    assert result["reason"] == "evidence_not_found"
+    assert {"code": "dependency_metadata_unrecorded"} in result["limitations"]
+    assert {"code": "source_unavailable"} not in result["limitations"]
+
+
 def test_core_metadata_with_no_requirement_is_no_relationship() -> None:
     body = _metadata("numpy", "2.2.0")
     release, metadata_url = _with_wheel_metadata(
@@ -2784,7 +2881,7 @@ def test_context_says_when_the_dependency_list_was_not_recorded() -> None:
     assert context["summary"] == (
         "pypi:app 1.0: 1 declared constraint(s) from registry metadata. It requires "
         "runtime:python >=3.10. PyPI's metadata for pypi:app 1.0 records no dependency "
-        "list, so its package requirements are missing here."
+        "list, so its package requirements may be missing here."
     )
 
 

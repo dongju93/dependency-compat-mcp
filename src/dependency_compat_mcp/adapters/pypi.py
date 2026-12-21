@@ -119,6 +119,7 @@ __all__ = [
     "FILES_HOST",
     "PYPI_HOST",
     "PyPIAdapter",
+    "agreed_requirements",
     "parse_index_files",
     "with_core_metadata",
 ]
@@ -466,9 +467,9 @@ def parse_release(
         # counts as a record. Reading `null` as "no dependencies" is what would be wrong.
         dependencies_recorded=isinstance(info.get("requires_dist"), list),
         core_metadata=(
-            None
+            ()
             if isinstance(info.get("requires_dist"), list)
-            else _core_metadata_ref(files)
+            else _core_metadata_refs(files)
         ),
         wheel_tags=_wheel_tags(files, yanked=False),
         has_sdist=_has_sdist(files, yanked=False),
@@ -511,35 +512,82 @@ def _declares_nothing(info: dict[str, object]) -> bool:
     )
 
 
-def _core_metadata_ref(files: Sequence[object]) -> CoreMetadataRef | None:
-    """The first wheel that is not yanked and has a core metadata digest listed.
+# A release's wheels may record different dependencies (the core metadata specification
+# allows it), so the list is read from one wheel per group a wheel can differ by in
+# practice - its operating system and its Python major version - and more groups than this
+# are not read at all rather than read in part.
+MAX_CORE_METADATA_FILES: Final = 6
 
-    The URL is rebuilt from the wheel URL's path segments - ``/packages/<hash path>/<file>``
-    on PyPI's file host - and the listed file name, so nothing in the document chooses
-    the host or adds to the path. A wheel whose URL does not have that shape is skipped.
+
+def _core_metadata_refs(files: Sequence[object]) -> tuple[CoreMetadataRef, ...]:
+    """One readable wheel for every (operating system, Python major) group, or nothing.
+
+    Every unyanked wheel counts toward the groups, readable or not: a group whose wheels
+    list no core metadata (or whose URL does not have PyPI's shape) leaves the set unable
+    to speak for the whole release, so nothing is returned. Within a group the first
+    readable wheel is used.
+
+    Each URL is rebuilt from the wheel URL's path segments - ``/packages/<hash
+    path>/<file>`` on PyPI's file host - and the listed file name, so nothing in the
+    document chooses the host or adds to the path.
     """
+    groups: set[tuple[str, str]] = set()
+    chosen: dict[tuple[str, str], CoreMetadataRef] = {}
+    refs: list[CoreMetadataRef] = []
     for entry in _file_entries(files, yanked=False):
-        if entry.get("packagetype") != "bdist_wheel":
-            continue
         filename = entry.get("filename")
-        url = entry.get("url")
-        listed = entry.get("core-metadata", entry.get("data-dist-info-metadata"))
-        if not isinstance(filename, str) or not isinstance(url, str):
+        if entry.get("packagetype") != "bdist_wheel" or not isinstance(filename, str):
             continue
-        if not isinstance(listed, dict):
+        covered = {_wheel_group(tag) for tag in parse_wheel_filename(filename)}
+        groups |= covered
+        if covered <= chosen.keys():
             continue
-        digest = listed.get("sha256")
-        if not isinstance(digest, str) or _SHA256_RE.match(digest) is None:
+        ref = _core_metadata_ref(entry, filename)
+        if ref is None:
             continue
-        segments = _wheel_path_segments(url, filename)
-        if segments is None:
-            continue
-        return CoreMetadataRef(
-            filename=filename,
-            url=build_url(FILES_HOST, *segments[:-1], f"{filename}.metadata"),
-            sha256=digest,
-        )
-    return None
+        refs.append(ref)
+        chosen.update(dict.fromkeys(covered - chosen.keys(), ref))
+    if not refs or groups - chosen.keys() or len(refs) > MAX_CORE_METADATA_FILES:
+        return ()
+    return tuple(refs)
+
+
+def _wheel_group(tag: WheelTag) -> tuple[str, str]:
+    """The operating system and Python major version a wheel tag is built for."""
+    platform = tag.platform
+    if platform == "any":
+        system = "any"
+    elif platform.startswith(("manylinux", "musllinux", "linux_")):
+        system = "linux"
+    elif platform.startswith("macosx_"):
+        system = "macos"
+    elif platform.startswith("win"):
+        system = "windows"
+    else:
+        system = platform.split("_", 1)[0]
+    major = re.search(r"\d", tag.python)
+    return system, major.group() if major else ""
+
+
+def _core_metadata_ref(
+    entry: dict[str, object], filename: str
+) -> CoreMetadataRef | None:
+    """The core metadata file pypi.org lists for one wheel entry, if it can be read."""
+    url = entry.get("url")
+    listed = entry.get("core-metadata", entry.get("data-dist-info-metadata"))
+    if not isinstance(url, str) or not isinstance(listed, dict):
+        return None
+    digest = listed.get("sha256")
+    if not isinstance(digest, str) or _SHA256_RE.match(digest) is None:
+        return None
+    segments = _wheel_path_segments(url, filename)
+    if segments is None:
+        return None
+    return CoreMetadataRef(
+        filename=filename,
+        url=build_url(FILES_HOST, *segments[:-1], f"{filename}.metadata"),
+        sha256=digest,
+    )
 
 
 def _wheel_path_segments(url: str, filename: str) -> tuple[str, ...] | None:
@@ -586,13 +634,53 @@ def parse_core_metadata(
     )
 
 
+def agreed_requirements(read: Sequence[CoreMetadata]) -> tuple[CoreMetadata, bool]:
+    """The requirements every wheel's core metadata records alike, and whether that is all.
+
+    Requirements are compared per package: a package every file names with the same
+    entries is declared by the whole release and kept, in the first file's order. A package
+    some files name differently, or only some name, is declared for some installs only,
+    and which ones the files do not say, so it is dropped. The flag is true only when no
+    package was dropped, so the list is the release's whole dependency list. Pure.
+    """
+    by_file = [_entries_by_package(metadata.requires_dist) for metadata in read]
+    first = by_file[0]
+    packages = set().union(*by_file)
+    agreed = {
+        package
+        for package in packages
+        if all(entries.get(package) == first.get(package) for entries in by_file)
+    }
+    kept = tuple(
+        entry for entry in read[0].requires_dist if _package_of(entry) in agreed
+    )
+    return replace(read[0], requires_dist=kept), agreed == packages
+
+
+def _entries_by_package(entries: Sequence[str]) -> dict[str, frozenset[str]]:
+    grouped: dict[str, set[str]] = {}
+    for entry in entries:
+        grouped.setdefault(_package_of(entry), set()).add(entry)
+    return {package: frozenset(group) for package, group in grouped.items()}
+
+
+def _package_of(entry: str) -> str:
+    """The normalised package an entry names, or the entry itself if it does not parse."""
+    try:
+        return canonicalize_name(Requirement(entry).name)
+    except InvalidRequirement:
+        return entry
+
+
 def with_core_metadata(
-    document: ReleaseDocument, metadata: CoreMetadata
+    document: ReleaseDocument, metadata: CoreMetadata, *, complete: bool = True
 ) -> ReleaseDocument:
-    """``document`` with the dependency list its wheel's core metadata records. Pure.
+    """``document`` with the dependency list its wheels' core metadata records. Pure.
 
     The new claims cite the metadata file, not the JSON document, and sit where a recorded
-    ``requires_dist`` would: after ``Requires-Python``, before the classifiers.
+    ``requires_dist`` would: after ``Requires-Python``, before the classifiers. With
+    ``complete`` false the wheels agreed on these requirements only, so the release's
+    dependency list stays unrecorded and a package missing from it is not ruled out.
     """
     target = document.target
     if not isinstance(target, PyPITarget):
@@ -626,8 +714,8 @@ def with_core_metadata(
         document,
         claims=(*head, *claims, *tail),
         evidence=(*evidence_head, *evidence, *evidence_tail),
-        dependencies_recorded=True,
-        core_metadata=None,
+        dependencies_recorded=complete,
+        core_metadata=(),
     )
 
 
